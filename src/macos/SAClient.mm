@@ -17,8 +17,10 @@ SAClient::SAClient() {
 bool SAClient::available(bool recheck) {
     if (m_known < 0 || recheck) {
         m_known = send("ping", 300).starts_with("pong") ? 1 : 0;
-        log(m_known ? LogLevel::Info : LogLevel::Warn, m_known ? "Dock payload is loaded: animations on" :
-            "Dock payload not loaded: windows snap into place. See docs/TESTING.md, step 4");
+        if (m_known)
+            log(LogLevel::Info, "Dock payload is loaded: animations on");
+        else
+            log(LogLevel::Warn, "Dock payload not loaded: windows snap into place. See docs/TESTING.md, step 4");
     }
     return m_known == 1;
 }
