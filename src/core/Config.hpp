@@ -1,6 +1,8 @@
 #pragma once
 #include "Bezier.hpp"
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -9,6 +11,7 @@
 #include <vector>
 
 namespace Hyprlang { class CConfig; }
+struct lua_State;
 
 namespace hm {
 
@@ -26,6 +29,7 @@ struct Bind {
     std::string dispatcher, arg, submap = "", description;
     bool        locked = false, release = false, repeat = false, mouse = false, nonConsuming = false,
          transparent = false, ignoreMods = false, longPress = false;
+    int luaRef = -1; // hyprland.lua: the Lua function to call (dispatcher closures are functions too)
 };
 
 struct AnimationNode {
@@ -68,6 +72,26 @@ class Config {
     // hyprctl keyword NAME VALUE
     std::optional<std::string> keyword(const std::string& name, const std::string& value);
 
+    // ---- hyprland.lua (Hyprland 0.57+)
+    bool        isLua() const { return m_path.ends_with(".lua"); }
+    // Binds and hl.dsp.* closures act through this: (dispatcher, argument) -> reply.
+    std::function<std::string(const std::string&, const std::string&)> dispatchHook;
+    std::string runLuaRef(int ref);                       // a bind's function
+    std::string evalLua(const std::string& expr);         // hyprctl dispatch 'hl.dsp.exit()'
+    void        runStartHooks();                          // hl.on("hyprland.start", fn)
+    // Lua-side state the bindings fill in
+    void        addLuaBind(Bind b) { b.submap = m_currentSubmap; m_binds.push_back(std::move(b)); }
+    void        removeBinds(uint32_t mods, const std::string& key);
+    void        setSubmapContext(const std::string& s) { m_currentSubmap = s; }
+    const std::string& submapContext() const { return m_currentSubmap; }
+    void        addRule(WindowRule r) { m_rules.push_back(std::move(r)); }
+    void        addExec(const std::string& cmd, bool once);
+    void        addEnv(const std::string& k, const std::string& v) { m_env.emplace_back(k, v); }
+    void        addStartHook(int ref) { m_startHooks.push_back(ref); }
+    void        error(std::string e) { m_errors.push_back(std::move(e)); }
+    BezierTable& curves() { return m_beziers; }
+    std::optional<std::string> setAnimation(const std::string& leaf, bool enabled, double speed, const std::string& curve, const std::string& style);
+
     int64_t                       getInt(const char* name) const;
     double                        getFloat(const char* name) const;
     std::string                   getStr(const char* name) const;
@@ -107,6 +131,8 @@ class Config {
 
   private:
     void createParser();
+    void loadLua();
+    void closeLua();
     void resetCollected();
     void collectRuleBlocks();
 
@@ -120,7 +146,12 @@ class Config {
     std::vector<ExecLine>             m_execs;
     std::vector<std::pair<std::string, std::string>> m_env;
     std::vector<std::string>          m_monitors, m_workspaces, m_warnings, m_errors, m_sourced;
+    lua_State*                        m_lua = nullptr;
+    std::vector<int>                  m_startHooks;
 };
+
+// Why an exec line is skipped on macOS ("" when it runs): waybar, rofi, hyprpaper...
+std::string linuxOnlyReason(const std::string& cmd);
 
 std::string trim(std::string s);
 std::vector<std::string> splitArgs(const std::string& s, char sep = ',', size_t maxParts = 0);

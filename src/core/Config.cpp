@@ -140,7 +140,7 @@ static const char* RULE_EFFECTS[] = {
 
 // ------------------------------------------------------------------ Config
 Config::Config(std::string path) : m_path(std::move(path)) {}
-Config::~Config() = default;
+Config::~Config() { closeLua(); }
 
 void Config::resetCollected() {
     m_binds.clear();
@@ -153,6 +153,7 @@ void Config::resetCollected() {
     m_warnings.clear();
     m_errors.clear();
     m_sourced.clear();
+    m_startHooks.clear();
     m_beziers.reset();
     m_anims.clear();
     static const std::pair<const char*, const char*> TREE[] = {
@@ -170,7 +171,9 @@ void Config::resetCollected() {
 }
 
 void Config::createParser() {
-    m_cfg = std::make_unique<CConfig>(m_path.c_str(), SConfigOptions{.throwAllErrors = true, .allowMissingConfig = true});
+    // hyprland.lua: hyprlang still stores and types every option; Lua sets them with parseDynamic.
+    if (isLua()) m_cfg = std::make_unique<CConfig>("", SConfigOptions{.throwAllErrors = true, .allowMissingConfig = true, .pathIsStream = true});
+    else m_cfg = std::make_unique<CConfig>(m_path.c_str(), SConfigOptions{.throwAllErrors = true, .allowMissingConfig = true});
     g_parser = m_cfg.get();
 #define HM_VALUE(kind, name, ...) m_cfg->addConfigValue(name, kind##_V(__VA_ARGS__));
 #define INT_V(d) CConfigValue{(INT)(d)}
@@ -221,10 +224,12 @@ void Config::createParser() {
 
 std::vector<std::string> Config::load() {
     resetCollected();
+    closeLua();
     g_parsing = this;
     createParser();
     auto res = m_cfg->parse();
     g_parsing = nullptr;
+    if (isLua()) loadLua();
     if (res.error) {
         for (auto& l : splitArgs(res.getError(), '\n'))
             if (!l.empty()) m_errors.push_back(l);
@@ -358,6 +363,21 @@ std::optional<std::string> Config::onBezier(const std::string& v) {
     return std::nullopt;
 }
 
+std::optional<std::string> Config::setAnimation(const std::string& leaf, bool enabled, double speed, const std::string& curve, const std::string& style) {
+    auto it = m_anims.find(leaf);
+    if (it == m_anims.end()) return std::format("no such animation {}", leaf);
+    auto& n      = it->second;
+    n.overridden = true;
+    n.enabled    = enabled;
+    if (!enabled) return std::nullopt;
+    if (speed <= 0 && !m_beziers.isSpring(curve)) return std::format("animation {}: invalid speed", leaf);
+    if (!m_beziers.has(curve)) return std::format("no such curve {}", curve);
+    n.speed = speed > 0 ? speed : n.speed;
+    n.curve = curve;
+    n.style = style;
+    return std::nullopt;
+}
+
 std::optional<std::string> Config::onAnimation(const std::string& v) {
     auto p = splitArgs(v, ',');
     if (p.size() < 2) return std::format("animation: too few args in '{}'", v);
@@ -446,10 +466,10 @@ static const char* LINUX_ONLY[] = {
     "gammastep", "kanshi", "udiskie", "pipewire", "wireplumber", "gnome-keyring-daemon", "kdeconnect-indicator",
     "hyprpolkitagent", "lxpolkit", "xdg-desktop-portal-hyprland", "hyprpm", "nwg-dock-hyprland", "walker", "anyrun"};
 
-std::optional<std::string> Config::onExec(const std::string& v, bool once) {
-    ExecLine e{.cmd = trim(v), .once = once};
+std::string linuxOnlyReason(const std::string& cmdIn) {
+    std::string cmd = trim(cmdIn), reason;
     // look at the first real program, past env assignments and launch wrappers
-    auto words = splitArgs(e.cmd, ' ');
+    auto words = splitArgs(cmd, ' ');
     for (auto& w : words) {
         if (w.empty() || w.find('=') != std::string::npos || w == "uwsm" || w == "app" || w == "--" || w == "uwsm-app" ||
             w == "app2unit" || w == "sleep" || std::isdigit((unsigned char)w[0]) || w == "&&" || w == ";")
@@ -458,9 +478,21 @@ std::optional<std::string> Config::onExec(const std::string& v, bool once) {
         if (w.find("/usr/lib/") != std::string::npos || w.find("/usr/libexec/") != std::string::npos ||
             std::ranges::find_if(LINUX_ONLY, [&](const char* l) { return prog == l; }) != std::end(LINUX_ONLY) ||
             prog.find("polkit") != std::string::npos)
-            e.skippedBecause = std::format("{} is a Linux program; on macOS the menu bar, Dock and Spotlight stand in", prog);
+            reason = std::format("{} is a Linux program; on macOS the menu bar, Dock and Spotlight stand in", prog);
         break;
     }
+    return reason;
+}
+
+void Config::addExec(const std::string& cmd, bool once) { onExec(cmd, once); }
+
+void Config::removeBinds(uint32_t mods, const std::string& key) {
+    std::erase_if(m_binds, [&](const Bind& b) { return b.mods == mods && b.key == key; });
+}
+
+std::optional<std::string> Config::onExec(const std::string& v, bool once) {
+    ExecLine e{.cmd = trim(v), .once = once};
+    e.skippedBecause = linuxOnlyReason(e.cmd);
     if (!e.skippedBecause.empty()) warn(std::format("skipped exec{}: {} ({})", once ? "-once" : "", e.cmd, e.skippedBecause));
     m_execs.push_back(std::move(e));
     return std::nullopt;

@@ -30,6 +30,8 @@ class WindowManager {
     bool handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat);
     void reloadConfig();
     void retileAll() { for (auto& m : m_monitors) arrangeMonitor(m); }
+    // hyprland.lua can ask for a reload from inside a bind; it runs once the Lua call returns.
+    void flushPending() { if (m_reloadPending) { m_reloadPending = false; reloadConfig(); } }
     void startup();                               // exec-once etc.
 
     // ---- dispatchers (hyprctl dispatch NAME ARG and binds)
@@ -85,7 +87,9 @@ class WindowManager {
     int                        m_previousWorkspace = 0;
     uint64_t                   m_focusSerial = 0;
     std::string                m_submap;
-    std::vector<const Bind*>   m_heldReleaseBinds;
+    std::vector<Bind>          m_heldReleaseBinds;
+    bool                       m_reloadPending = false;
+    void                       runBind(const Bind& b);
 };
 
 } // namespace hm

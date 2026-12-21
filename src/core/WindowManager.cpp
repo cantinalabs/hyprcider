@@ -10,7 +10,17 @@ namespace hm {
 
 static std::string hexAddr(WindowID id) { return std::format("{:x}", id); } // socket2 uses no 0x
 
-WindowManager::WindowManager(Config& cfg, IBackend& backend) : m_cfg(cfg), m_backend(backend) {}
+WindowManager::WindowManager(Config& cfg, IBackend& backend) : m_cfg(cfg), m_backend(backend) {
+    m_cfg.dispatchHook = [this](const std::string& n, const std::string& a) -> std::string {
+        if (n == "reload") { m_reloadPending = true; return "ok"; }
+        return dispatch(n, a);
+    };
+}
+
+void WindowManager::runBind(const Bind& b) {
+    if (b.luaRef >= 0) m_cfg.runLuaRef(b.luaRef);
+    else dispatch(b.dispatcher, b.arg);
+}
 
 // ------------------------------------------------------------------ lookups
 Window* WindowManager::window(WindowID id) {
@@ -494,29 +504,34 @@ void WindowManager::moveToWorkspace(Window& w, int id, bool follow) {
 bool WindowManager::handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat) {
     bool consumed = false;
     if (!pressed) {
+        std::vector<Bind> fire;
         for (auto it = m_heldReleaseBinds.begin(); it != m_heldReleaseBinds.end();) {
-            if ((*it)->key == key) { dispatch((*it)->dispatcher, (*it)->arg); it = m_heldReleaseBinds.erase(it); consumed = true; }
+            if (it->key == key) { fire.push_back(*it); it = m_heldReleaseBinds.erase(it); consumed = true; }
             else ++it;
         }
+        for (auto& b : fire) runBind(b);
+        flushPending();
         return consumed;
     }
-    std::vector<const Bind*> hits;
+    std::vector<Bind> hits; // copies: a bind may reload the config, which replaces the bind list
     for (auto& b : m_cfg.binds()) {
         if (b.mouse || b.submap != m_submap || b.key != key) continue;
         if (!b.ignoreMods && b.mods != (mods & ~(uint32_t)MOD_CAPS & ~(uint32_t)MOD_MOD2)) continue;
-        hits.push_back(&b);
+        hits.push_back(b);
     }
-    for (auto* b : hits) {
-        if (!b->nonConsuming) consumed = true;
-        if (isRepeat && !b->repeat) continue;
-        if (b->release) { m_heldReleaseBinds.push_back(b); continue; }
-        dispatch(b->dispatcher, b->arg);
+    for (auto& b : hits) {
+        if (!b.nonConsuming) consumed = true;
+        if (isRepeat && !b.repeat) continue;
+        if (b.release) { m_heldReleaseBinds.push_back(b); continue; }
+        runBind(b);
     }
+    flushPending();
     return consumed;
 }
 
 // ------------------------------------------------------------------ config
 void WindowManager::reloadConfig() {
+    m_heldReleaseBinds.clear(); // their Lua functions belong to the old config
     auto errs = m_cfg.load();
     m_backend.showErrorBar(errs);
     emit("configreloaded", "");
@@ -526,6 +541,8 @@ void WindowManager::reloadConfig() {
 void WindowManager::startup() {
     for (auto& e : m_cfg.execs())
         if (e.skippedBecause.empty()) m_backend.exec(e.cmd, m_cfg.env());
+    m_cfg.runStartHooks(); // hyprland.lua: hl.on("hyprland.start", ...)
+    flushPending();
 }
 
 // ------------------------------------------------------------------ dispatchers
@@ -734,6 +751,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         return "ok";
     }
     if (name == "exit") { m_backend.quit(); return "ok"; }
+    if (name == "reload") { m_reloadPending = true; return "ok"; }
     if (name == "forcerendererreload" || name == "dpms" || name == "pass" || name == "sendshortcut" || name == "bringactivetotop" ||
         name == "alterzorder" || name == "togglegroup" || name == "changegroupactive" || name == "lockgroups" || name == "moveoutofgroup" ||
         name == "moveintogroup" || name == "global" || name == "splitratio" ||

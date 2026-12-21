@@ -182,8 +182,15 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         return o;
     }
     if (cmd == "dispatch") {
-        auto p = splitArgs(rest, ' ', 2);
-        return wm.dispatch(p[0], p.size() > 1 ? p[1] : "");
+        std::string r;
+        // Hyprland 0.57: hyprctl dispatch 'hl.dsp.focus({ workspace = 2 })'
+        if (cfg.isLua() && rest.find("hl.") != std::string::npos) r = cfg.evalLua(rest);
+        else {
+            auto p = splitArgs(rest, ' ', 2);
+            r = wm.dispatch(p[0], p.size() > 1 ? p[1] : "");
+        }
+        wm.flushPending();
+        return r;
     }
     if (cmd == "keyword") {
         auto p = splitArgs(rest, ' ', 2);

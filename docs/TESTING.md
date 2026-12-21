@@ -38,10 +38,13 @@ Send me the error and I'll switch those calls to be looked up at run time.
 
 1. Before you start: in System Settings, turn off Stage Manager and Desktop &
    Dock > "Drag windows to screen edges to tile", so macOS doesn't fight hyprmac.
-2. Run it with your real config:
+2. Copy your Arch machine's `~/.config/hypr` folder (hyprland.lua and any files it
+   loads) to `~/.config/hypr` on the Mac, then run:
    ```sh
-   ./build/hyprmac -c ~/path/to/your/hyprland.conf
+   ./build/hyprmac
    ```
+   It reads `~/.config/hypr/hyprland.lua` (or `hyprland.conf` if there's no .lua).
+   Use `-c PATH` to point at another file.
    The first run asks for Accessibility access (for Terminal, or whatever runs
    it). Allow it, also under Input Monitoring if keys don't work, and run again.
    It prints two `export` lines; paste them into a second terminal so `hyprctl`
@@ -49,8 +52,10 @@ Send me the error and I'll switch those calls to be looked up at run time.
 3. Check:
    - Open three apps. They tile in dwindle with your gaps.
    - `SUPER+1..3` switch workspaces (SUPER is Cmd).
-   - Your resize submap works (`SUPER ALT R` in the example config, then arrows, then Esc).
-   - `./build/hyprctl -j clients` lists the windows; `./build/hyprctl dispatch workspace 2` switches.
+   - Your submaps work (`hl.define_submap`).
+   - Anything your config calls that hyprmac doesn't do yet (for example `hl.gesture`,
+     `hl.device`) is listed as a warning in the log; the rest still loads.
+   - `./build/hyprctl -j clients` lists the windows; `./build/hyprctl dispatch 'hl.dsp.focus({ workspace = 2 })'` switches.
    - Events stream as you switch:
      ```sh
      nc -U "$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock"
@@ -62,12 +67,13 @@ Send me the error and I'll switch those calls to be looked up at run time.
 **About Cmd shortcuts:** only combos your config binds are taken. Hyprland's
 default config binds `SUPER+C` (killactive), `SUPER+V` (togglefloating),
 `SUPER+Q` and `SUPER+M`, which would take over Cmd+C, Cmd+V, Cmd+Q and Cmd+M.
-If your config has those, either change them or add this to make Option your
-SUPER key:
-```
-hyprmac {
-    super_key = option
-}
+If your config has those, either change them or add this to your hyprland.lua
+to make Option your SUPER key. Real Hyprland would reject the `hyprmac` options,
+so keep them in a block that only runs under hyprmac:
+```lua
+if tostring(hl.version()):find("hyprmac") then
+    hl.config({ hyprmac = { super_key = "option" } })
+end
 ```
 
 ## 4. Animations (needs SIP partly off)
@@ -111,11 +117,11 @@ The plan's targets, per run:
 | `setupMs` | under ~30 ms, or the move feels late |
 
 Run it once on each display. Then also watch it: set `animation = windows, 1, 30, default`
-in your config (saving reloads it) so each move takes 3 seconds, and look for
+in your config (`hl.animation({ leaf = "windows", enabled = true, speed = 30, bezier = "default" })`; saving reloads it) so each move takes 3 seconds, and look for
 stutter, blurry stretched content (snapshot) or a blink at the start (live).
 
-Pick whichever method looks better with `hyprmac { animation_method = live }` or
-`snapshot`, and send me `animations.jsonl` plus what you saw.
+Pick whichever method looks better with `hl.config({ hyprmac = { animation_method = "live" } })`
+(or `"snapshot"`, inside the same macOS-only block), and send me `animations.jsonl` plus what you saw.
 
 ## If something goes wrong
 

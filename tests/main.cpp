@@ -290,11 +290,93 @@ static void testFrameStats() {
     CHECK(s.json().find("\"dropped\": 3") != std::string::npos);
 }
 
+static void testLua(const char* hyprctlPath) {
+    // Hyprland 0.57's own example hyprland.lua, unchanged
+    Config c("../examples/hyprland.lua");
+    auto errs = c.load();
+    for (auto& e : errs) std::fprintf(stderr, "  lua config error: %s\n", e.c_str());
+    CHECK(errs.empty());
+    CHECK(c.isLua());
+    CHECK(c.getInt("general:border_size") == 2);
+    NEAR(c.getGaps("general:gaps_out")[0], 20);
+    CHECK(c.getStr("general:col.active_border") == "rgba(33ccffee) rgba(00ff99ee) 45deg");
+    CHECK(c.getStr("decoration:shadow:color") == std::to_string(0xee1a1a1aLL)); // 0x number, as Hyprland reads it
+    CHECK(c.getInt("dwindle:preserve_split") == 1);
+    CHECK(c.getStr("master:new_status") == "master");
+    CHECK(c.beziers().isSpring("easy"));
+    auto win = c.animation("windowsMove"); // windows uses the "easy" spring
+    CHECK(win.curve == "easy" && win.durationMs > 200 && win.durationMs < 1500);
+    CHECK(c.animation("windowsIn").style == "popin 87%");
+    NEAR(c.animation("border").durationMs, 539);
+    CHECK(c.windowRules().size() == 3);
+
+    FakeBackend be;
+    WindowManager wm(c, be);
+    wm.setMonitors({testMonitor()});
+    wm.windowOpened(mk(1, "net.kovidgoyal.kitty"));
+    wm.windowOpened(mk(2, "com.apple.Terminal"));
+    CHECK(wm.handleKey(MOD_SUPER, "q", true, false)); // hl.dsp.exec_cmd(terminal)
+    CHECK(!be.execs.empty() && be.execs.back() == "kitty");
+    CHECK(wm.handleKey(MOD_SUPER, "2", true, false)); // hl.dsp.focus({ workspace = 2 })
+    CHECK(wm.focusedMonitor()->activeWorkspace == 2);
+    wm.handleKey(MOD_SUPER, "1", true, false);
+    double before = wm.windows().at(2).target.y;
+    CHECK(wm.handleKey(MOD_SUPER, "j", true, false)); // hl.dsp.layout("togglesplit")
+    CHECK(wm.windows().at(2).target.y != before);
+    CHECK(wm.handleKey(MOD_SUPER | MOD_SHIFT, "3", true, false)); // hl.dsp.window.move({ workspace = 3 })
+    CHECK(wm.windows().at(2).workspace == 3 && wm.focusedMonitor()->activeWorkspace == 3);
+    CHECK(wm.handleKey(MOD_SUPER, "v", true, false)); // hl.dsp.window.float({ action = "toggle" })
+    CHECK(wm.windows().at(2).floating);
+    CHECK(wm.handleKey(MOD_SUPER, "s", true, false)); // toggle_special("magic")
+    CHECK(wm.focusedMonitor()->activeSpecial != 0);
+    // the move-hyprland-run rule floats a window by Linux class
+    CHECK(c.windowRules()[2].effects.size() == 2);
+
+    // features beyond the example
+    Config x("extra.lua");
+    auto xe = x.load();
+    for (auto& e : xe) std::fprintf(stderr, "  extra.lua error: %s\n", e.c_str());
+    CHECK(xe.empty());
+    CHECK(x.getInt("decoration:rounding") == 7); // from hl.load
+    CHECK(x.getStr("hyprmac:super_key") == "option"); // the macOS-only block from docs/TESTING.md
+    NEAR(x.getGaps("general:gaps_in")[1], 6);
+    FakeBackend be2;
+    WindowManager wm2(x, be2);
+    wm2.setMonitors({testMonitor()});
+    wm2.windowOpened(mk(1, "a"));
+    wm2.startup();
+    CHECK(be2.execs.size() == 1 && be2.execs[0] == "kitty --single"); // waybar skipped
+    CHECK(wm2.handleKey(MOD_SUPER | MOD_ALT, "r", true, false));
+    CHECK(wm2.submap() == "resize");
+    CHECK(wm2.handleKey(0, "right", true, false));
+    CHECK(wm2.handleKey(0, "escape", true, false));
+    CHECK(wm2.submap().empty());
+    CHECK(wm2.handleKey(MOD_SUPER, "f12", true, false)); // plain Lua function
+    CHECK(wm2.focusedMonitor()->activeWorkspace == 4);
+    CHECK(wm2.handleKey(MOD_SUPER, "g", true, false)); // unsupported dispatcher: consumed, harmless
+    CHECK(wm2.handleKey(MOD_SUPER, "h", true, false));
+    CHECK(x.evalLua("marked") == "ok");
+    CHECK(wm2.handleKey(MOD_SUPER, "f11", true, false)); // reload from inside a bind
+    CHECK(x.getInt("decoration:rounding") == 7 && !x.binds().empty());
+
+    // hyprctl dispatch with a Lua dispatcher, as on Hyprland 0.57
+    IPCServer ipc([&](const std::string& r) { return handleHyprCtl(wm2, r, {}); }, [](std::function<void()> f) { f(); });
+    CHECK(ipc.start());
+    setenv("HYPRLAND_INSTANCE_SIGNATURE", ipc.signature().c_str(), 1);
+    std::string hc = hyprctlPath;
+    CHECK(run(hc + " dispatch 'hl.dsp.focus({ workspace = 6 })'").starts_with("ok"));
+    CHECK(wm2.focusedMonitor()->activeWorkspace == 6);
+    CHECK(run(hc + " dispatch workspace 5").starts_with("ok")); // old-style still works
+    CHECK(wm2.focusedMonitor()->activeWorkspace == 5);
+    ipc.stop();
+}
+
 int main(int argc, char** argv) {
     testFrameStats();
     testDwindle();
     testMaster();
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
+    if (argc > 1) testLua(argv[1]);
     testBezier();
     testConfig();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);

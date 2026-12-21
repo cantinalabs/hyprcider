@@ -12,9 +12,12 @@
 
 using namespace hm;
 
+// Hyprland 0.57+ reads hyprland.lua; older versions hyprland.conf. Prefer .lua, like Hyprland.
 static std::string defaultConfigPath() {
-    if (const char* x = getenv("XDG_CONFIG_HOME"); x && *x) return std::string(x) + "/hypr/hyprland.conf";
-    return std::string(getenv("HOME") ?: "") + "/.config/hypr/hyprland.conf";
+    std::string dir = (getenv("XDG_CONFIG_HOME") && *getenv("XDG_CONFIG_HOME")) ? std::string(getenv("XDG_CONFIG_HOME")) + "/hypr"
+                                                                                  : std::string(getenv("HOME") ?: "") + "/.config/hypr";
+    if (std::filesystem::exists(dir + "/hyprland.lua")) return dir + "/hyprland.lua";
+    return dir + "/hyprland.conf";
 }
 
 int main(int argc, char** argv) {
@@ -25,7 +28,7 @@ int main(int argc, char** argv) {
             if ((a == "-c" || a == "--config") && i + 1 < argc) cfgPath = argv[++i];
             else if (a == "-v" || a == "--verbose") g_logLevel = LogLevel::Trace;
             else if (a == "-h" || a == "--help") {
-                std::puts("hyprmac [-c PATH] [-v]\n  Tiles macOS windows from your hyprland.conf. Default config: ~/.config/hypr/hyprland.conf");
+                std::puts("hyprmac [-c PATH] [-v]\n  Tiles macOS windows from your Hyprland config.\n  Default: ~/.config/hypr/hyprland.lua, else ~/.config/hypr/hyprland.conf");
                 return 0;
             }
         }
