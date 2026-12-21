@@ -50,6 +50,13 @@ std::vector<std::string> linuxClassesFor(const std::string& bundleID) {
     return {};
 }
 
+std::string bundleForLinuxCommand(const std::string& cmd) {
+    for (auto& [bundle, names] : table())
+        for (auto& n : names)
+            if (n == cmd) return bundle;
+    return "";
+}
+
 std::string preferredClassFor(const std::string& bundleID, const std::string& appName) {
     auto l = linuxClassesFor(bundleID);
     if (!l.empty()) return l.front();

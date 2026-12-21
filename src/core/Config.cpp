@@ -39,6 +39,15 @@ static std::string lower(std::string s) {
     return s;
 }
 
+std::string normalizeKey(const std::string& k) {
+    static const std::pair<const char*, const char*> ALIASES[] = {
+        {"page_up", "prior"}, {"pageup", "prior"}, {"page_down", "next"}, {"pagedown", "next"}, {"enter", "return"},
+        {"esc", "escape"}, {"del", "delete"}, {"bksp", "backspace"}, {"spacebar", "space"}, {"kp_enter", "kp_enter"}};
+    std::string l = lower(trim(k));
+    for (auto [a, b] : ALIASES) if (l == a) return b;
+    return l;
+}
+
 uint32_t parseMods(const std::string& in) {
     std::string s = in;
     std::ranges::transform(s, s.begin(), [](unsigned char c) { return std::toupper(c); });
@@ -321,7 +330,7 @@ std::optional<std::string> Config::onBind(const std::string& cmd, const std::str
     if (parts.size() < 3) return std::format("bind: too few args in '{}'", v);
     b.modsText = parts[0];
     b.mods     = parseMods(parts[0]);
-    b.key      = lower(parts[1]);
+    b.key      = normalizeKey(parts[1]);
     size_t i   = 2;
     if (hasDesc) b.description = parts.size() > i ? parts[i++] : "";
     b.dispatcher = parts.size() > i ? lower(parts[i++]) : "";

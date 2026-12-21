@@ -54,5 +54,7 @@ struct Workspace {
 // `class:^(kitty)$` keep working. Users can extend it with hyprmac:class_alias.
 std::vector<std::string> linuxClassesFor(const std::string& bundleID);
 std::string              preferredClassFor(const std::string& bundleID, const std::string& appName);
+// `exec, firefox` on a Mac: the bundle ID of the app a Linux command name stands for, or "".
+std::string              bundleForLinuxCommand(const std::string& cmd);
 
 } // namespace hm

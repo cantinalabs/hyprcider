@@ -17,6 +17,7 @@ enum Mod : uint32_t { MOD_SHIFT = 1 << 0, MOD_CAPS = 1 << 1, MOD_CTRL = 1 << 2, 
                       MOD_MOD2 = 1 << 4, MOD_MOD3 = 1 << 5, MOD_SUPER = 1 << 6, MOD_MOD5 = 1 << 7 };
 uint32_t    parseMods(const std::string& s);
 std::string modsToString(uint32_t mods);
+std::string normalizeKey(const std::string& k); // xkb-style name, lower case, aliases folded
 
 struct Bind {
     uint32_t    mods = 0;
