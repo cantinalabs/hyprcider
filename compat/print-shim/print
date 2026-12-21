@@ -1,0 +1,13 @@
+// Minimal <print> for standard libraries that lack it (GCC 13's libstdc++).
+// Only used when CMake finds no <print>; Xcode 16's libc++ has the real one.
+#pragma once
+#include <cstdio>
+#include <format>
+#include <string>
+namespace std {
+template <class... A> void print(FILE* f, format_string<A...> fmt, A&&... a) { auto s = format(fmt, std::forward<A>(a)...); fwrite(s.data(), 1, s.size(), f); }
+template <class... A> void print(format_string<A...> fmt, A&&... a) { print(stdout, fmt, std::forward<A>(a)...); }
+template <class... A> void println(FILE* f, format_string<A...> fmt, A&&... a) { print(f, fmt, std::forward<A>(a)...); fputc('\n', f); }
+template <class... A> void println(format_string<A...> fmt, A&&... a) { println(stdout, fmt, std::forward<A>(a)...); }
+inline void println() { fputc('\n', stdout); }
+}

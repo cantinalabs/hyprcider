@@ -1,0 +1,2 @@
+hyprlang 0.6.8 (commit 0b018c072764af4e19ddefa391b946b22f48641a)
+hyprutils 0.14.5 (commit 06636654159ad7372683a6909103392f3c3b1d3d, string and memory headers only)
