@@ -50,3 +50,16 @@ add_executable(hyprmac_tests tests/main.cpp)
 target_link_libraries(hyprmac_tests PRIVATE hyprmac_core)
 add_test(NAME core WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests COMMAND hyprmac_tests $<TARGET_FILE:hyprctl>)
 
+# ---------------------------------------------------------------- macOS daemon + Dock payload
+if(APPLE)
+  enable_language(OBJCXX)
+  file(GLOB MAC_SRC CONFIGURE_DEPENDS src/macos/*.mm)
+  add_executable(hyprmac ${MAC_SRC})
+  target_link_libraries(hyprmac PRIVATE hyprmac_core
+    "-framework AppKit" "-framework ApplicationServices" "-framework CoreVideo"
+    "-framework QuartzCore" "-framework Carbon"
+    "-F/System/Library/PrivateFrameworks" "-framework SkyLight")
+  target_compile_options(hyprmac PRIVATE -fobjc-arc -Wall -Wno-unused-parameter -Wno-deprecated-declarations)
+  set_target_properties(hyprmac PROPERTIES BUILD_RPATH "@executable_path" INSTALL_RPATH "@executable_path")
+
+endif()

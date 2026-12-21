@@ -1,0 +1,492 @@
+#include "MacBackend.hpp"
+#include "KeyNames.hpp"
+#include "SkyLight.h"
+#include "core/Log.hpp"
+#include "core/WindowManager.hpp"
+#import <AppKit/AppKit.h>
+#include <cmath>
+#include <fcntl.h>
+#include <spawn.h>
+#include <unistd.h>
+
+extern char** environ;
+
+namespace hm {
+
+static MacBackend* g_backend = nullptr;
+
+// ------------------------------------------------------------------ helpers
+static std::string str(CFStringRef s) {
+    if (!s) return "";
+    char buf[1024];
+    if (CFStringGetCString(s, buf, sizeof(buf), kCFStringEncodingUTF8)) return buf;
+    return "";
+}
+static std::string axString(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef v = nullptr;
+    if (AXUIElementCopyAttributeValue(el, attr, &v) != kAXErrorSuccess || !v) return "";
+    std::string s = CFGetTypeID(v) == CFStringGetTypeID() ? str((CFStringRef)v) : "";
+    CFRelease(v);
+    return s;
+}
+static bool axBool(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef v = nullptr;
+    if (AXUIElementCopyAttributeValue(el, attr, &v) != kAXErrorSuccess || !v) return false;
+    bool b = CFGetTypeID(v) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)v);
+    CFRelease(v);
+    return b;
+}
+static double primaryHeight() { return NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0; }
+static Box flip(NSRect r) { return {r.origin.x, primaryHeight() - r.origin.y - r.size.height, r.size.width, r.size.height}; }
+
+Box MacBackend::axFrame(AXUIElementRef win) {
+    Box b;
+    CFTypeRef p = nullptr, s = nullptr;
+    if (AXUIElementCopyAttributeValue(win, kAXPositionAttribute, &p) == kAXErrorSuccess && p) {
+        CGPoint pt;
+        AXValueGetValue((AXValueRef)p, (AXValueType)kAXValueCGPointType, &pt);
+        b.x = pt.x; b.y = pt.y;
+        CFRelease(p);
+    }
+    if (AXUIElementCopyAttributeValue(win, kAXSizeAttribute, &s) == kAXErrorSuccess && s) {
+        CGSize sz;
+        AXValueGetValue((AXValueRef)s, (AXValueType)kAXValueCGSizeType, &sz);
+        b.w = sz.width; b.h = sz.height;
+        CFRelease(s);
+    }
+    return b;
+}
+
+// ------------------------------------------------------------------ C callbacks
+static void axCallback(AXObserverRef, AXUIElementRef el, CFStringRef notif, void*) {
+    if (g_backend) g_backend->onAXEvent(el, notif);
+}
+static CGEventRef tapCallback(CGEventTapProxy, CGEventType type, CGEventRef ev, void*) {
+    if (!g_backend) return ev;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (g_backend->tap) CGEventTapEnable(g_backend->tap, true);
+        return ev;
+    }
+    return g_backend->onKey(type, ev) ? nullptr : ev;
+}
+
+// ------------------------------------------------------------------ setup
+MacBackend::MacBackend(Config& cfg)
+    : m_cfg(cfg), m_anim(m_sa, [this](WindowID id, const Box& b) { setFrame(id, b); }) {
+    g_backend = this;
+    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0);
+}
+
+std::string MacBackend::method() const {
+    if (!m_methodOverride.empty()) return m_methodOverride;
+    auto m = m_cfg.getStr("hyprmac:animation_method");
+    return m.empty() ? "live" : m;
+}
+
+void MacBackend::refreshMonitors() {
+    std::vector<Monitor> mons;
+    int ext = 1, idx = 0;
+    for (NSScreen* s in NSScreen.screens) {
+        Monitor m;
+        m.id = idx++;
+        CGDirectDisplayID did = [s.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+        m.builtin     = CGDisplayIsBuiltin(did);
+        m.name        = m.builtin ? "eDP-1" : "DP-" + std::to_string(ext++); // Hyprland-style connector names
+        m.description = [s.localizedName UTF8String] ?: "";
+        m.full        = flip(s.frame);
+        m.usable      = flip(s.visibleFrame);
+        m.scale       = s.backingScaleFactor;
+        m.refreshRate = s.maximumFramesPerSecond > 0 ? s.maximumFramesPerSecond : 60;
+        mons.push_back(m);
+    }
+    if (m_wm) m_wm->setMonitors(mons);
+}
+
+void MacBackend::start() {
+    refreshMonitors();
+    m_sa.available(true);
+
+    // Restore any window a previous crash left hidden or scaled.
+    NSArray* infos = (__bridge_transfer NSArray*)CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
+    std::vector<WindowID> all;
+    for (NSDictionary* d in infos) if ([d[(__bridge id)kCGWindowLayer] intValue] == 0) all.push_back([d[(__bridge id)kCGWindowNumber] unsignedIntValue]);
+    m_anim.restoreAll(all);
+
+    for (NSRunningApplication* app in NSWorkspace.sharedWorkspace.runningApplications)
+        if (app.activationPolicy == NSApplicationActivationPolicyRegular) watchApp(app.processIdentifier);
+
+    NSNotificationCenter* nc = NSWorkspace.sharedWorkspace.notificationCenter;
+    [nc addObserverForName:NSWorkspaceDidLaunchApplicationNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* n) {
+        NSRunningApplication* app = n.userInfo[NSWorkspaceApplicationKey];
+        if (app.activationPolicy != NSApplicationActivationPolicyRegular) return;
+        pid_t pid = app.processIdentifier;
+        // apps are often not ready for Accessibility right away
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ this->watchApp(pid); });
+    }];
+    [nc addObserverForName:NSWorkspaceDidTerminateApplicationNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* n) {
+        this->unwatchApp(((NSRunningApplication*)n.userInfo[NSWorkspaceApplicationKey]).processIdentifier);
+    }];
+    [nc addObserverForName:NSWorkspaceDidActivateApplicationNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* n) {
+        this->appActivated(((NSRunningApplication*)n.userInfo[NSWorkspaceApplicationKey]).processIdentifier);
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
+        this->refreshMonitors();
+    }];
+    startEventTap();
+    watchConfig();
+    if (auto f = NSWorkspace.sharedWorkspace.frontmostApplication) appActivated(f.processIdentifier);
+}
+
+void MacBackend::shutdown() {
+    std::vector<WindowID> ids;
+    for (auto& [id, t] : m_windows) ids.push_back(id);
+    m_anim.restoreAll(ids);
+    // bring parked windows back on screen so nothing is lost when hyprmac stops
+    if (m_wm && !m_wm->monitors().empty()) {
+        const Box u = m_wm->monitors().front().usable;
+        for (auto& [id, e] : m_expected) {
+            bool parked = false;
+            for (auto& m : m_wm->monitors()) parked |= std::abs(e.x - (m.full.right() - 1)) < 2 && std::abs(e.y - (m.full.bottom() - 1)) < 2;
+            if (parked) setFrame(id, Box{u.x + 40, u.y + 40, std::min(e.w, u.w - 80), std::min(e.h, u.h - 80)});
+        }
+    }
+}
+
+// ------------------------------------------------------------------ apps and windows
+void MacBackend::watchApp(pid_t pid) {
+    if (m_observers.contains(pid) || pid == getpid()) return;
+    AXObserverRef obs = nullptr;
+    if (AXObserverCreate(pid, axCallback, &obs) != kAXErrorSuccess) return;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    for (CFStringRef n : {kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification})
+        AXObserverAddNotification(obs, app, n, nullptr);
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), kCFRunLoopDefaultMode);
+    m_observers[pid] = obs;
+    m_apps[pid]      = app;
+    CFArrayRef wins  = nullptr;
+    if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, (CFTypeRef*)&wins) == kAXErrorSuccess && wins) {
+        for (CFIndex i = 0; i < CFArrayGetCount(wins); ++i) trackWindow((AXUIElementRef)CFArrayGetValueAtIndex(wins, i), pid);
+        CFRelease(wins);
+    }
+}
+
+void MacBackend::unwatchApp(pid_t pid) {
+    std::vector<WindowID> gone;
+    for (auto& [id, t] : m_windows) if (t.pid == pid) gone.push_back(id);
+    for (auto id : gone) untrack(id);
+    if (auto it = m_observers.find(pid); it != m_observers.end()) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(it->second), kCFRunLoopDefaultMode);
+        CFRelease(it->second);
+        m_observers.erase(it);
+    }
+    if (auto it = m_apps.find(pid); it != m_apps.end()) { CFRelease(it->second); m_apps.erase(it); }
+}
+
+void MacBackend::trackWindow(AXUIElementRef win, pid_t pid) {
+    uint32_t wid = 0;
+    if (_AXUIElementGetWindow(win, &wid) != kAXErrorSuccess || !wid || m_windows.contains(wid)) return;
+    if (axString(win, kAXRoleAttribute) != "AXWindow" || axBool(win, kAXMinimizedAttribute)) return;
+    const std::string sub = axString(win, kAXSubroleAttribute);
+    const bool standard   = sub == "AXStandardWindow";
+    if (!standard && sub != "AXDialog" && sub != "AXFloatingWindow") return; // sheets, popovers, tooltips
+
+    m_windows[wid] = Tracked{(AXUIElementRef)CFRetain(win), pid};
+    if (auto it = m_observers.find(pid); it != m_observers.end())
+        for (CFStringRef n : {kAXUIElementDestroyedNotification, kAXWindowMovedNotification, kAXWindowResizedNotification,
+                              kAXTitleChangedNotification, kAXWindowMiniaturizedNotification})
+            AXObserverAddNotification(it->second, win, n, nullptr);
+
+    NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    Boolean settable = false;
+    AXUIElementIsAttributeSettable(win, kAXSizeAttribute, &settable);
+    Window w;
+    w.id       = wid;
+    w.pid      = pid;
+    w.bundleID = app.bundleIdentifier ? [app.bundleIdentifier UTF8String] : "";
+    w.appName  = app.localizedName ? [app.localizedName UTF8String] : "";
+    w.title    = axString(win, kAXTitleAttribute);
+    w.frame    = axFrame(win);
+    w.floating = !standard || !settable;
+    m_expected[wid] = w.frame;
+    if (m_wm) m_wm->windowOpened(w);
+}
+
+void MacBackend::untrack(WindowID id) {
+    auto it = m_windows.find(id);
+    if (it == m_windows.end()) return;
+    CFRelease(it->second.ax);
+    m_windows.erase(it);
+    m_expected.erase(id);
+    if (m_wm) m_wm->windowClosed(id);
+}
+
+WindowID MacBackend::idFor(AXUIElementRef el) {
+    for (auto& [id, t] : m_windows) if (CFEqual(t.ax, el)) return id;
+    return 0;
+}
+
+void MacBackend::appActivated(pid_t pid) {
+    auto it = m_apps.find(pid);
+    if (it == m_apps.end()) { watchApp(pid); it = m_apps.find(pid); if (it == m_apps.end()) return; }
+    AXUIElementRef win = nullptr;
+    if (AXUIElementCopyAttributeValue(it->second, kAXFocusedWindowAttribute, (CFTypeRef*)&win) == kAXErrorSuccess && win) {
+        WindowID id = idFor(win);
+        if (!id) { trackWindow(win, pid); id = idFor(win); }
+        CFRelease(win);
+        if (id && m_wm) m_wm->windowFocused(id);
+    }
+}
+
+void MacBackend::onAXEvent(AXUIElementRef el, CFStringRef notif) {
+    pid_t pid = 0;
+    AXUIElementGetPid(el, &pid);
+    if (CFEqual(notif, kAXWindowCreatedNotification)) { trackWindow(el, pid); return; }
+    if (CFEqual(notif, kAXFocusedWindowChangedNotification)) { appActivated(pid); return; }
+    WindowID id = idFor(el);
+    if (!id || !m_wm) return;
+    if (CFEqual(notif, kAXUIElementDestroyedNotification) || CFEqual(notif, kAXWindowMiniaturizedNotification)) { untrack(id); return; }
+    if (CFEqual(notif, kAXTitleChangedNotification)) { m_wm->windowTitleChanged(id, axString(el, kAXTitleAttribute)); return; }
+    // moved / resized: ignore our own moves and anything mid-animation; debounce the user's drags
+    if (m_anim.busy(id)) return;
+    Box now = axFrame(el);
+    if (auto e = m_expected.find(id); e != m_expected.end() && now.near(e->second, 2)) return;
+    const int serial = ++m_moveSerial[id];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (m_moveSerial[id] != serial || !m_windows.contains(id) || !m_wm) return;
+        Box f = this->axFrame(m_windows[id].ax);
+        if (auto e = m_expected.find(id); e != m_expected.end() && f.near(e->second, 2)) return;
+        m_expected[id] = f;
+        m_wm->windowFrameChanged(id, f, true);
+    });
+}
+
+// ------------------------------------------------------------------ IBackend
+void MacBackend::setFrame(WindowID id, const Box& b) {
+    auto it = m_windows.find(id);
+    if (it == m_windows.end()) return;
+    AXUIElementRef win = it->second.ax;
+    m_expected[id]     = b;
+    // AXEnhancedUserInterface (set by some assistive apps) makes resizes animate and lag; turn it off around the move, as yabai does.
+    AXUIElementRef app = m_apps.contains(it->second.pid) ? m_apps[it->second.pid] : nullptr;
+    const bool enhanced = app && axBool(app, CFSTR("AXEnhancedUserInterface"));
+    if (enhanced) AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanFalse);
+    CGPoint pt = CGPointMake(b.x, b.y);
+    CGSize  sz = CGSizeMake(b.w, b.h);
+    AXValueRef pv = AXValueCreate((AXValueType)kAXValueCGPointType, &pt);
+    AXValueRef sv = AXValueCreate((AXValueType)kAXValueCGSizeType, &sz);
+    AXUIElementSetAttributeValue(win, kAXPositionAttribute, pv);
+    AXUIElementSetAttributeValue(win, kAXSizeAttribute, sv);
+    AXUIElementSetAttributeValue(win, kAXPositionAttribute, pv); // again: some apps clamp position to the old size
+    CFRelease(pv);
+    CFRelease(sv);
+    if (enhanced) AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+}
+
+void MacBackend::applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec, const Bezier& curve) {
+    std::vector<FrameChange> known;
+    for (auto& c : changes) if (m_windows.contains(c.id)) known.push_back(c);
+    m_anim.animate(known, spec, curve, method());
+}
+
+void MacBackend::hideWindow(WindowID id, const Monitor& m) {
+    auto it = m_windows.find(id);
+    if (it == m_windows.end()) return;
+    // AeroSpace's trick: park the window in the monitor's bottom-right corner with
+    // one pixel left on screen, so macOS keeps it on this Space. No SIP needed.
+    Box cur = axFrame(it->second.ax);
+    setFrame(id, Box{m.full.right() - 1, m.full.bottom() - 1, cur.w, cur.h});
+}
+
+void MacBackend::focusWindow(WindowID id) {
+    auto it = m_windows.find(id);
+    if (it == m_windows.end()) return;
+    AXUIElementSetAttributeValue(it->second.ax, kAXMainAttribute, kCFBooleanTrue);
+    AXUIElementPerformAction(it->second.ax, kAXRaiseAction);
+    if (NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:it->second.pid]; app && !app.active)
+        [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+}
+
+void MacBackend::closeWindow(WindowID id) {
+    auto it = m_windows.find(id);
+    if (it == m_windows.end()) return;
+    AXUIElementRef btn = nullptr;
+    if (AXUIElementCopyAttributeValue(it->second.ax, kAXCloseButtonAttribute, (CFTypeRef*)&btn) == kAXErrorSuccess && btn) {
+        AXUIElementPerformAction(btn, kAXPressAction);
+        CFRelease(btn);
+    }
+}
+
+void MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<std::string, std::string>>& env) {
+    std::string cmd = trim(cmdIn);
+    if (cmd.empty()) return;
+    std::string path = std::string(getenv("PATH") ?: "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin";
+    // `exec, firefox`: if the first word isn't a command here but names a Linux app we know, open the Mac app.
+    std::string first = cmd.substr(0, cmd.find(' '));
+    bool onPath = first.find('/') != std::string::npos;
+    for (auto& dir : splitArgs(path, ':')) if (!onPath && access((dir + "/" + first).c_str(), X_OK) == 0) onPath = true;
+    if (!onPath) {
+        auto bundle = bundleForLinuxCommand(first);
+        if (!bundle.empty()) cmd = "open -b " + bundle + (cmd.size() > first.size() ? " --args" + cmd.substr(first.size()) : "");
+    }
+    std::vector<std::string> envs;
+    for (char** e = environ; *e; ++e) {
+        std::string s = *e;
+        if (!s.starts_with("PATH=")) envs.push_back(s);
+    }
+    envs.push_back("PATH=" + path);
+    envs.push_back("HYPRLAND_INSTANCE_SIGNATURE=" + signature);
+    if (!getenv("XDG_RUNTIME_DIR")) envs.push_back("XDG_RUNTIME_DIR=" + runtimeDir);
+    for (auto& [k, v] : env) envs.push_back(k + "=" + v);
+    std::vector<char*> envp;
+    for (auto& s : envs) envp.push_back(s.data());
+    envp.push_back(nullptr);
+    const char* argv[] = {"/bin/sh", "-c", cmd.c_str(), nullptr};
+    pid_t pid;
+    if (posix_spawn(&pid, "/bin/sh", nullptr, nullptr, (char* const*)argv, envp.data()) != 0) log(LogLevel::Warn, "exec failed: {}", cmd);
+    else log(LogLevel::Info, "exec: {}", cmd);
+}
+
+void MacBackend::warpCursor(double x, double y) {
+    CGWarpMouseCursorPosition(CGPointMake(x, y));
+    CGAssociateMouseAndMouseCursorPosition(true);
+}
+
+std::pair<double, double> MacBackend::cursorPos() {
+    CGEventRef e = CGEventCreate(nullptr);
+    CGPoint    p = CGEventGetLocation(e);
+    CFRelease(e);
+    return {p.x, p.y};
+}
+
+void MacBackend::quit() {
+    shutdown();
+    exit(0);
+}
+
+// ------------------------------------------------------------------ Hyprland's red error bar and notifications
+static NSPanel* makeBar(NSRect r, NSColor* bg) {
+    NSPanel* p = [[NSPanel alloc] initWithContentRect:r styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+    p.level              = NSStatusWindowLevel + 1;
+    p.ignoresMouseEvents = YES;
+    p.opaque             = NO;
+    p.backgroundColor    = bg;
+    p.hasShadow          = NO;
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary;
+    NSTextField* t = [NSTextField wrappingLabelWithString:@""];
+    t.textColor = NSColor.whiteColor;
+    t.font      = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
+    t.frame     = NSInsetRect(NSMakeRect(0, 0, r.size.width, r.size.height), 10, 5);
+    t.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [p.contentView addSubview:t];
+    return p;
+}
+
+void MacBackend::showErrorBar(const std::vector<std::string>& lines) {
+    NSPanel* p = (__bridge NSPanel*)m_errorPanel;
+    if (lines.empty()) { [p orderOut:nil]; return; }
+    NSScreen* s = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    std::string text = std::format("Config error{} in {}:", lines.size() > 1 ? "s" : "", m_cfg.path());
+    for (size_t i = 0; i < lines.size() && i < 8; ++i) text += "\n" + lines[i];
+    if (lines.size() > 8) text += std::format("\n({} more)", lines.size() - 8);
+    const CGFloat h = 18 * std::min<size_t>(lines.size() + 1, 10) + 12;
+    NSRect r = NSMakeRect(s.frame.origin.x, NSMaxY(s.frame) - h, s.frame.size.width, h);
+    if (!p) { p = makeBar(r, [NSColor colorWithSRGBRed:0.78 green:0.16 blue:0.16 alpha:0.92]); m_errorPanel = (__bridge_retained void*)p; }
+    [p setFrame:r display:YES];
+    ((NSTextField*)p.contentView.subviews.firstObject).stringValue = [NSString stringWithUTF8String:text.c_str()];
+    [p orderFrontRegardless];
+}
+
+void MacBackend::notify(const std::string& text, int ms) {
+    NSScreen* s = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    NSRect r = NSMakeRect(NSMaxX(s.visibleFrame) - 380, NSMaxY(s.visibleFrame) - 60, 360, 44);
+    NSPanel* p = (__bridge NSPanel*)m_notifyPanel;
+    if (!p) { p = makeBar(r, [NSColor colorWithWhite:0.12 alpha:0.92]); m_notifyPanel = (__bridge_retained void*)p; }
+    [p setFrame:r display:YES];
+    ((NSTextField*)p.contentView.subviews.firstObject).stringValue = [NSString stringWithUTF8String:text.c_str()];
+    [p orderFrontRegardless];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)std::max(500, ms) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [p orderOut:nil]; });
+}
+
+// ------------------------------------------------------------------ keybinds
+void MacBackend::startEventTap() {
+    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventFlagsChanged);
+    tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, tapCallback, nullptr);
+    if (!tap) { log(LogLevel::Err, "could not create the key event tap: allow hyprmac in Privacy & Security > Accessibility and Input Monitoring"); return; }
+    CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(nullptr, tap, 0);
+    CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
+    CFRelease(src);
+    CGEventTapEnable(tap, true);
+}
+
+bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
+    if (!m_wm) return false;
+    const uint16_t code  = (uint16_t)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
+    const CGEventFlags f = CGEventGetFlags(ev);
+    // SUPER is Cmd by default (where Super sits on a Mac keyboard); hyprmac:super_key can make it Option or Control.
+    const std::string superKey = m_cfg.getStr("hyprmac:super_key");
+    const bool cmd = f & kCGEventFlagMaskCommand, opt = f & kCGEventFlagMaskAlternate, ctl = f & kCGEventFlagMaskControl;
+    uint32_t mods = 0;
+    if (f & kCGEventFlagMaskShift) mods |= MOD_SHIFT;
+    if (f & kCGEventFlagMaskAlphaShift) mods |= MOD_CAPS;
+    if (superKey == "option") { if (opt) mods |= MOD_SUPER; if (cmd) mods |= MOD_ALT; if (ctl) mods |= MOD_CTRL; }
+    else if (superKey == "ctrl") { if (ctl) mods |= MOD_SUPER; if (cmd) mods |= MOD_CTRL; if (opt) mods |= MOD_ALT; }
+    else { if (cmd) mods |= MOD_SUPER; if (opt) mods |= MOD_ALT; if (ctl) mods |= MOD_CTRL; }
+
+    std::string name = keyNameFor(code);
+    if (name.empty()) return false;
+    if (type == kCGEventFlagsChanged) {
+        // a modifier on its own (e.g. bindr = SUPER, SUPER_L, exec, ...): never swallow these
+        const bool down = (uint32_t)f > m_lastFlags;
+        m_lastFlags = (uint32_t)f;
+        m_wm->handleKey(mods, name, down, false);
+        return false;
+    }
+    const bool repeat = CGEventGetIntegerValueField(ev, kCGKeyboardEventAutorepeat) != 0;
+    return m_wm->handleKey(mods, name, type == kCGEventKeyDown, repeat);
+}
+
+// ------------------------------------------------------------------ live reload, like Hyprland
+void MacBackend::watchConfig() {
+    if (m_configSource) { dispatch_source_cancel((__bridge dispatch_source_t)m_configSource); CFBridgingRelease(m_configSource); m_configSource = nullptr; }
+    int fd = open(m_cfg.path().c_str(), O_EVTONLY);
+    if (fd < 0) return;
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd, DISPATCH_VNODE_WRITE | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_EXTEND, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(src, ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (!m_cfg.getInt("misc:disable_autoreload") && m_wm) {
+                log(LogLevel::Info, "config changed, reloading");
+                m_wm->reloadConfig();
+            }
+            this->watchConfig(); // editors save by replacing the file; watch the new one
+        });
+    });
+    dispatch_source_set_cancel_handler(src, ^{ close(fd); });
+    dispatch_resume(src);
+    m_configSource = (__bridge_retained void*)src;
+}
+
+// ------------------------------------------------------------------ hyprmac's own hyprctl commands
+std::string MacBackend::platformCommand(const std::string& req) {
+    auto parts = splitArgs(req, ' ');
+    if (parts[0] == "animstats")
+        return std::format("{{\"method\": \"{}\", \"dockPayload\": {}, \"last\": {}, \"summary\": {}, \"log\": \"{}\"}}", method(),
+                           m_sa.available(true) ? "true" : "false", m_anim.lastJson(), m_anim.summary(), m_anim.logPath());
+    if (parts[0] == "animtest") {
+        // hyprctl animtest [live|snapshot] [N]: retile the focused workspace N times with one method
+        std::string m = parts.size() > 1 ? parts[1] : method();
+        int n = parts.size() > 2 ? std::max(1, std::atoi(parts[2].c_str())) : 10;
+        if (m != "live" && m != "snapshot") return "animtest: method must be live or snapshot";
+        if (!m_sa.available(true)) return "animtest: the Dock payload is not loaded, so nothing can animate. See docs/TESTING.md, step 4";
+        m_methodOverride = m;
+        const bool master = m_cfg.getStr("general:layout") == "master";
+        for (int i = 0; i < n; ++i)
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 1500) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                if (m_wm) m_wm->dispatch(master ? "layoutmsg" : "togglesplit", master ? "orientationnext" : "");
+            });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(n * 1500 + 500) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ m_methodOverride.clear(); });
+        return std::format("animtest: {} retiles with the {} method, one every 1.5 s. Then run: hyprctl animstats", n, m);
+    }
+    return "unknown request";
+}
+
+} // namespace hm
