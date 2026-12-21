@@ -29,6 +29,7 @@ class WindowManager {
     // Returns true when a bind consumed the key. key uses Hyprland names.
     bool handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat);
     void reloadConfig();
+    void retileAll() { for (auto& m : m_monitors) arrangeMonitor(m); }
     void startup();                               // exec-once etc.
 
     // ---- dispatchers (hyprctl dispatch NAME ARG and binds)

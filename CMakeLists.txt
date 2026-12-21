@@ -36,13 +36,17 @@ file(GLOB CORE_SRC CONFIGURE_DEPENDS src/core/*.cpp)
 add_library(hyprmac_core STATIC ${CORE_SRC})
 target_include_directories(hyprmac_core PUBLIC src third_party/hyprland-values)
 target_link_libraries(hyprmac_core PUBLIC hyprlang)
-target_compile_options(hyprmac_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_compile_options(hyprmac_core PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 find_package(Threads REQUIRED)
 target_link_libraries(hyprmac_core PUBLIC Threads::Threads)
+
+# ---------------------------------------------------------------- hyprctl client
+add_executable(hyprctl src/hyprctl/main.cpp)
+target_compile_options(hyprctl PRIVATE -Wall -Wextra)
 
 # ---------------------------------------------------------------- tests (run anywhere)
 enable_testing()
 add_executable(hyprmac_tests tests/main.cpp)
 target_link_libraries(hyprmac_tests PRIVATE hyprmac_core)
-add_test(NAME core WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests COMMAND hyprmac_tests)
+add_test(NAME core WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests COMMAND hyprmac_tests $<TARGET_FILE:hyprctl>)
 

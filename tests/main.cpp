@@ -3,6 +3,15 @@
 #include "core/Config.hpp"
 #include "core/Bezier.hpp"
 #include "core/WindowManager.hpp"
+#include "core/IPC.hpp"
+#include "core/HyprCtl.hpp"
+#include <cstdlib>
+#include <thread>
+#include <chrono>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -201,9 +210,68 @@ static void testMaster() {
     CHECK(std::abs(wm.windows().at(4).target.w - (1920 * 0.7 - 22 - 7)) < 1.01);
 }
 
-int main() {
+static std::string run(const std::string& cmd) {
+    std::string out;
+    FILE* p = popen(cmd.c_str(), "r");
+    if (!p) return out;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), p)) > 0) out.append(buf, n);
+    pclose(p);
+    return out;
+}
+
+static void testIPC(const char* hyprctlPath) {
+    Config c("../examples/hyprland.conf");
+    c.load();
+    FakeBackend be;
+    WindowManager wm(c, be);
+    wm.setMonitors({testMonitor()});
+    // tests have no main run loop: run handlers inline (the server thread waits on a future)
+    IPCServer ipc([&](const std::string& r) { return handleHyprCtl(wm, r, {}); }, [](std::function<void()> f) { f(); });
+    wm.onEvent = [&](const std::string& n, const std::string& d) { ipc.broadcast(n, d); };
+    CHECK(ipc.start());
+    setenv("HYPRLAND_INSTANCE_SIGNATURE", ipc.signature().c_str(), 1);
+
+    // an events listener, like a Waybar module or a shell script with socat
+    int ev = socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un a{}; a.sun_family = AF_UNIX;
+    std::strncpy(a.sun_path, (ipc.instanceDir() + "/.socket2.sock").c_str(), sizeof(a.sun_path) - 1);
+    CHECK(connect(ev, (sockaddr*)&a, sizeof(a)) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    wm.windowOpened(mk(1, "net.kovidgoyal.kitty"));
+    std::string hc = hyprctlPath;
+    auto clients = run(hc + " -j clients");
+    CHECK(clients.find("\"class\": \"kitty\"") != std::string::npos);
+    CHECK(clients.find("\"address\": \"0x1\"") != std::string::npos);
+    CHECK(run(hc + " dispatch workspace 3").starts_with("ok"));
+    CHECK(run(hc + " -j activeworkspace").find("\"id\": 3") != std::string::npos);
+    CHECK(run(hc + " -j getoption general:gaps_out").find("\"str\": \"20\"") != std::string::npos);
+    CHECK(run(hc + " keyword general:border_size 4").starts_with("ok"));
+    CHECK(c.getInt("general:border_size") == 4);
+    CHECK(run(hc + " -j --batch 'dispatch workspace 1 ; activeworkspace'").find("\"id\": 1") != std::string::npos);
+    CHECK(run(hc + " -j monitors").find("\"name\": \"eDP-1\"") != std::string::npos);
+    CHECK(run(hc + " binds").find("dispatcher: togglesplit") != std::string::npos);
+    CHECK(run(hc + " version").starts_with("hyprmac"));
+    CHECK(run(hc + " dispatch nonsense").starts_with("Invalid dispatcher"));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    char buf[8192] = {};
+    ssize_t n = recv(ev, buf, sizeof(buf) - 1, MSG_DONTWAIT);
+    std::string events = n > 0 ? std::string(buf, n) : "";
+    CHECK(events.find("openwindow>>1,1,kitty,") != std::string::npos);
+    CHECK(events.find("activewindowv2>>1\n") != std::string::npos);
+    CHECK(events.find("workspace>>3\n") != std::string::npos);
+    CHECK(events.find("workspacev2>>1,1\n") != std::string::npos);
+    close(ev);
+    ipc.stop();
+}
+
+int main(int argc, char** argv) {
     testDwindle();
     testMaster();
+    if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
     testBezier();
     testConfig();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
