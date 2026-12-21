@@ -1,0 +1,464 @@
+#include "Config.hpp"
+#include "Log.hpp"
+#include <hyprlang.hpp>
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <glob.h>
+
+namespace hm {
+
+using namespace Hyprlang;
+
+static Config* g_parsing = nullptr; // hyprlang handlers are plain C function pointers
+
+std::string trim(std::string s) {
+    auto ws = [](unsigned char c) { return std::isspace(c); };
+    s.erase(s.begin(), std::find_if_not(s.begin(), s.end(), ws));
+    s.erase(std::find_if_not(s.rbegin(), s.rend(), ws).base(), s.end());
+    return s;
+}
+
+std::vector<std::string> splitArgs(const std::string& s, char sep, size_t maxParts) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (true) {
+        if (maxParts && out.size() + 1 == maxParts) { out.push_back(trim(s.substr(start))); break; }
+        size_t p = s.find(sep, start);
+        if (p == std::string::npos) { out.push_back(trim(s.substr(start))); break; }
+        out.push_back(trim(s.substr(start, p - start)));
+        start = p + 1;
+    }
+    return out;
+}
+
+static std::string lower(std::string s) {
+    std::ranges::transform(s, s.begin(), [](unsigned char c) { return std::tolower(c); });
+    return s;
+}
+
+uint32_t parseMods(const std::string& in) {
+    std::string s = in;
+    std::ranges::transform(s, s.begin(), [](unsigned char c) { return std::toupper(c); });
+    uint32_t m = 0;
+    auto has = [&](const char* k) { return s.find(k) != std::string::npos; };
+    if (has("SHIFT")) m |= MOD_SHIFT;
+    if (has("CAPS")) m |= MOD_CAPS;
+    if (has("CTRL") || has("CONTROL")) m |= MOD_CTRL;
+    if (has("ALT") || has("MOD1")) m |= MOD_ALT;
+    if (has("MOD2")) m |= MOD_MOD2;
+    if (has("MOD3")) m |= MOD_MOD3;
+    if (has("SUPER") || has("WIN") || has("LOGO") || has("MOD4") || has("META")) m |= MOD_SUPER;
+    if (has("MOD5")) m |= MOD_MOD5;
+    return m;
+}
+
+std::string modsToString(uint32_t m) {
+    std::string s;
+    if (m & MOD_SUPER) s += "SUPER ";
+    if (m & MOD_CTRL) s += "CTRL ";
+    if (m & MOD_ALT) s += "ALT ";
+    if (m & MOD_SHIFT) s += "SHIFT ";
+    if (!s.empty()) s.pop_back();
+    return s;
+}
+
+// ------------------------------------------------------------------ handlers
+static CParseResult wrap(std::optional<std::string> err) {
+    CParseResult r;
+    if (err) r.setError(err->c_str());
+    return r;
+}
+static CParseResult hBind(const char* c, const char* v) { return wrap(g_parsing->onBind(c, v)); }
+static CParseResult hUnbind(const char*, const char* v) { return wrap(g_parsing->onUnbind(v)); }
+static CParseResult hAnimation(const char*, const char* v) { return wrap(g_parsing->onAnimation(v)); }
+static CParseResult hBezier(const char*, const char* v) { return wrap(g_parsing->onBezier(v)); }
+static CParseResult hWindowRule(const char*, const char* v) { return wrap(g_parsing->onWindowRule(v, false)); }
+static CParseResult hWindowRuleV2(const char*, const char* v) { return wrap(g_parsing->onWindowRule(v, true)); }
+static CParseResult hExec(const char*, const char* v) { return wrap(g_parsing->onExec(v, false)); }
+static CParseResult hExecOnce(const char*, const char* v) { return wrap(g_parsing->onExec(v, true)); }
+static CParseResult hSubmap(const char*, const char* v) { return wrap(g_parsing->onSubmap(v)); }
+static CParseResult hEnv(const char*, const char* v) { return wrap(g_parsing->onEnv(v)); }
+static CParseResult hMonitor(const char*, const char* v) { g_parsing->onMonitor(v); return {}; }
+static CParseResult hWorkspace(const char*, const char* v) { g_parsing->onWorkspace(v); return {}; }
+static CParseResult hIgnored(const char* c, const char*) {
+    g_parsing->warn(std::format("{} lines are read but not supported on macOS yet", c));
+    return {};
+}
+static CParseResult hSource(const char*, const char* v) {
+    std::string pat = trim(v);
+    if (pat.starts_with("~/")) if (const char* home = std::getenv("HOME")) pat = std::string(home) + pat.substr(1);
+    if (!pat.starts_with("/")) pat = (std::filesystem::path(g_parsing->path()).parent_path() / pat).string();
+    glob_t g{};
+    std::string err;
+    if (glob(pat.c_str(), GLOB_NOCHECK, nullptr, &g) == 0) {
+        for (size_t i = 0; i < g.gl_pathc; ++i) {
+            std::string file = g.gl_pathv[i];
+            if (!std::filesystem::exists(file)) { err += std::format("source= file {} does not exist\n", file); continue; }
+            g_parsing->onSource(file);
+            extern CParseResult hmParseFile(const std::string&);
+            auto r = hmParseFile(file);
+            if (r.error) err += r.getError() + std::string("\n");
+        }
+    }
+    globfree(&g);
+    if (!err.empty()) err.pop_back();
+    return wrap(err.empty() ? std::nullopt : std::optional{err});
+}
+
+static CConfig* g_parser = nullptr;
+CParseResult    hmParseFile(const std::string& f) { return g_parser->parseFile(f.c_str()); }
+
+// Options removed from Hyprland before 0.56 that older configs still carry.
+// Accepted so a config that worked on an older Hyprland loads; flagged as ignored.
+static const char* LEGACY_OPTIONS[] = {
+    "dwindle:pseudotile", "dwindle:no_gaps_when_only", "master:new_is_master", "master:no_gaps_when_only",
+    "decoration:drop_shadow", "decoration:shadow_range", "decoration:shadow_render_power", "decoration:col.shadow",
+    "decoration:col.shadow_inactive", "decoration:shadow_offset", "decoration:shadow_ignore_window",
+    "general:cursor_inactive_timeout", "general:no_cursor_warps", "gestures:workspace_swipe",
+    "gestures:workspace_swipe_fingers", "gestures:workspace_swipe_distance", "misc:no_direct_scanout",
+};
+
+static const char* RULE_PROPS[] = {"class", "title", "initial_class", "initial_title", "float", "tag", "xwayland",
+                                    "fullscreen", "pin", "focus", "group", "workspace", "content", "modal"};
+static const char* RULE_EFFECTS[] = {
+    "float", "tile", "fullscreen", "maximize", "workspace", "monitor", "size", "move", "center", "opacity", "pin",
+    "no_initial_focus", "animation", "border_size", "border_color", "rounding", "no_blur", "no_shadow", "no_dim",
+    "dim_around", "opaque", "stay_focused", "suppress_event", "pseudo", "keep_aspect_ratio", "min_size", "max_size",
+    "idle_inhibit", "tag", "group", "persistent_size", "no_anim", "no_focus", "decorate", "fullscreen_state"};
+
+// ------------------------------------------------------------------ Config
+Config::Config(std::string path) : m_path(std::move(path)) {}
+Config::~Config() = default;
+
+void Config::resetCollected() {
+    m_binds.clear();
+    m_currentSubmap.clear();
+    m_rules.clear();
+    m_execs.clear();
+    m_env.clear();
+    m_monitors.clear();
+    m_workspaces.clear();
+    m_warnings.clear();
+    m_errors.clear();
+    m_sourced.clear();
+    m_beziers.reset();
+    m_anims.clear();
+    static const std::pair<const char*, const char*> TREE[] = {
+        {"global", ""}, {"windows", "global"}, {"layers", "global"}, {"fade", "global"}, {"border", "global"},
+        {"borderangle", "global"}, {"shadowangle", "global"}, {"glowangle", "global"}, {"workspaces", "global"},
+        {"zoomFactor", "global"}, {"monitorAdded", "global"}, {"layersIn", "layers"}, {"layersOut", "layers"},
+        {"windowsIn", "windows"}, {"windowsOut", "windows"}, {"windowsMove", "windows"}, {"fadeIn", "fade"},
+        {"fadeOut", "fade"}, {"fadeSwitch", "fade"}, {"fadeShadow", "fade"}, {"fadeGlow", "fade"}, {"fadeDim", "fade"},
+        {"fadeLayers", "fade"}, {"fadeLayersIn", "fadeLayers"}, {"fadeLayersOut", "fadeLayers"}, {"fadePopups", "fade"},
+        {"fadePopupsIn", "fadePopups"}, {"fadePopupsOut", "fadePopups"}, {"fadeDpms", "fade"},
+        {"workspacesIn", "workspaces"}, {"workspacesOut", "workspaces"}, {"specialWorkspace", "workspaces"},
+        {"specialWorkspaceIn", "specialWorkspace"}, {"specialWorkspaceOut", "specialWorkspace"}};
+    for (auto [n, p] : TREE) m_anims[n] = AnimationNode{.name = n, .parent = p};
+    m_anims["global"].overridden = true; // root: enabled, 8 ds, default curve
+}
+
+void Config::createParser() {
+    m_cfg = std::make_unique<CConfig>(m_path.c_str(), SConfigOptions{.throwAllErrors = true, .allowMissingConfig = true});
+    g_parser = m_cfg.get();
+#define HM_VALUE(kind, name, ...) m_cfg->addConfigValue(name, kind##_V(__VA_ARGS__));
+#define INT_V(d) CConfigValue{(INT)(d)}
+#define FLOAT_V(d) CConfigValue{(FLOAT)(d)}
+#define STR_V(d) CConfigValue{(STRING)(d)}
+#define VEC2_V(...) CConfigValue{SVector2D __VA_ARGS__}
+#include "config_values.inc"
+#undef HM_VALUE
+    for (auto* o : LEGACY_OPTIONS) m_cfg->addConfigValue(o, CConfigValue{(STRING) ""});
+    m_cfg->addConfigValue("autogenerated", CConfigValue{(INT)0});
+    // hyprmac's own options, under a category Hyprland never uses
+    m_cfg->addConfigValue("hyprmac:animation_method", CConfigValue{(STRING) "live"}); // live | snapshot | none
+    m_cfg->addConfigValue("hyprmac:super_key", CConfigValue{(STRING) "cmd"});         // cmd | option | ctrl
+    m_cfg->addConfigValue("hyprmac:frame_log", CConfigValue{(INT)1});
+
+    m_cfg->addSpecialCategory("device", {.key = "name", .ignoreMissing = true});
+    for (auto* v : {"sensitivity", "accel_profile", "kb_layout", "kb_variant", "kb_options", "natural_scroll", "enabled",
+                    "repeat_rate", "repeat_delay", "tap-to-click", "left_handed", "scroll_factor", "middle_button_emulation"})
+        m_cfg->addSpecialConfigValue("device", v, CConfigValue{(STRING) ""});
+    m_cfg->addSpecialCategory("monitorv2", {.key = "output", .ignoreMissing = true});
+    for (auto* v : {"disabled", "mode", "position", "scale", "transform", "vrr", "bitdepth", "cm", "mirror", "addreserved"})
+        m_cfg->addSpecialConfigValue("monitorv2", v, CConfigValue{(STRING) ""});
+    m_cfg->addSpecialCategory("windowrule", {.key = "name", .ignoreMissing = true});
+    m_cfg->addSpecialConfigValue("windowrule", "enable", CConfigValue{(INT)1});
+    for (auto* p : RULE_PROPS) m_cfg->addSpecialConfigValue("windowrule", std::format("match:{}", p).c_str(), CConfigValue{(STRING) ""});
+    for (auto* e : RULE_EFFECTS) m_cfg->addSpecialConfigValue("windowrule", e, CConfigValue{(STRING) ""});
+    m_cfg->addSpecialCategory("plugin", {.key = nullptr, .ignoreMissing = true, .anonymousKeyBased = true});
+
+    m_cfg->registerHandler(&hBind, "bind", {.allowFlags = true});
+    m_cfg->registerHandler(&hUnbind, "unbind", {});
+    m_cfg->registerHandler(&hAnimation, "animation", {});
+    m_cfg->registerHandler(&hBezier, "bezier", {});
+    m_cfg->registerHandler(&hWindowRule, "windowrule", {});
+    m_cfg->registerHandler(&hWindowRuleV2, "windowrulev2", {});
+    m_cfg->registerHandler(&hExec, "exec", {});
+    m_cfg->registerHandler(&hExecOnce, "exec-once", {});
+    m_cfg->registerHandler(&hExec, "execr", {});
+    m_cfg->registerHandler(&hExecOnce, "execr-once", {});
+    m_cfg->registerHandler(&hSubmap, "submap", {});
+    m_cfg->registerHandler(&hEnv, "env", {.allowFlags = true});
+    m_cfg->registerHandler(&hMonitor, "monitor", {});
+    m_cfg->registerHandler(&hWorkspace, "workspace", {});
+    m_cfg->registerHandler(&hSource, "source", {});
+    for (auto* n : {"exec-shutdown", "layerrule", "layerrulev2", "plugin", "permission"}) m_cfg->registerHandler(&hIgnored, n, {});
+    m_cfg->registerHandler(&hIgnored, "gesture", {.allowFlags = true});
+    m_cfg->commence();
+}
+
+std::vector<std::string> Config::load() {
+    resetCollected();
+    g_parsing = this;
+    createParser();
+    auto res = m_cfg->parse();
+    g_parsing = nullptr;
+    if (res.error) {
+        for (auto& l : splitArgs(res.getError(), '\n'))
+            if (!l.empty()) m_errors.push_back(l);
+    }
+    for (auto* o : LEGACY_OPTIONS)
+        if (auto* v = m_cfg->getConfigValuePtr(o); v && v->m_bSetByUser)
+            m_warnings.push_back(std::format("{} was removed from Hyprland; accepted and ignored", o));
+    collectRuleBlocks();
+    log(LogLevel::Info, "config {}: {} binds, {} rules, {} errors, {} warnings", m_path, m_binds.size(), m_rules.size(), m_errors.size(), m_warnings.size());
+    return m_errors;
+}
+
+std::optional<std::string> Config::keyword(const std::string& name, const std::string& value) {
+    g_parsing = this;
+    auto r = m_cfg->parseDynamic(name.c_str(), value.c_str());
+    g_parsing = nullptr;
+    if (r.error) return r.getError();
+    return std::nullopt;
+}
+
+void Config::collectRuleBlocks() {
+    for (auto& key : m_cfg->listKeysForSpecialCategory("windowrule")) {
+        WindowRule r;
+        r.source = "windowrule { name = " + key + " }";
+        if (auto* en = m_cfg->getSpecialConfigValuePtr("windowrule", "enable", key.c_str()); en && std::any_cast<INT>(en->getValue()) == 0) continue;
+        auto get = [&](const std::string& n) -> std::string {
+            auto* v = m_cfg->getSpecialConfigValuePtr("windowrule", n.c_str(), key.c_str());
+            return (v && v->m_bSetByUser) ? std::string(std::any_cast<const char*>(v->getValue())) : "";
+        };
+        for (auto* p : RULE_PROPS) if (auto s = get(std::format("match:{}", p)); !s.empty()) r.matches.emplace_back(p, s);
+        for (auto* e : RULE_EFFECTS) if (auto s = get(e); !s.empty()) r.effects.emplace_back(e, s);
+        if (!r.effects.empty()) m_rules.push_back(std::move(r));
+    }
+}
+
+static const void* valuePtr(Hyprlang::CConfig* c, const char* n) { return c ? c->getConfigValuePtr(n) : nullptr; }
+
+int64_t Config::getInt(const char* name) const {
+    auto* v = (CConfigValue*)valuePtr(m_cfg.get(), name);
+    if (!v) return 0;
+    try { return std::any_cast<INT>(v->getValue()); } catch (...) { return 0; }
+}
+double Config::getFloat(const char* name) const {
+    auto* v = (CConfigValue*)valuePtr(m_cfg.get(), name);
+    if (!v) return 0;
+    try { return std::any_cast<FLOAT>(v->getValue()); } catch (...) {}
+    try { return (double)std::any_cast<INT>(v->getValue()); } catch (...) { return 0; }
+}
+std::string Config::getStr(const char* name) const {
+    auto* v = (CConfigValue*)valuePtr(m_cfg.get(), name);
+    if (!v) return "";
+    try { return std::any_cast<const char*>(v->getValue()); } catch (...) { return ""; }
+}
+std::pair<double, double> Config::getVec2(const char* name) const {
+    auto* v = (CConfigValue*)valuePtr(m_cfg.get(), name);
+    if (!v) return {0, 0};
+    try { auto x = std::any_cast<SVector2D>(v->getValue()); return {x.x, x.y}; } catch (...) { return {0, 0}; }
+}
+std::array<double, 4> Config::getGaps(const char* name) const {
+    auto parts = splitArgs(trim(getStr(name)), ' ');
+    std::vector<double> n;
+    for (auto& p : parts) if (!p.empty()) n.push_back(std::atof(p.c_str()));
+    if (n.empty()) return {0, 0, 0, 0};
+    if (n.size() == 1) return {n[0], n[0], n[0], n[0]};
+    if (n.size() == 2) return {n[0], n[1], n[0], n[1]};
+    if (n.size() == 3) return {n[0], n[1], n[2], n[1]};
+    return {n[0], n[1], n[2], n[3]};
+}
+
+std::optional<std::string> Config::describeOption(const std::string& name, bool json) const {
+    auto* v = m_cfg ? m_cfg->getConfigValuePtr(name.c_str()) : nullptr;
+    if (!v) return std::nullopt;
+    auto a = v->getValue();
+    std::string kind, val;
+    if (a.type() == typeid(INT)) { kind = "int"; val = std::to_string(std::any_cast<INT>(a)); }
+    else if (a.type() == typeid(FLOAT)) { kind = "float"; val = std::format("{:.6f}", std::any_cast<FLOAT>(a)); }
+    else if (a.type() == typeid(SVector2D)) { auto x = std::any_cast<SVector2D>(a); kind = "vec2"; val = json ? std::format("[{}, {}]", x.x, x.y) : std::format("{} {}", x.x, x.y); }
+    else { kind = "str"; val = std::any_cast<const char*>(a); if (json) val = "\"" + val + "\""; }
+    if (json) return std::format("{{\"option\": \"{}\", \"{}\": {}, \"set\": {}}}", name, kind, val, v->m_bSetByUser ? "true" : "false");
+    return std::format("{}: {}\nset: {}", kind, val, v->m_bSetByUser ? "true" : "false");
+}
+
+// ------------------------------------------------------------------ keyword handlers
+std::optional<std::string> Config::onBind(const std::string& cmd, const std::string& v) {
+    Bind b;
+    const std::string flags = cmd.size() > 4 ? cmd.substr(4) : "";
+    for (char f : flags) {
+        switch (f) {
+            case 'l': b.locked = true; break;
+            case 'r': b.release = true; break;
+            case 'e': b.repeat = true; break;
+            case 'm': b.mouse = true; break;
+            case 'n': b.nonConsuming = true; break;
+            case 't': b.transparent = true; break;
+            case 'i': b.ignoreMods = true; break;
+            case 'o': b.longPress = true; break;
+            case 'd': case 's': case 'c': case 'g': case 'p': case 'u': break;
+            default: return std::format("bind: invalid flag {}", f);
+        }
+    }
+    const bool hasDesc = flags.find('d') != std::string::npos;
+    auto parts = splitArgs(v, ',', hasDesc ? 5 : 4);
+    if (parts.size() < 3) return std::format("bind: too few args in '{}'", v);
+    b.modsText = parts[0];
+    b.mods     = parseMods(parts[0]);
+    b.key      = lower(parts[1]);
+    size_t i   = 2;
+    if (hasDesc) b.description = parts.size() > i ? parts[i++] : "";
+    b.dispatcher = parts.size() > i ? lower(parts[i++]) : "";
+    b.arg        = parts.size() > i ? parts[i] : "";
+    b.submap     = m_currentSubmap;
+    if (b.key.empty() && !b.mouse) return std::format("bind: empty key in '{}'", v);
+    if (b.mouse && b.dispatcher.empty()) { b.dispatcher = b.arg; b.arg.clear(); }
+    m_binds.push_back(std::move(b));
+    return std::nullopt;
+}
+
+std::optional<std::string> Config::onUnbind(const std::string& v) {
+    auto parts = splitArgs(v, ',');
+    if (parts.size() < 2) return "unbind: needs MODS, key";
+    auto mods = parseMods(parts[0]);
+    auto key  = lower(parts[1]);
+    std::erase_if(m_binds, [&](const Bind& b) { return b.mods == mods && b.key == key; });
+    return std::nullopt;
+}
+
+std::optional<std::string> Config::onBezier(const std::string& v) {
+    auto p = splitArgs(v, ',');
+    if (p.size() != 5) return std::format("bezier: expected NAME, X0, Y0, X1, Y1 in '{}'", v);
+    m_beziers.set(p[0], Bezier{std::atof(p[1].c_str()), std::atof(p[2].c_str()), std::atof(p[3].c_str()), std::atof(p[4].c_str())});
+    return std::nullopt;
+}
+
+std::optional<std::string> Config::onAnimation(const std::string& v) {
+    auto p = splitArgs(v, ',');
+    if (p.size() < 2) return std::format("animation: too few args in '{}'", v);
+    auto it = m_anims.find(p[0]);
+    if (it == m_anims.end()) return std::format("no such animation {}", p[0]);
+    auto& n      = it->second;
+    n.overridden = true;
+    n.enabled    = p[1] != "0" && p[1] != "false";
+    if (!n.enabled) return std::nullopt;
+    if (p.size() < 4) return std::format("animation: expected NAME, ONOFF, SPEED, CURVE[, STYLE] in '{}'", v);
+    n.speed = std::atof(p[2].c_str());
+    if (n.speed <= 0) return std::format("animation: invalid speed in '{}'", v);
+    if (!m_beziers.has(p[3])) return std::format("no such bezier {}", p[3]);
+    n.curve = p[3];
+    n.style = p.size() > 4 ? p[4] : "";
+    return std::nullopt;
+}
+
+AnimationSpec Config::animation(const std::string& name) const {
+    auto it = m_anims.find(name);
+    while (it != m_anims.end() && !it->second.overridden) it = m_anims.find(it->second.parent);
+    AnimationSpec s;
+    if (it == m_anims.end()) return s;
+    s.enabled    = it->second.enabled && getInt("animations:enabled");
+    s.durationMs = it->second.speed * 100.0;
+    s.curve      = it->second.curve;
+    // Hyprland keeps a style set on the named node even when it inherits timing.
+    auto own     = m_anims.find(name);
+    s.style      = (own != m_anims.end() && own->second.overridden) ? own->second.style : it->second.style;
+    return s;
+}
+
+std::optional<std::string> Config::onWindowRule(const std::string& v, bool v2) {
+    WindowRule r;
+    r.source = (v2 ? "windowrulev2 = " : "windowrule = ") + v;
+    auto parts = splitArgs(v, ',');
+    const bool modern = !v2 && std::ranges::any_of(parts, [](auto& s) { return s.starts_with("match:"); });
+    if (modern) {
+        // Hyprland 0.53+: windowrule = match:class ^(kitty)$, float on, workspace 2
+        for (auto& el : parts) {
+            auto sp = el.find(' ');
+            if (sp == std::string::npos) return std::format("invalid field {}: missing a value", el);
+            if (el.starts_with("match:")) r.matches.emplace_back(el.substr(6, sp - 6), trim(el.substr(sp + 1)));
+            else r.effects.emplace_back(el.substr(0, sp), trim(el.substr(sp + 1)));
+        }
+    } else {
+        // windowrulev2 = float, class:^(kitty)$, title:...   |   old windowrule = float, ^(kitty)$
+        if (parts.size() < 2) return std::format("windowrule: too few args in '{}'", v);
+        auto sp = parts[0].find(' ');
+        r.effects.emplace_back(parts[0].substr(0, sp), sp == std::string::npos ? "on" : trim(parts[0].substr(sp + 1)));
+        for (size_t i = 1; i < parts.size(); ++i) {
+            auto c = parts[i].find(':');
+            if (v2 && c != std::string::npos) {
+                std::string prop = parts[i].substr(0, c);
+                if (prop == "initialClass") prop = "initial_class";
+                if (prop == "initialTitle") prop = "initial_title";
+                if (prop == "floating") prop = "float";
+                r.matches.emplace_back(prop, trim(parts[i].substr(c + 1)));
+            } else if (!v2) {
+                if (parts[i].starts_with("title:")) r.matches.emplace_back("title", parts[i].substr(6));
+                else r.matches.emplace_back("class", parts[i]);
+            }
+        }
+        if (v2) warn(std::format("windowrulev2 is deprecated in Hyprland 0.53+, hyprmac still reads it: {}", v));
+    }
+    m_rules.push_back(std::move(r));
+    return std::nullopt;
+}
+
+// Linux programs that have no meaning on macOS. Their exec lines are skipped
+// with a warning; the macOS menu bar, Dock, Spotlight and Notification Center
+// stand in for them.
+static const char* LINUX_ONLY[] = {
+    "waybar", "rofi", "wofi", "fuzzel", "tofi", "quickshell", "qs", "eww", "ags", "hyprpanel", "swaync", "mako", "dunst",
+    "hypridle", "hyprlock", "hyprpaper", "swaybg", "swww", "swww-daemon", "mpvpaper", "nm-applet", "blueman-applet",
+    "dbus-update-activation-environment", "systemctl", "cliphist", "wl-clip-persist", "fcitx5", "hyprsunset", "wlsunset",
+    "gammastep", "kanshi", "udiskie", "pipewire", "wireplumber", "gnome-keyring-daemon", "kdeconnect-indicator",
+    "hyprpolkitagent", "lxpolkit", "xdg-desktop-portal-hyprland", "hyprpm", "nwg-dock-hyprland", "walker", "anyrun"};
+
+std::optional<std::string> Config::onExec(const std::string& v, bool once) {
+    ExecLine e{.cmd = trim(v), .once = once};
+    // look at the first real program, past env assignments and launch wrappers
+    auto words = splitArgs(e.cmd, ' ');
+    for (auto& w : words) {
+        if (w.empty() || w.find('=') != std::string::npos || w == "uwsm" || w == "app" || w == "--" || w == "uwsm-app" ||
+            w == "app2unit" || w == "sleep" || std::isdigit((unsigned char)w[0]) || w == "&&" || w == ";")
+            continue;
+        std::string prog = std::filesystem::path(w).filename().string();
+        if (w.find("/usr/lib/") != std::string::npos || w.find("/usr/libexec/") != std::string::npos ||
+            std::ranges::find_if(LINUX_ONLY, [&](const char* l) { return prog == l; }) != std::end(LINUX_ONLY) ||
+            prog.find("polkit") != std::string::npos)
+            e.skippedBecause = std::format("{} is a Linux program; on macOS the menu bar, Dock and Spotlight stand in", prog);
+        break;
+    }
+    if (!e.skippedBecause.empty()) warn(std::format("skipped exec{}: {} ({})", once ? "-once" : "", e.cmd, e.skippedBecause));
+    m_execs.push_back(std::move(e));
+    return std::nullopt;
+}
+
+std::optional<std::string> Config::onSubmap(const std::string& v) {
+    auto name = splitArgs(v, ',')[0];
+    m_currentSubmap = name == "reset" ? "" : name;
+    return std::nullopt;
+}
+
+std::optional<std::string> Config::onEnv(const std::string& v) {
+    auto p = splitArgs(v, ',', 2);
+    if (p.size() < 2) return "env: expected NAME,VALUE";
+    m_env.emplace_back(p[0], p[1]);
+    return std::nullopt;
+}
+
+} // namespace hm

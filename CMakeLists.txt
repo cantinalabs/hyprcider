@@ -1,0 +1,48 @@
+cmake_minimum_required(VERSION 3.24)
+project(hyprmac VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+# ---------------------------------------------------------------- third party
+include(CheckIncludeFileCXX)
+check_include_file_cxx(print HAVE_STD_PRINT)
+if(NOT HAVE_STD_PRINT)
+  message(STATUS "No <print> in this C++ library; using compat/print-shim")
+  include_directories(BEFORE SYSTEM compat/print-shim)
+endif()
+# hyprutils: only the string helpers hyprlang needs (BSD-3-Clause).
+file(GLOB HYPRUTILS_SRC CONFIGURE_DEPENDS third_party/hyprutils/src/string/*.cpp)
+add_library(hyprutils_strings STATIC ${HYPRUTILS_SRC})
+target_include_directories(hyprutils_strings PUBLIC third_party/hyprutils/include)
+set_target_properties(hyprutils_strings PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_options(hyprutils_strings PRIVATE -w -Wno-c++11-narrowing)
+
+# hyprlang (LGPL-3.0-only): always a shared library so it stays replaceable.
+file(GLOB HYPRLANG_SRC CONFIGURE_DEPENDS third_party/hyprlang/src/*.cpp)
+add_library(hyprlang SHARED ${HYPRLANG_SRC})
+target_include_directories(hyprlang PUBLIC third_party/hyprlang/include PRIVATE third_party/hyprlang/src)
+target_compile_definitions(hyprlang PRIVATE HYPRLANG_INTERNAL)
+target_link_libraries(hyprlang PRIVATE hyprutils_strings)
+target_compile_options(hyprlang PRIVATE -w)
+set_target_properties(hyprlang PROPERTIES VERSION 0.6.8 SOVERSION 2)
+
+# ---------------------------------------------------------------- core (portable)
+file(GLOB CORE_SRC CONFIGURE_DEPENDS src/core/*.cpp)
+add_library(hyprmac_core STATIC ${CORE_SRC})
+target_include_directories(hyprmac_core PUBLIC src third_party/hyprland-values)
+target_link_libraries(hyprmac_core PUBLIC hyprlang)
+target_compile_options(hyprmac_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
+find_package(Threads REQUIRED)
+target_link_libraries(hyprmac_core PUBLIC Threads::Threads)
+
+# ---------------------------------------------------------------- tests (run anywhere)
+enable_testing()
+add_executable(hyprmac_tests tests/main.cpp)
+target_link_libraries(hyprmac_tests PRIVATE hyprmac_core)
+add_test(NAME core WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests COMMAND hyprmac_tests)
+
