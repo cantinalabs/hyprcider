@@ -75,6 +75,7 @@ class WindowManager {
 
     Config&                    m_cfg;
     IBackend&                  m_backend;
+    std::unique_ptr<Layout>    m_dwindle = makeDwindleLayout(), m_master = makeMasterLayout();
     std::map<WindowID, Window> m_windows;
     std::vector<Monitor>       m_monitors;
     std::map<int, int>         m_workspaceMonitor;        // ws id -> monitor id

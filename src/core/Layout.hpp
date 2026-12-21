@@ -1,6 +1,7 @@
 #pragma once
 #include "Types.hpp"
 #include "Window.hpp"
+#include <memory>
 #include <string>
 
 namespace hm {
@@ -24,7 +25,8 @@ class Layout {
     virtual std::string swapSplit(WindowManager& wm, Window& w) { return "swapsplit is a dwindle dispatcher"; }
 };
 
-Layout* dwindleLayout();
-Layout* masterLayout();
+// Each WindowManager owns its own layouts.
+std::unique_ptr<Layout> makeDwindleLayout();
+std::unique_ptr<Layout> makeMasterLayout();
 
 } // namespace hm

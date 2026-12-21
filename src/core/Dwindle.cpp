@@ -169,9 +169,6 @@ class Dwindle final : public Layout {
 
 } // namespace
 
-Layout* dwindleLayout() {
-    static Dwindle d;
-    return &d;
-}
+std::unique_ptr<Layout> makeDwindleLayout() { return std::make_unique<Dwindle>(); }
 
 } // namespace hm

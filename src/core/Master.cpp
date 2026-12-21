@@ -161,9 +161,6 @@ class Master final : public Layout {
 
 } // namespace
 
-Layout* masterLayout() {
-    static Master m;
-    return &m;
-}
+std::unique_ptr<Layout> makeMasterLayout() { return std::make_unique<Master>(); }
 
 } // namespace hm

@@ -36,7 +36,7 @@ Monitor& WindowManager::monitorFor(int ws) {
 Box WindowManager::areaFor(const Monitor& m) const { return m.usable; }
 
 Layout* WindowManager::layoutFor(int ws) {
-    return m_cfg.getStr("general:layout") == "master" ? masterLayout() : dwindleLayout();
+    return m_cfg.getStr("general:layout") == "master" ? m_master.get() : m_dwindle.get();
 }
 
 std::vector<Window*> WindowManager::tiledOn(int ws) {
