@@ -1,0 +1,4 @@
+/build*/
+.DS_Store
+*.dylib
+compile_commands.json
