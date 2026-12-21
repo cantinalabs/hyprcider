@@ -282,10 +282,10 @@ void MacBackend::setFrame(WindowID id, const Box& b) {
     if (enhanced) AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
 }
 
-void MacBackend::applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec, const Bezier& curve) {
+void MacBackend::applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec) {
     std::vector<FrameChange> known;
     for (auto& c : changes) if (m_windows.contains(c.id)) known.push_back(c);
-    m_anim.animate(known, spec, curve, method());
+    m_anim.animate(known, spec, method());
 }
 
 void MacBackend::hideWindow(WindowID id, const Monitor& m) {

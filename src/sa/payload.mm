@@ -13,14 +13,14 @@
 //   show N wid...                               -> "ok"   (system alpha 1, transform reset)
 //   swap_in N proxy wid proxy wid...            -> "ok"   (proxy above real, real hidden)
 //   swap_out N proxy wid ...                    -> "ok"
-//   live DURATION_MS X0 Y0 X1 Y1 N wid fx fy fw fh ...
-//        animates each live window from rect f to its real frame along the bezier,
+//   live DURATION_MS NSAMPLES s0 s1 ... N wid fx fy fw fh ...
+//        animates each live window from rect f to its real frame along the sampled curve,
 //        on a display link inside Dock, and replies with FrameStats JSON when done.
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 #include "common/FrameStats.hpp"
-#include "core/Bezier.hpp"
+#include "common/Curve.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <mach/mach_time.h>
@@ -67,7 +67,7 @@ struct LiveItem {
 
 struct LiveAnim {
     std::vector<LiveItem>   items;
-    hm::Bezier              curve;
+    std::vector<double>     curve; // sampled easing curve
     double                  durationMs = 0;
     uint64_t                requested = 0, start = 0, last = 0;
     hm::FrameStats          stats;
@@ -88,7 +88,7 @@ static CVReturn liveTick(CVDisplayLinkRef link, const CVTimeStamp* now, const CV
 
     double t = a->durationMs > 0 ? msSince(a->start, t0) / a->durationMs : 1.0;
     if (t > 1) t = 1;
-    const double e = a->curve.value(t);
+    const double e = hm::sampleCurve(a->curve, t);
 
     CFTypeRef tx = SLSTransactionCreate(SLSMainConnectionID());
     for (auto& it : a->items) {
@@ -116,10 +116,10 @@ static CVReturn liveTick(CVDisplayLinkRef link, const CVTimeStamp* now, const CV
 static std::string runLive(std::istringstream& in) {
     auto a = std::make_unique<LiveAnim>();
     a->requested = mach_absolute_time();
-    double x0, y0, x1, y1;
-    int    n = 0;
-    in >> a->durationMs >> x0 >> y0 >> x1 >> y1 >> n;
-    a->curve = hm::Bezier(x0, y0, x1, y1);
+    int ns = 0, n = 0;
+    in >> a->durationMs >> ns;
+    for (int i = 0; i < ns && i < 1024; ++i) { double v = 0; in >> v; a->curve.push_back(v); }
+    in >> n;
     const int cid = SLSMainConnectionID();
     for (int i = 0; i < n && i < 256; ++i) {
         LiveItem it{};

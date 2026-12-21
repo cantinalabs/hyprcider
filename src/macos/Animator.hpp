@@ -24,7 +24,7 @@ class Animator {
     using SetFrame = std::function<void(WindowID, const Box&)>; // Accessibility move+resize
 
     Animator(SAClient& sa, SetFrame setFrame);
-    void animate(const std::vector<FrameChange>& changes, const AnimationSpec& spec, const Bezier& curve, const std::string& method);
+    void animate(const std::vector<FrameChange>& changes, const AnimationSpec& spec, const std::string& method);
     bool busy(WindowID id) const { return m_busy.contains(id); }
     void restoreAll(const std::vector<WindowID>& ids); // never leave a window hidden or scaled
 
@@ -35,8 +35,8 @@ class Animator {
 
   private:
     void snap(const std::vector<FrameChange>& c);
-    void runSnapshot(const std::vector<FrameChange>& c, const AnimationSpec& spec, const Bezier& curve);
-    void runLive(const std::vector<FrameChange>& c, const AnimationSpec& spec, const Bezier& curve);
+    void runSnapshot(const std::vector<FrameChange>& c, const AnimationSpec& spec);
+    void runLive(const std::vector<FrameChange>& c, const AnimationSpec& spec);
     void finished(const std::vector<WindowID>& ids, const std::string& json);
     void record(const std::string& json);
 
@@ -45,7 +45,6 @@ class Animator {
     std::set<WindowID>                        m_busy;
     std::map<WindowID, FrameChange>           m_pending; // retargets that arrived mid-animation
     AnimationSpec                             m_pendingSpec;
-    Bezier                                    m_pendingCurve;
     std::string                               m_pendingMethod;
     std::deque<std::string>                   m_history;
     std::string                               m_logPath;

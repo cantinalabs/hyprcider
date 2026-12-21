@@ -1,5 +1,6 @@
 #include "Animator.hpp"
 #include "SkyLight.h"
+#include "common/Curve.hpp"
 #include "core/Log.hpp"
 #import <AppKit/AppKit.h>
 #import <CoreVideo/CoreVideo.h>
@@ -43,16 +44,16 @@ void Animator::snap(const std::vector<FrameChange>& c) {
     for (auto& ch : c) m_setFrame(ch.id, ch.to);
 }
 
-void Animator::animate(const std::vector<FrameChange>& changes, const AnimationSpec& spec, const Bezier& curve, const std::string& method) {
+void Animator::animate(const std::vector<FrameChange>& changes, const AnimationSpec& spec, const std::string& method) {
     std::vector<FrameChange> now;
     for (auto& c : changes) {
-        if (m_busy.contains(c.id)) { m_pending[c.id] = c; m_pendingSpec = spec; m_pendingCurve = curve; m_pendingMethod = method; }
+        if (m_busy.contains(c.id)) { m_pending[c.id] = c; m_pendingSpec = spec; m_pendingMethod = method; }
         else now.push_back(c);
     }
     if (now.empty()) return;
     if (!spec.enabled || spec.durationMs <= 0 || method == "none" || !m_sa.available()) { snap(now); return; }
-    if (method == "snapshot") runSnapshot(now, spec, curve);
-    else runLive(now, spec, curve);
+    if (method == "snapshot") runSnapshot(now, spec);
+    else runLive(now, spec);
 }
 
 void Animator::restoreAll(const std::vector<WindowID>& ids) {
@@ -82,7 +83,7 @@ void Animator::finished(const std::vector<WindowID>& ids, const std::string& jso
         next.push_back(c);
         it = m_pending.erase(it);
     }
-    if (!next.empty()) animate(next, m_pendingSpec, m_pendingCurve, m_pendingMethod);
+    if (!next.empty()) animate(next, m_pendingSpec, m_pendingMethod);
 }
 
 std::string Animator::summary() const {
@@ -112,7 +113,7 @@ std::string Animator::summary() const {
 }
 
 // ------------------------------------------------------------------ live method
-void Animator::runLive(const std::vector<FrameChange>& c, const AnimationSpec& spec, const Bezier& curve) {
+void Animator::runLive(const std::vector<FrameChange>& c, const AnimationSpec& spec) {
     const uint64_t t0 = mach_absolute_time();
     std::vector<WindowID> ids;
     std::string hide = std::format("hide {}", c.size());
@@ -134,7 +135,9 @@ void Animator::runLive(const std::vector<FrameChange>& c, const AnimationSpec& s
     }
     const double hiddenMs = msSince(t0, mach_absolute_time());
 
-    std::string cmd = std::format("live {:.1f} {} {} {} {} {}", spec.durationMs, curve.x0(), curve.y0(), curve.x1(), curve.y1(), c.size());
+    std::string cmd = std::format("live {:.1f} {}", spec.durationMs, spec.samples.size());
+    for (double v : spec.samples) cmd += std::format(" {:.5f}", v);
+    cmd += std::format(" {}", c.size());
     for (auto& ch : c) {
         Box f = ch.from.empty() ? ch.to : ch.from;
         cmd += std::format(" {} {:.1f} {:.1f} {:.1f} {:.1f}", ch.id, f.x, f.y, std::max(1.0, f.w), std::max(1.0, f.h));
@@ -169,7 +172,7 @@ struct Proxy {
 struct SnapAnim {
     int                cid = 0;
     std::vector<Proxy> list;
-    Bezier             curve;
+    std::vector<double> curve; // sampled
     double             durationMs = 0;
     uint64_t           requested = 0, start = 0, last = 0;
     FrameStats         stats;
@@ -192,7 +195,7 @@ CVReturn snapTick(CVDisplayLinkRef link, const CVTimeStamp*, const CVTimeStamp*,
     a->last = t0;
     double t = a->durationMs > 0 ? msSince(a->start, t0) / a->durationMs : 1;
     if (t > 1) t = 1;
-    const double e = a->curve.value(t);
+    const double e = sampleCurve(a->curve, t);
     CFTypeRef tx = SLSTransactionCreate(a->cid);
     for (auto& p : a->list) SLSTransactionSetWindowTransform(tx, p.proxy, 0, 0, hmPlaceIn(p.frame, toCG(lerp(p.from, p.to, e))));
     SLSTransactionCommit(tx, 0);
@@ -207,10 +210,10 @@ CVReturn snapTick(CVDisplayLinkRef link, const CVTimeStamp*, const CVTimeStamp*,
 }
 } // namespace
 
-void Animator::runSnapshot(const std::vector<FrameChange>& c, const AnimationSpec& spec, const Bezier& curve) {
+void Animator::runSnapshot(const std::vector<FrameChange>& c, const AnimationSpec& spec) {
     auto a        = std::make_shared<SnapAnim>();
     a->requested  = mach_absolute_time();
-    a->curve      = curve;
+    a->curve      = spec.samples;
     a->durationMs = spec.durationMs;
     SLSNewConnection(0, &a->cid);
     const int main = SLSMainConnectionID();

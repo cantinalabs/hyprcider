@@ -6,6 +6,7 @@
 #include "core/IPC.hpp"
 #include "core/HyprCtl.hpp"
 #include "common/FrameStats.hpp"
+#include "common/Curve.hpp"
 #include <cstdlib>
 #include <thread>
 #include <chrono>
@@ -40,6 +41,12 @@ static void testBezier() {
     bool   mono = true;
     for (int i = 1; i <= 100; ++i) { double v = eq.value(i / 100.0); mono &= v >= last - 1e-9; last = v; }
     CHECK(mono);
+    // Hyprland 0.57's example "easy" spring: settles in well under a second and overshoots a little
+    Spring sp{1, 238.1191, 24.21279333};
+    auto s = sp.samples(121);
+    CHECK(s.front() == 0.0 && s.back() == 1.0);
+    CHECK(sp.settleMs() > 200 && sp.settleMs() < 1500);
+    NEAR(sampleCurve({0, 0.5, 1}, 0.25), 0.25);
 }
 
 static void testConfig() {
@@ -104,7 +111,7 @@ struct FakeBackend : IBackend {
     std::vector<std::pair<std::vector<FrameChange>, AnimationSpec>> calls;
     std::vector<WindowID> hidden, focused;
     std::vector<std::string> execs;
-    void applyFrames(const std::vector<FrameChange>& c, const AnimationSpec& s, const Bezier&) override { calls.push_back({c, s}); }
+    void applyFrames(const std::vector<FrameChange>& c, const AnimationSpec& s) override { calls.push_back({c, s}); }
     void focusWindow(WindowID id) override { focused.push_back(id); }
     void closeWindow(WindowID) override {}
     void hideWindow(WindowID id, const Monitor&) override { hidden.push_back(id); }

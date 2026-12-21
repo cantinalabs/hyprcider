@@ -20,7 +20,7 @@ class MacBackend final : public IBackend {
     std::string signature, runtimeDir;
 
     // IBackend
-    void applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec, const Bezier& curve) override;
+    void applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec) override;
     void focusWindow(WindowID id) override;
     void closeWindow(WindowID id) override;
     void hideWindow(WindowID id, const Monitor& m) override;

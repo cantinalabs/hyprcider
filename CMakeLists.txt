@@ -76,7 +76,7 @@ if(APPLE)
 
 
   # Injected into Dock (SIP partly off). Dock is arm64e on Apple Silicon.
-  add_library(hyprmac-sa SHARED src/sa/payload.mm src/core/Bezier.cpp)
+  add_library(hyprmac-sa SHARED src/sa/payload.mm)
   target_include_directories(hyprmac-sa PRIVATE src)
   target_link_libraries(hyprmac-sa PRIVATE "-framework Foundation" "-framework CoreGraphics" "-framework CoreVideo"
     "-F/System/Library/PrivateFrameworks" "-framework SkyLight")

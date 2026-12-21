@@ -33,15 +33,16 @@ struct AnimationNode {
     bool        overridden = false; // set by an animation= line
     bool        enabled    = true;
     float       speed      = 8.f; // deciseconds, Hyprland's unit
-    std::string curve      = "default";
+    std::string curve      = "default"; // a bezier or a spring name
     std::string style;
 };
 
 // The effective values for one animation name after inheritance.
 struct AnimationSpec {
-    bool        enabled = true;
-    double      durationMs = 800;
-    std::string curve = "default", style;
+    bool                enabled = true;
+    double              durationMs = 800;
+    std::string         curve = "default", style;
+    std::vector<double> samples; // the curve, sampled evenly over durationMs (see common/Curve.hpp)
 };
 
 struct WindowRule {

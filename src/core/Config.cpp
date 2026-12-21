@@ -387,6 +387,15 @@ AnimationSpec Config::animation(const std::string& name) const {
     // Hyprland keeps a style set on the named node even when it inherits timing.
     auto own     = m_anims.find(name);
     s.style      = (own != m_anims.end() && own->second.overridden) ? own->second.style : it->second.style;
+    constexpr size_t N = 121;
+    if (auto* sp = m_beziers.spring(s.curve)) {
+        s.durationMs = sp->settleMs(); // springs run on real time; Hyprland ignores speed for them
+        s.samples    = sp->samples(N);
+    } else {
+        const auto& b = m_beziers.get(s.curve);
+        s.samples.resize(N);
+        for (size_t i = 0; i < N; ++i) s.samples[i] = b.value((double)i / (N - 1));
+    }
     return s;
 }
 

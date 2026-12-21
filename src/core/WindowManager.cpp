@@ -250,7 +250,7 @@ void WindowManager::arrange(int ws, bool animate) {
         if (list.empty()) return;
         AnimationSpec spec = m_cfg.animation(anim);
         if (!animate) spec.enabled = false;
-        m_backend.applyFrames(list, spec, m_cfg.beziers().get(spec.curve));
+        m_backend.applyFrames(list, spec);
     };
     run(moves, "windowsMove");
     run(opens, "windowsIn");
