@@ -31,9 +31,8 @@ This builds `build/hyprmac`, `build/hyprctl`, `build/libhyprlang.dylib` and
 `build/hyprmac-sa.dylib`. The macOS sources have never been compiled, so this is
 where the first problems will show. Paste the compiler output into the chat.
 
-If linking fails on `-framework SkyLight`, your SDK lacks SkyLight's stub. Try
-`cmake -B build -DCMAKE_OSX_SYSROOT=/` (links against the system's frameworks)
-and tell me if that fixed it.
+If linking fails on `-framework SkyLight`, your SDK lacks SkyLight's stub file.
+Send me the error and I'll switch those calls to be looked up at run time.
 
 ## 3. Tiling with SIP on (the plan's acceptance test)
 
