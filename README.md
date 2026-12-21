@@ -17,7 +17,7 @@ the macOS menu bar, Dock and Spotlight standing in for Waybar, Rofi and the rest
 
 | Area | State |
 |---|---|
-| `hyprland.conf` through Hyprland's own parser (hyprlang 0.6.8) | All 347 Hyprland 0.56 options known; `source=`, variables, categories, `device{}`, `windowrule{}` blocks |
+| `hyprland.conf` through Hyprland's own parser (hyprlang 0.6.8) | All 400 Hyprland 0.56 and 0.57 options known; `source=`, variables, categories, `device{}`, `windowrule{}` blocks |
 | Binds | `bind` + all flags (`e l r n m t i d o`), `unbind`, submaps; SUPER = Cmd (or Option/Control) |
 | Layouts | dwindle (split ratio, preserve_split, force_split, togglesplit, swapsplit, resizeactive) and master (mfact, orientations, add/remove master, swap/cycle/roll) |
 | Workspaces | emulated like AeroSpace: numbered, named, `e+1`/`previous`, special workspaces |
