@@ -5,6 +5,7 @@
 #include "core/WindowManager.hpp"
 #include "core/IPC.hpp"
 #include "core/HyprCtl.hpp"
+#include "common/FrameStats.hpp"
 #include <cstdlib>
 #include <thread>
 #include <chrono>
@@ -268,7 +269,22 @@ static void testIPC(const char* hyprctlPath) {
     ipc.stop();
 }
 
+static void testFrameStats() {
+    FrameStats s;
+    s.refreshHz = 120;
+    for (int i = 0; i < 50; ++i) s.intervalsMs.push_back(8.33);
+    CHECK(s.dropped() == 0);
+    CHECK(s.smooth());
+    s.intervalsMs.push_back(25.0); // two frames missed at 120 Hz
+    CHECK(s.dropped() == 2);
+    s.commitMs.push_back(9.0);
+    CHECK(s.dropped() == 3);
+    CHECK(!s.smooth());
+    CHECK(s.json().find("\"dropped\": 3") != std::string::npos);
+}
+
 int main(int argc, char** argv) {
+    testFrameStats();
     testDwindle();
     testMaster();
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
