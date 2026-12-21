@@ -1,0 +1,169 @@
+// Master: Hyprland's second layout. Masters take mfact of the screen on one
+// side; the other windows stack on the rest.
+#include "Layout.hpp"
+#include "WindowManager.hpp"
+#include <algorithm>
+#include <map>
+#include <vector>
+
+namespace hm {
+
+namespace {
+
+struct WsState {
+    std::vector<WindowID> order;   // masters first, in order
+    int                   masters = 1;
+    double                mfact   = -1; // -1: use master:mfact
+    std::string           orientation;  // empty: use master:orientation
+};
+
+class Master final : public Layout {
+  public:
+    const char* name() const override { return "master"; }
+
+    void add(WindowManager& wm, Window& w, Window* focused) override {
+        auto& s   = m_ws[w.workspace];
+        auto  st  = wm.config().getStr("master:new_status");
+        bool  top = wm.config().getInt("master:new_on_top");
+        if (s.order.empty() || st == "master") s.order.insert(s.order.begin(), w.id);
+        else if (top) s.order.insert(s.order.begin() + std::min<size_t>(s.masters, s.order.size()), w.id);
+        else s.order.push_back(w.id);
+    }
+
+    void remove(WindowManager& wm, Window& w) override {
+        auto it = m_ws.find(w.workspace);
+        if (it == m_ws.end()) return;
+        std::erase(it->second.order, w.id);
+    }
+
+    void arrange(WindowManager& wm, int ws, const Box& area) override {
+        auto& s = m_ws[ws];
+        std::erase_if(s.order, [&](WindowID id) { auto* w = wm.window(id); return !w || w->workspace != ws || w->floating; });
+        const size_t n = s.order.size();
+        if (!n) return;
+        const size_t masters = std::clamp<size_t>(s.masters, 1, n);
+        const double mfact   = s.mfact > 0 ? s.mfact : std::clamp(wm.config().getFloat("master:mfact"), 0.05, 0.95);
+        std::string  orient  = s.orientation.empty() ? wm.config().getStr("master:orientation") : s.orientation;
+        const size_t slaves  = n - masters;
+        if (orient == "center" && slaves < (size_t)std::max<int64_t>(1, wm.config().getInt("master:slave_count_for_center_master")))
+            orient = wm.config().getStr("master:center_master_fallback");
+
+        auto stack = [&](size_t from, size_t count, Box b, bool vertical) {
+            for (size_t i = 0; i < count; ++i) {
+                Box c = b;
+                if (vertical) { c.h = b.h / count; c.y = b.y + c.h * i; }
+                else { c.w = b.w / count; c.x = b.x + c.w * i; }
+                if (auto* w = wm.window(s.order[from + i])) w->target = wm.applyGaps(c, area);
+            }
+        };
+
+        if (!slaves) { stack(0, masters, area, orient == "left" || orient == "right" || orient == "center"); return; }
+        Box m = area, r = area;
+        if (orient == "right") { m.w = area.w * mfact; m.x = area.right() - m.w; r.w = area.w - m.w; }
+        else if (orient == "top") { m.h = area.h * mfact; r.y = area.y + m.h; r.h = area.h - m.h; }
+        else if (orient == "bottom") { m.h = area.h * mfact; m.y = area.bottom() - m.h; r.h = area.h - m.h; }
+        else if (orient == "center") {
+            m.w = area.w * mfact; m.x = area.x + (area.w - m.w) / 2;
+            const double side = (area.w - m.w) / 2;
+            size_t right = (slaves + 1) / 2, left = slaves - right;
+            stack(0, masters, m, true);
+            stack(masters, right, Box{m.right(), area.y, side, area.h}, true);
+            if (left) stack(masters + right, left, Box{area.x, area.y, side, area.h}, true);
+            return;
+        } else { m.w = area.w * mfact; r.x = area.x + m.w; r.w = area.w - m.w; } // left
+        const bool vertical = orient == "left" || orient == "right";
+        stack(0, masters, m, vertical);
+        stack(masters, slaves, r, vertical);
+    }
+
+    void swap(WindowManager& wm, Window& a, Window& b) override {
+        if (a.workspace != b.workspace) return;
+        auto& o = m_ws[a.workspace].order;
+        auto ia = std::ranges::find(o, a.id), ib = std::ranges::find(o, b.id);
+        if (ia != o.end() && ib != o.end()) std::iter_swap(ia, ib);
+    }
+
+    void resizeActive(WindowManager& wm, Window& w, double dx, double dy) override {
+        auto& s = m_ws[w.workspace];
+        auto* mon = wm.monitorById(w.monitor);
+        if (!mon || s.order.size() < 2) return;
+        std::string orient = s.orientation.empty() ? wm.config().getStr("master:orientation") : s.orientation;
+        const bool horizontal = orient != "top" && orient != "bottom";
+        const double delta = horizontal ? dx / mon->usable.w : dy / mon->usable.h;
+        const bool isMaster = std::ranges::find(s.order, w.id) - s.order.begin() < s.masters;
+        const bool flipped  = orient == "right" || orient == "bottom";
+        double mf = s.mfact > 0 ? s.mfact : wm.config().getFloat("master:mfact");
+        mf += (isMaster != flipped ? delta : -delta);
+        s.mfact = std::clamp(mf, 0.05, 0.95);
+    }
+
+    std::string message(WindowManager& wm, Window* f, const std::string& full) override {
+        auto parts = splitArgs(full, ' ', 2);
+        const std::string& msg = parts[0];
+        const std::string  arg = parts.size() > 1 ? parts[1] : "";
+        auto* mon = wm.focusedMonitor();
+        if (!mon) return "no monitor";
+        int  ws  = f ? f->workspace : mon->activeWorkspace;
+        auto& s  = m_ws[ws];
+        auto pos = [&](WindowID id) { return std::ranges::find(s.order, id) - s.order.begin(); };
+        static const char* ORIENTS[] = {"left", "top", "right", "bottom", "center"};
+
+        if (msg == "swapwithmaster" || msg == "focusmaster") {
+            if (!f || s.order.empty()) return "ok";
+            if (msg == "focusmaster") { wm.dispatch("focuswindow", "address:" + addressOf(s.order[0])); return "ok"; }
+            auto p = pos(f->id);
+            if (p == 0 && s.order.size() > 1) std::swap(s.order[0], s.order[1]);
+            else if (p < (long)s.order.size()) std::swap(s.order[0], s.order[p]);
+            return "ok";
+        }
+        if (msg == "addmaster") { s.masters = std::min<int>(s.masters + 1, std::max<int>(1, s.order.size())); return "ok"; }
+        if (msg == "removemaster") { s.masters = std::max(1, s.masters - 1); return "ok"; }
+        if (msg.starts_with("orientation")) {
+            std::string o = msg.substr(11);
+            std::string cur = s.orientation.empty() ? wm.config().getStr("master:orientation") : s.orientation;
+            int i = std::ranges::find(ORIENTS, cur) - std::begin(ORIENTS);
+            if (o == "next") o = ORIENTS[(i + 1) % 5];
+            else if (o == "prev") o = ORIENTS[(i + 4) % 5];
+            else if (o == "cycle") o = ORIENTS[(i + 1) % 5];
+            s.orientation = o;
+            return "ok";
+        }
+        if (msg == "mfact") {
+            double cur = s.mfact > 0 ? s.mfact : wm.config().getFloat("master:mfact");
+            auto a = splitArgs(arg, ' ');
+            if (a[0] == "exact" && a.size() > 1) cur = std::atof(a[1].c_str());
+            else cur += std::atof(a[0].c_str());
+            s.mfact = std::clamp(cur, 0.05, 0.95);
+            return "ok";
+        }
+        if (msg == "cyclenext" || msg == "cycleprev") {
+            if (!f || s.order.empty()) return "ok";
+            long p = pos(f->id), n = s.order.size();
+            long q = msg == "cyclenext" ? (p + 1) % n : (p + n - 1) % n;
+            wm.dispatch("focuswindow", "address:" + addressOf(s.order[q]));
+            return "ok";
+        }
+        if (msg == "swapnext" || msg == "swapprev") {
+            if (!f || s.order.size() < 2) return "ok";
+            long p = pos(f->id), n = s.order.size();
+            long q = msg == "swapnext" ? (p + 1) % n : (p + n - 1) % n;
+            std::swap(s.order[p], s.order[q]);
+            return "ok";
+        }
+        if (msg == "rollnext" && !s.order.empty()) { std::rotate(s.order.begin(), s.order.begin() + 1, s.order.end()); return "ok"; }
+        if (msg == "rollprev" && !s.order.empty()) { std::rotate(s.order.rbegin(), s.order.rbegin() + 1, s.order.rend()); return "ok"; }
+        return "unknown master layoutmsg";
+    }
+
+  private:
+    std::map<int, WsState> m_ws;
+};
+
+} // namespace
+
+Layout* masterLayout() {
+    static Master m;
+    return &m;
+}
+
+} // namespace hm

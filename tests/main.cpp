@@ -2,6 +2,7 @@
 //   cmake -B build && cmake --build build && (cd tests && ../build/hyprmac_tests)
 #include "core/Config.hpp"
 #include "core/Bezier.hpp"
+#include "core/WindowManager.hpp"
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -89,7 +90,120 @@ static void testConfig() {
     CHECK(c.describeOption("general:border_size", false)->starts_with("int: 2"));
 }
 
+struct FakeBackend : IBackend {
+    std::vector<std::pair<std::vector<FrameChange>, AnimationSpec>> calls;
+    std::vector<WindowID> hidden, focused;
+    std::vector<std::string> execs;
+    void applyFrames(const std::vector<FrameChange>& c, const AnimationSpec& s, const Bezier&) override { calls.push_back({c, s}); }
+    void focusWindow(WindowID id) override { focused.push_back(id); }
+    void closeWindow(WindowID) override {}
+    void hideWindow(WindowID id, const Monitor&) override { hidden.push_back(id); }
+    void exec(const std::string& c, const std::vector<std::pair<std::string, std::string>>&) override { execs.push_back(c); }
+};
+
+static Monitor testMonitor() {
+    Monitor m;
+    m.id = 0; m.name = "eDP-1";
+    m.full   = {0, 0, 1920, 1080};
+    m.usable = {0, 25, 1920, 1055}; // menu bar
+    return m;
+}
+
+static Window mk(WindowID id, const char* bundle) {
+    Window w; w.id = id; w.bundleID = bundle; w.appName = bundle; w.title = bundle; w.frame = {100, 100, 800, 600};
+    return w;
+}
+
+static void testDwindle() {
+    Config c("../examples/hyprland.conf");
+    c.load();
+    FakeBackend be;
+    WindowManager wm(c, be);
+    std::vector<std::string> events;
+    wm.onEvent = [&](const std::string& n, const std::string& d) { events.push_back(n + ">>" + d); };
+    wm.setMonitors({testMonitor()});
+    wm.windowOpened(mk(1, "net.kovidgoyal.kitty"));
+    auto& w1 = wm.windows().at(1);
+    // one window: gaps_out 20 + border 2 on every side of the usable area
+    CHECK(w1.target == (Box{22, 47, 1876, 1011}));
+    CHECK(w1.cls == "kitty");
+    CHECK(be.calls.back().second.style == "popin 87%"); // windowsIn
+    wm.windowOpened(mk(2, "com.apple.Terminal"));
+    auto& a = wm.windows().at(1); auto& b = wm.windows().at(2);
+    // side by side: inner edges get gaps_in 5 + border 2
+    CHECK(a.target.x == 22 && b.target.right() == 1898);
+    CHECK(std::abs((b.target.x - a.target.right()) - 14) < 1.01);
+    CHECK(a.target.h == b.target.h);
+    // the existing window moved, so that change went out as windowsMove (4.79 ds)
+    bool sawMove = false;
+    for (auto& [ch, spec] : be.calls) for (auto& x : ch) if (x.id == 1 && std::abs(spec.durationMs - 479) < 1) sawMove = true;
+    CHECK(sawMove);
+    // third window splits the focused (2) top/bottom since it is taller than wide
+    wm.windowOpened(mk(3, "org.mozilla.firefox")); // rule: workspace 2 silent
+    CHECK(wm.windows().at(3).workspace == 2);
+    CHECK(std::ranges::find(be.hidden, 3) != be.hidden.end());
+    wm.windowOpened(mk(4, "com.google.Chrome"));
+    auto& c4 = wm.windows().at(4); auto& c2 = wm.windows().at(2);
+    CHECK(c4.target.x == c2.target.x && c4.target.y > c2.target.y);
+    // togglesplit on 4 makes 2 and 4 side by side again
+    CHECK(wm.dispatch("togglesplit", "") == "ok");
+    CHECK(wm.windows().at(4).target.y == wm.windows().at(2).target.y);
+    // resizeactive grows the focused window
+    double before = wm.windows().at(4).target.w;
+    wm.dispatch("resizeactive", "100 0");
+    CHECK(wm.windows().at(4).target.w > before);
+    // movefocus left goes to window 2 (left neighbour of 4 after togglesplit)
+    wm.dispatch("movefocus", "l");
+    CHECK(wm.focused() && wm.focused()->id == 2);
+    // workspace switch hides 1,2,4 and shows 3
+    be.hidden.clear();
+    wm.dispatch("workspace", "2");
+    CHECK(be.hidden.size() == 3);
+    CHECK(wm.focused() && wm.focused()->id == 3);
+    CHECK(std::ranges::find(events, std::string("workspace>>2")) != events.end());
+    CHECK(std::ranges::find(events, std::string("openwindow>>1,1,kitty,net.kovidgoyal.kitty")) != events.end());
+    // floating rule from windowrule = match:class ^(pavucontrol)$ via the Linux alias of System Settings
+    wm.windowOpened(mk(5, "com.apple.systempreferences"));
+    CHECK(wm.windows().at(5).floating);
+    CHECK(wm.windows().at(5).target.w == 800 && wm.windows().at(5).target.h == 600);
+    // close re-tiles
+    wm.dispatch("workspace", "1");
+    wm.windowClosed(4);
+    CHECK(wm.windows().at(2).target.h > 900);
+    // submap binds only fire inside the submap
+    CHECK(wm.handleKey(MOD_SUPER | MOD_ALT, "r", true, false));
+    CHECK(wm.submap() == "resize");
+    CHECK(wm.handleKey(0, "right", true, false));
+    CHECK(wm.handleKey(0, "escape", true, false));
+    CHECK(wm.submap().empty());
+    CHECK(!wm.handleKey(0, "right", true, false));
+    CHECK(wm.dispatch("bogus", "") == "Invalid dispatcher bogus");
+}
+
+static void testMaster() {
+    Config c("../examples/hyprland.conf");
+    c.load();
+    c.keyword("general:layout", "master");
+    FakeBackend be;
+    WindowManager wm(c, be);
+    wm.setMonitors({testMonitor()});
+    wm.windowOpened(mk(1, "a"));
+    wm.windowOpened(mk(2, "b")); // new_status = master: 2 becomes master
+    wm.windowOpened(mk(4, "c"));
+    auto& m = wm.windows().at(4); auto& s1 = wm.windows().at(2); auto& s2 = wm.windows().at(1);
+    CHECK(m.target.x == 22);
+    CHECK(s1.target.x > m.target.right() && s2.target.x == s1.target.x);
+    CHECK(std::abs(m.target.w - (1920 * 0.55 - 22 - 7)) < 1.01);
+    wm.dispatch("layoutmsg", "orientationtop");
+    CHECK(wm.windows().at(4).target.y == 47 && wm.windows().at(4).target.w > 1800);
+    wm.dispatch("layoutmsg", "mfact exact 0.7");
+    wm.dispatch("layoutmsg", "orientationleft");
+    CHECK(std::abs(wm.windows().at(4).target.w - (1920 * 0.7 - 22 - 7)) < 1.01);
+}
+
 int main() {
+    testDwindle();
+    testMaster();
     testBezier();
     testConfig();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);

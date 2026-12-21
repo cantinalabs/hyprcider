@@ -1,0 +1,39 @@
+#pragma once
+#include "Bezier.hpp"
+#include "Config.hpp"
+#include "Types.hpp"
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace hm {
+
+struct Monitor;
+
+// One window going from `from` to `to`. `from` is where it is on screen now
+// (or where an opening animation starts); `to` is its final real frame.
+struct FrameChange {
+    WindowID id = 0;
+    Box      from, to;
+};
+
+// What the portable core asks the platform to do. The macOS implementation
+// lives in src/macos; tests use a recording fake.
+class IBackend {
+  public:
+    virtual ~IBackend() = default;
+    // Move/resize windows, animated when spec.enabled and the platform can.
+    virtual void applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec, const Bezier& curve) = 0;
+    virtual void focusWindow(WindowID id) = 0;
+    virtual void closeWindow(WindowID id) = 0;
+    // Emulated workspaces: park a window off-screen (AeroSpace's approach, no SIP needed).
+    virtual void hideWindow(WindowID id, const Monitor& m) = 0;
+    virtual void exec(const std::string& cmd, const std::vector<std::pair<std::string, std::string>>& env) = 0;
+    virtual void warpCursor(double x, double y) {}
+    virtual std::pair<double, double> cursorPos() { return {0, 0}; }
+    virtual void showErrorBar(const std::vector<std::string>& lines) {}
+    virtual void notify(const std::string& text, int ms) {}
+    virtual void quit() {}
+};
+
+} // namespace hm

@@ -1,0 +1,177 @@
+// Dwindle: Hyprland's default layout. Each new window splits the focused
+// window's node in two, side by side when the node is wider than tall.
+#include "Layout.hpp"
+#include "WindowManager.hpp"
+#include <algorithm>
+#include <map>
+#include <memory>
+
+namespace hm {
+
+namespace {
+
+struct Node {
+    Node*                 parent = nullptr;
+    std::unique_ptr<Node> child[2];
+    WindowID              wid      = 0; // leaf when non-zero
+    bool                  splitTop = false; // children stacked top/bottom
+    bool                  locked   = false; // togglesplit pinned the direction
+    double                ratio    = 1.0;   // Hyprland's split ratio, 0.1 .. 1.9; child 0 gets ratio/2
+    Box                   box;
+    bool                  leaf() const { return wid != 0; }
+};
+
+class Dwindle final : public Layout {
+  public:
+    const char* name() const override { return "dwindle"; }
+
+    void add(WindowManager& wm, Window& w, Window* focused) override {
+        auto& root = m_roots[w.workspace];
+        auto  leaf = std::make_unique<Node>();
+        leaf->wid  = w.id;
+        if (!root) { root = std::move(leaf); return; }
+
+        Node* target = nullptr;
+        if (focused && focused->workspace == w.workspace && !focused->floating && focused->id != w.id) target = find(root.get(), focused->id);
+        if (!target) target = lastLeaf(root.get());
+
+        auto& cfg      = wm.config();
+        auto  split    = std::make_unique<Node>();
+        split->box     = target->box;
+        split->ratio   = std::clamp(cfg.getFloat("dwindle:default_split_ratio"), 0.1, 1.9);
+        const double mult = std::max(0.01, cfg.getFloat("dwindle:split_width_multiplier"));
+        split->splitTop = split->box.h * mult > split->box.w;
+        const int force = (int)cfg.getInt("dwindle:force_split");
+        // force_split 1 puts the new window left/top, 0 (follow mouse, no cursor info here) and 2 put it right/bottom.
+        const bool newFirst = force == 1;
+
+        Node* parent = target->parent;
+        std::unique_ptr<Node> targetOwned = parent ? std::move(parent->child[parent->child[0].get() == target ? 0 : 1]) : std::move(root);
+        targetOwned->parent = split.get();
+        leaf->parent        = split.get();
+        split->child[newFirst ? 1 : 0] = std::move(targetOwned);
+        split->child[newFirst ? 0 : 1] = std::move(leaf);
+        split->parent = parent;
+        if (parent) parent->child[parent->child[0] ? 1 : 0] = std::move(split);
+        else root = std::move(split);
+    }
+
+    void remove(WindowManager& wm, Window& w) override {
+        auto it = m_roots.find(w.workspace);
+        if (it == m_roots.end() || !it->second) return;
+        Node* n = find(it->second.get(), w.id);
+        if (!n) return;
+        Node* parent = n->parent;
+        if (!parent) { it->second.reset(); return; }
+        const int idx = parent->child[0].get() == n ? 0 : 1;
+        std::unique_ptr<Node> sibling = std::move(parent->child[1 - idx]);
+        Node* grand = parent->parent;
+        sibling->parent = grand;
+        if (!grand) it->second = std::move(sibling);
+        else grand->child[grand->child[0].get() == parent ? 0 : 1] = std::move(sibling);
+    }
+
+    void arrange(WindowManager& wm, int ws, const Box& area) override {
+        auto it = m_roots.find(ws);
+        if (it == m_roots.end() || !it->second) return;
+        const bool preserve = wm.config().getInt("dwindle:preserve_split");
+        const double mult   = std::max(0.01, wm.config().getFloat("dwindle:split_width_multiplier"));
+        it->second->box = area;
+        layout(wm, it->second.get(), area, preserve, mult);
+    }
+
+    void swap(WindowManager& wm, Window& a, Window& b) override {
+        if (a.workspace != b.workspace) return;
+        auto it = m_roots.find(a.workspace);
+        if (it == m_roots.end()) return;
+        Node* na = find(it->second.get(), a.id);
+        Node* nb = find(it->second.get(), b.id);
+        if (na && nb) std::swap(na->wid, nb->wid);
+    }
+
+    void resizeActive(WindowManager& wm, Window& w, double dx, double dy) override {
+        auto it = m_roots.find(w.workspace);
+        if (it == m_roots.end()) return;
+        Node* n = find(it->second.get(), w.id);
+        if (!n) return;
+        auto adjust = [&](bool vertical, double delta) {
+            if (delta == 0) return;
+            for (Node* c = n; c->parent; c = c->parent) {
+                Node* p = c->parent;
+                if (p->splitTop != vertical) continue;
+                const double size = vertical ? p->box.h : p->box.w;
+                if (size <= 0) return;
+                const bool first = p->child[0].get() == c;
+                p->ratio = std::clamp(p->ratio + (first ? 2 : -2) * delta / size, 0.1, 1.9);
+                return;
+            }
+        };
+        adjust(false, dx);
+        adjust(true, dy);
+    }
+
+    std::string toggleSplit(WindowManager& wm, Window& w) override {
+        Node* n = findOn(w);
+        if (!n || !n->parent) return "ok";
+        n->parent->splitTop = !n->parent->splitTop;
+        n->parent->locked   = true;
+        return "ok";
+    }
+
+    std::string swapSplit(WindowManager& wm, Window& w) override {
+        Node* n = findOn(w);
+        if (!n || !n->parent) return "ok";
+        std::swap(n->parent->child[0], n->parent->child[1]);
+        return "ok";
+    }
+
+    std::string message(WindowManager& wm, Window* f, const std::string& msg) override {
+        if (!f) return "no focused window";
+        if (msg == "togglesplit") return toggleSplit(wm, *f);
+        if (msg == "swapsplit") return swapSplit(wm, *f);
+        if (msg.starts_with("preselect")) return "ok"; // accepted; needs a preselect hint we don't draw yet
+        return "unknown dwindle layoutmsg";
+    }
+
+  private:
+    Node* findOn(Window& w) {
+        auto it = m_roots.find(w.workspace);
+        return it == m_roots.end() ? nullptr : find(it->second.get(), w.id);
+    }
+    static Node* find(Node* n, WindowID id) {
+        if (!n) return nullptr;
+        if (n->leaf()) return n->wid == id ? n : nullptr;
+        if (auto* r = find(n->child[0].get(), id)) return r;
+        return find(n->child[1].get(), id);
+    }
+    static Node* lastLeaf(Node* n) {
+        while (n && !n->leaf()) n = n->child[1].get();
+        return n;
+    }
+    void layout(WindowManager& wm, Node* n, const Box& area, bool preserve, double mult) {
+        if (n->leaf()) {
+            if (auto* w = wm.window(n->wid)) w->target = wm.applyGaps(n->box, area);
+            return;
+        }
+        if (!preserve && !n->locked) n->splitTop = n->box.h * mult > n->box.w;
+        const double r = n->ratio / 2.0;
+        Box a = n->box, b = n->box;
+        if (n->splitTop) { a.h = n->box.h * r; b.y = a.y + a.h; b.h = n->box.h - a.h; }
+        else { a.w = n->box.w * r; b.x = a.x + a.w; b.w = n->box.w - a.w; }
+        n->child[0]->box = a;
+        n->child[1]->box = b;
+        layout(wm, n->child[0].get(), area, preserve, mult);
+        layout(wm, n->child[1].get(), area, preserve, mult);
+    }
+
+    std::map<int, std::unique_ptr<Node>> m_roots;
+};
+
+} // namespace
+
+Layout* dwindleLayout() {
+    static Dwindle d;
+    return &d;
+}
+
+} // namespace hm

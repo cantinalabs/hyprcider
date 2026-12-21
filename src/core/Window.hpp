@@ -1,0 +1,58 @@
+#pragma once
+#include "Types.hpp"
+#include <string>
+#include <sys/types.h>
+#include <vector>
+
+namespace hm {
+
+constexpr int SPECIAL_WORKSPACE_START = -99;   // Hyprland: special:NAME ids count up from -98
+constexpr int NAMED_WORKSPACE_START   = -1337; // named workspaces count down from here
+inline bool   isSpecialId(int id) { return id > SPECIAL_WORKSPACE_START && id < 0; }
+
+struct Window {
+    WindowID    id = 0;
+    pid_t       pid = 0;
+    std::string bundleID, appName, title, initialTitle;
+    std::string cls, initialClass; // Hyprland-style class: the Linux name if we know one, else the bundle ID
+    int         workspace = 1;
+    int         monitor   = 0;
+    bool        floating = false, pseudo = false, pinned = false, hidden = false;
+    int         fullscreen = 0;  // 0 none, 1 maximized, 2 fullscreen (Hyprland's fullscreen modes)
+    Box         frame;           // last frame we set or saw (top-left origin, global points)
+    Box         target;          // where the layout wants it
+    Box         floatBox;        // remembered floating geometry
+    bool        hasFloatBox = false;
+    bool        isNew = true;    // not laid out yet: drives windowsIn
+    uint64_t    focusSerial = 0; // bigger = more recently focused
+    float       opacityActive = 1.f, opacityInactive = 1.f;
+    bool        noInitialFocus = false, noAnim = false;
+
+    std::string address() const { return addressOf(id); }
+};
+
+struct Monitor {
+    int         id = 0;
+    std::string name, description;
+    Box         full;   // whole display, global points, top-left origin
+    Box         usable; // minus menu bar and Dock
+    double      scale = 1, refreshRate = 60;
+    int         activeWorkspace = 1;
+    int         activeSpecial   = 0; // 0 = none open
+    bool        builtin = false;
+};
+
+struct Workspace {
+    int         id = 1;
+    std::string name;
+    int         monitor = 0;
+    bool        special() const { return isSpecialId(id); }
+    std::string layoutName; // set when this workspace overrides general:layout
+};
+
+// Linux class names that should match a Mac app, so rules written for
+// `class:^(kitty)$` keep working. Users can extend it with hyprmac:class_alias.
+std::vector<std::string> linuxClassesFor(const std::string& bundleID);
+std::string              preferredClassFor(const std::string& bundleID, const std::string& appName);
+
+} // namespace hm
