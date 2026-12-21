@@ -62,4 +62,12 @@ if(APPLE)
   target_compile_options(hyprmac PRIVATE -fobjc-arc -Wall -Wno-unused-parameter -Wno-deprecated-declarations)
   set_target_properties(hyprmac PROPERTIES BUILD_RPATH "@executable_path" INSTALL_RPATH "@executable_path")
 
+
+  # Injected into Dock (SIP partly off). Dock is arm64e on Apple Silicon.
+  add_library(hyprmac-sa SHARED src/sa/payload.mm src/core/Bezier.cpp)
+  target_include_directories(hyprmac-sa PRIVATE src)
+  target_link_libraries(hyprmac-sa PRIVATE "-framework Foundation" "-framework CoreGraphics" "-framework CoreVideo"
+    "-F/System/Library/PrivateFrameworks" "-framework SkyLight")
+  target_compile_options(hyprmac-sa PRIVATE -fobjc-arc)
+  set_target_properties(hyprmac-sa PROPERTIES PREFIX "" SUFFIX ".dylib" OSX_ARCHITECTURES "arm64e;x86_64")
 endif()

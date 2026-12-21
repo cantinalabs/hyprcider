@@ -1,6 +1,7 @@
 #include "WindowManager.hpp"
 #include "Log.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <regex>
 #include <set>
