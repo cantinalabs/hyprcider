@@ -111,6 +111,13 @@ class Master final : public Layout {
         stack(masters, slaves, r, vertical);
     }
 
+    void rename(WindowID from, WindowID to) override {
+        for (auto& [ws, s] : m_ws) {
+            std::ranges::replace(s.order, from, to);
+            if (auto n = s.weight.extract(from)) { n.key() = to; s.weight.insert(std::move(n)); }
+        }
+    }
+
     void swap(WindowManager& wm, Window& a, Window& b) override {
         if (a.workspace != b.workspace) return;
         auto& o = m_ws[a.workspace].order;

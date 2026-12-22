@@ -63,6 +63,13 @@ class MacBackend final : public IBackend {
     };
     void     trackWindow(AXUIElementRef win, pid_t pid);
     void     untrack(WindowID id);
+    // Apps don't report every window that goes or comes: many only hide the window you close, tabs
+    // swap one window for another, some start too slowly to be asked. So compare what we tile with
+    // what is really on screen, twice a second and right after anything that hints at a change.
+    void     reconcile();
+    void     reconcileSoon();
+    void     tryWatch(pid_t pid, int attempt);
+    void     listen(WindowID id);
     WindowID idFor(AXUIElementRef el);
     void     setFrame(WindowID id, const Box& b, bool interim = false);
     Box      axFrame(AXUIElementRef win) { return AXMover::read(win); }
@@ -86,6 +93,10 @@ class MacBackend final : public IBackend {
     std::map<pid_t, AXObserverRef>    m_observers;
     std::map<pid_t, AXUIElementRef>   m_apps;
     std::map<WindowID, Box>           m_expected; // frames we set, so our own moves aren't taken for the user's
+    struct Presence { bool seen = false; int missing = 0; CFAbsoluteTime since = 0; };
+    std::map<WindowID, Presence>      m_presence;
+    std::map<WindowID, int>           m_untaken;  // on screen, but not (yet) a window we tile: times looked at
+    bool                              m_soon = false;
     std::set<WindowID>                m_parked;   // hidden with their workspace
     std::map<WindowID, int>           m_moveSerial;
     // Focus and raise wait for the app to answer. The mouse and keys come in on the main thread, and

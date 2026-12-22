@@ -27,6 +27,7 @@ class Layout {
     virtual void        remove(WindowManager& wm, Window& w) = 0;
     virtual void        arrange(WindowManager& wm, int workspace, const Box& area) = 0;
     virtual void        swap(WindowManager& wm, Window& a, Window& b) = 0;
+    virtual void        rename(WindowID from, WindowID to) = 0; // another window takes over this one's place
     virtual void        resizeActive(WindowManager& wm, Window& w, double dx, double dy) {}
     // Mouse resize: move the window's left or right and top or bottom edge by dx, dy.
     virtual void        dragEdges(WindowManager& wm, Window& w, bool left, bool top, double dx, double dy) {}

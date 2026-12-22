@@ -404,11 +404,32 @@ void WindowManager::windowClosed(WindowID id) {
         m_focused = 0;
         Window* next = nullptr;
         for (auto& [i, o] : m_windows)
-            if (o.workspace == ws && (!next || o.focusSerial > next->focusSerial)) next = &o;
+            if (o.workspace == ws && visible(o) && (!next || o.focusSerial > next->focusSerial)) next = &o;
         if (next) focus(next);
         else emitActive();
     }
     arrange(ws);
+}
+
+// macOS tabs are windows of their own, of which only the front one shows. The one that comes to
+// the front takes over the tile, or every tab would want a tile of its own.
+void WindowManager::windowReplaced(WindowID old, WindowID now, const std::string& title, const Box& frame) {
+    if (!m_windows.contains(old) || m_windows.contains(now)) return;
+    if (m_drag.id == old) m_drag = {};
+    auto node  = m_windows.extract(old);
+    node.key() = now;
+    Window& w  = m_windows.insert(std::move(node)).position->second;
+    w.id       = now;
+    w.title    = title;
+    w.frame    = frame;
+    m_dwindle->rename(old, now);
+    m_master->rename(old, now);
+    if (m_hover == old) m_hover = now;
+    emit("closewindow", hexAddr(old));
+    emit("openwindow", std::format("{},{},{},{}", hexAddr(now), workspaceName(w.workspace), w.cls, w.title));
+    if (m_focused == old) { m_focused = now; emitActive(); }
+    if (!visible(w)) m_backend.hideWindow(now, monitorFor(w.workspace));
+    else arrange(w.workspace, false);
 }
 
 void WindowManager::windowFocused(WindowID id) {

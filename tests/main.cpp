@@ -431,6 +431,32 @@ static void testResizeKeepsWorking() {
     }
 }
 
+// Tabs: the window that comes to the front takes over the tile. Closing one leaves no hole.
+static void testNoHoles() {
+    for (const char* layout : {"dwindle", "master"}) {
+        Config c("../examples/hyprland.lua");
+        c.load();
+        c.keyword("general:layout", layout);
+        FakeBackend be;
+        WindowManager wm(c, be);
+        wm.setMonitors({testMonitor()});
+        for (int i = 1; i <= 4; ++i) wm.windowOpened(mk(i, "a"));
+        const Box t3 = wm.windows().at(3).target;
+        wm.dispatch("focuswindow", "address:0x3");
+        wm.windowReplaced(3, 33, "tab", t3);
+        CHECK(wm.windows().size() == 4 && !wm.windows().contains(3) && wm.windows().at(33).target == t3);
+        CHECK(wm.focused() && wm.focused()->id == 33 && wm.focused()->title == "tab");
+        wm.retileAll();
+        CHECK(wm.windows().at(33).target == t3 && overlaps(wm) == 0);
+        for (int gone : {33, 1, 4, 2}) { // tiles always cover the same area, give or take the gaps
+            wm.windowClosed(gone);
+            double area = 0;
+            for (auto& [id, w] : wm.windows()) area += (w.target.w + 14) * (w.target.h + 14);
+            if (!wm.windows().empty()) CHECK(area > 1876.0 * 1011 && overlaps(wm) == 0);
+        }
+    }
+}
+
 // First start without a config: Hyprland's own binds, all of them doing something.
 static void testDefaultConfig() {
     char dir[] = "/tmp/hyprmac-test-XXXXXX";
@@ -780,6 +806,7 @@ int main(int argc, char** argv) {
     testMouseMaster();
     testFollowMouse();
     testResizeKeepsWorking();
+    testNoHoles();
     testDefaultConfig();
     testSettings();
     testWorkspaceAnimation();

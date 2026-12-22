@@ -105,9 +105,7 @@ void MacBackend::start() {
     [nc addObserverForName:NSWorkspaceDidLaunchApplicationNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* n) {
         NSRunningApplication* app = n.userInfo[NSWorkspaceApplicationKey];
         if (app.activationPolicy != NSApplicationActivationPolicyRegular) return;
-        pid_t pid = app.processIdentifier;
-        // apps are often not ready for Accessibility right away
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ this->watchApp(pid); });
+        this->tryWatch(app.processIdentifier, 0);
     }];
     [nc addObserverForName:NSWorkspaceDidTerminateApplicationNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* n) {
         this->unwatchApp(((NSRunningApplication*)n.userInfo[NSWorkspaceApplicationKey]).processIdentifier);
@@ -118,6 +116,9 @@ void MacBackend::start() {
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
         this->refreshMonitors();
     }];
+    for (NSNotificationName n in @[NSWorkspaceDidHideApplicationNotification, NSWorkspaceDidUnhideApplicationNotification])
+        [nc addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) { this->reconcileSoon(); }];
+    [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer*) { this->reconcile(); }];
     startEventTap();
     watchConfig();
     if (auto f = NSWorkspace.sharedWorkspace.frontmostApplication) appActivated(f.processIdentifier);
@@ -143,8 +144,13 @@ void MacBackend::watchApp(pid_t pid) {
     AXObserverRef obs = nullptr;
     if (AXObserverCreate(pid, axCallback, &obs) != kAXErrorSuccess) return;
     AXUIElementRef app = AXUIElementCreateApplication(pid);
-    for (CFStringRef n : {kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification})
-        AXObserverAddNotification(obs, app, n, nullptr);
+    AXUIElementSetMessagingTimeout(app, 0.5); // asked on the main thread
+    if (AXObserverAddNotification(obs, app, kAXWindowCreatedNotification, nullptr) != kAXErrorSuccess) { // still starting up: see tryWatch
+        CFRelease(obs);
+        CFRelease(app);
+        return;
+    }
+    AXObserverAddNotification(obs, app, kAXFocusedWindowChangedNotification, nullptr);
     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), kCFRunLoopDefaultMode);
     m_observers[pid] = obs;
     m_apps[pid]      = app;
@@ -153,6 +159,13 @@ void MacBackend::watchApp(pid_t pid) {
         for (CFIndex i = 0; i < CFArrayGetCount(wins); ++i) trackWindow((AXUIElementRef)CFArrayGetValueAtIndex(wins, i), pid);
         CFRelease(wins);
     }
+}
+
+// An app that has only just been launched may not answer yet. Ask again soon rather than once late.
+void MacBackend::tryWatch(pid_t pid, int attempt) {
+    watchApp(pid);
+    if (m_observers.contains(pid) || attempt >= 60 || kill(pid, 0) != 0) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (attempt < 40 ? 25 : 500) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ this->tryWatch(pid, attempt + 1); });
 }
 
 void MacBackend::unwatchApp(pid_t pid) {
@@ -175,11 +188,14 @@ void MacBackend::trackWindow(AXUIElementRef win, pid_t pid) {
     const bool standard   = sub == "AXStandardWindow";
     if (!standard && sub != "AXDialog" && sub != "AXFloatingWindow") return; // sheets, popovers, tooltips
 
+    // Exactly where another window of the app is? That is a new tab. Wait and see which of the two stays.
+    const Box frame = axFrame(win);
+    if (m_untaken[wid] < 4)
+        for (auto& [id, t] : m_windows)
+            if (auto e = m_expected.find(id); t.pid == pid && !m_parked.contains(id) && e != m_expected.end() && e->second.near(frame, 2)) { reconcileSoon(); return; }
+
     m_windows[wid] = Tracked{(AXUIElementRef)CFRetain(win), pid};
-    if (auto it = m_observers.find(pid); it != m_observers.end())
-        for (CFStringRef n : {kAXUIElementDestroyedNotification, kAXWindowMovedNotification, kAXWindowResizedNotification,
-                              kAXTitleChangedNotification, kAXWindowMiniaturizedNotification})
-            AXObserverAddNotification(it->second, win, n, nullptr);
+    listen(wid);
 
     NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     Boolean settable = false;
@@ -190,10 +206,93 @@ void MacBackend::trackWindow(AXUIElementRef win, pid_t pid) {
     w.bundleID = app.bundleIdentifier ? [app.bundleIdentifier UTF8String] : "";
     w.appName  = app.localizedName ? [app.localizedName UTF8String] : "";
     w.title    = axString(win, kAXTitleAttribute);
-    w.frame    = axFrame(win);
+    w.frame    = frame;
     w.floating = !standard || !settable;
     m_expected[wid] = w.frame;
     if (m_wm) m_wm->windowOpened(w);
+}
+
+void MacBackend::listen(WindowID id) {
+    auto& t = m_windows[id];
+    m_presence[id] = {.since = CFAbsoluteTimeGetCurrent()};
+    m_untaken.erase(id);
+    if (auto it = m_observers.find(t.pid); it != m_observers.end())
+        for (CFStringRef n : {kAXUIElementDestroyedNotification, kAXWindowMovedNotification, kAXWindowResizedNotification,
+                              kAXTitleChangedNotification, kAXWindowMiniaturizedNotification})
+            AXObserverAddNotification(it->second, t.ax, n, nullptr);
+}
+
+void MacBackend::reconcileSoon() {
+    if (m_soon) return;
+    m_soon = true;
+    for (int ms : {15, 60, 110, 170, 260})
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (ms == 15) m_soon = false; this->reconcile(); });
+}
+
+void MacBackend::reconcile() {
+    if (!m_wm || m_wm->dragging()) return;
+    // behind the lock screen, or while another user has the screen, nothing can be told
+    NSDictionary* session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    if (!session || [session[@"CGSSessionScreenIsLocked"] boolValue] || ![session[(__bridge NSString*)kCGSessionOnConsoleKey] boolValue]) return;
+
+    struct Shown { pid_t pid; Box frame; };
+    std::map<WindowID, Shown> shown;
+    NSArray* infos = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    if (!infos.count) return;
+    for (NSDictionary* d in infos) {
+        CGRect r{};
+        CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d[(__bridge NSString*)kCGWindowBounds], &r);
+        if ([d[(__bridge NSString*)kCGWindowAlpha] doubleValue] <= 0) continue;
+        const WindowID id = [d[(__bridge NSString*)kCGWindowNumber] unsignedIntValue];
+        if (m_windows.contains(id) || ([d[(__bridge NSString*)kCGWindowLayer] intValue] == 0 && r.size.width > 60 && r.size.height > 60))
+            shown[id] = {[d[(__bridge NSString*)kCGWindowOwnerPID] intValue], Box{r.origin.x, r.origin.y, r.size.width, r.size.height}};
+    }
+    std::vector<WindowID> gone;
+    const auto now = CFAbsoluteTimeGetCurrent();
+    for (auto& [id, t] : m_windows) {
+        auto& p = m_presence[id];
+        if (shown.contains(id)) { p.seen = true; p.missing = 0; continue; }
+        if (!p.seen && now - p.since < 3) continue; // reported before it is shown
+        if (++p.missing >= 2) gone.push_back(id);
+    }
+    // Windows on screen that we don't know: a tab that came to the front, or one the app didn't report.
+    std::erase_if(m_untaken, [&](auto& u) { return !shown.contains(u.first); });
+    std::map<pid_t, NSArray*> lists;
+    for (auto& [id, s] : shown) {
+        if (m_windows.contains(id) || m_untaken[id] >= 12) continue;
+        if (!m_observers.contains(s.pid)) {
+            ++m_untaken[id];
+            NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:s.pid];
+            if (app.activationPolicy == NSApplicationActivationPolicyRegular) watchApp(s.pid);
+            continue;
+        }
+        if (!lists.contains(s.pid)) {
+            CFTypeRef v = nullptr;
+            AXUIElementCopyAttributeValue(m_apps[s.pid], kAXWindowsAttribute, &v);
+            lists[s.pid] = v ? CFBridgingRelease(v) : @[];
+        }
+        ++m_untaken[id];
+        for (__strong ::id el in lists[s.pid]) {
+            AXUIElementRef win = (__bridge AXUIElementRef)el;
+            uint32_t wid = 0;
+            if (_AXUIElementGetWindow(win, &wid) != kAXErrorSuccess || wid != id) continue;
+            auto old = std::ranges::find_if(m_windows, [&](auto& w) {
+                return w.second.pid == s.pid && !shown.contains(w.first) && m_presence[w.first].seen && m_expected.contains(w.first) && m_expected[w.first].near(s.frame, 3);
+            });
+            if (old == m_windows.end()) { trackWindow(win, s.pid); break; }
+            const WindowID was = old->first;
+            m_mover.forget(was);
+            CFRelease(old->second.ax);
+            m_windows.erase(old);
+            m_presence.erase(was); m_expected.erase(was); m_parked.erase(was);
+            m_windows[id]  = Tracked{(AXUIElementRef)CFRetain(win), s.pid};
+            m_expected[id] = s.frame;
+            listen(id);
+            m_wm->windowReplaced(was, id, axString(win, kAXTitleAttribute), s.frame);
+            break;
+        }
+    }
+    for (auto id : gone) untrack(id); // does nothing for those just replaced
 }
 
 void MacBackend::untrack(WindowID id) {
@@ -204,6 +303,7 @@ void MacBackend::untrack(WindowID id) {
     m_windows.erase(it);
     m_expected.erase(id);
     m_parked.erase(id);
+    m_presence.erase(id);
     if (m_wm) m_wm->windowClosed(id);
 }
 
@@ -228,7 +328,7 @@ void MacBackend::onAXEvent(AXUIElementRef el, CFStringRef notif) {
     pid_t pid = 0;
     AXUIElementGetPid(el, &pid);
     if (CFEqual(notif, kAXWindowCreatedNotification)) { trackWindow(el, pid); return; }
-    if (CFEqual(notif, kAXFocusedWindowChangedNotification)) { appActivated(pid); return; }
+    if (CFEqual(notif, kAXFocusedWindowChangedNotification)) { reconcileSoon(); appActivated(pid); return; }
     WindowID id = idFor(el);
     if (!id || !m_wm) return;
     if (CFEqual(notif, kAXUIElementDestroyedNotification) || CFEqual(notif, kAXWindowMiniaturizedNotification)) { untrack(id); return; }

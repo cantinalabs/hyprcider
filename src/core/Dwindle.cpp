@@ -90,6 +90,10 @@ class Dwindle final : public Layout {
         layout(wm, it->second.get(), area, preserve, mult, {true, true, true, true});
     }
 
+    void rename(WindowID from, WindowID to) override {
+        for (auto& [ws, root] : m_roots) if (auto* n = root ? find(root.get(), from) : nullptr) n->wid = to;
+    }
+
     void swap(WindowManager& wm, Window& a, Window& b) override {
         if (a.workspace != b.workspace) return;
         auto it = m_roots.find(a.workspace);

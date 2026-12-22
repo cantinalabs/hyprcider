@@ -30,6 +30,7 @@ class WindowManager {
     void setMonitors(std::vector<Monitor> mons);
     void windowOpened(Window w);
     void windowClosed(WindowID id);
+    void windowReplaced(WindowID old, WindowID now, const std::string& title, const Box& frame); // switched tabs: same place, other window
     void windowFocused(WindowID id);              // the user or macOS focused it
     void windowTitleChanged(WindowID id, const std::string& title);
     void windowFrameChanged(WindowID id, const Box& b, bool byUser);
