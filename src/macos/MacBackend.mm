@@ -713,7 +713,17 @@ Started MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<s
     envp.push_back(nullptr);
     const char* argv[] = {"/bin/sh", "-c", cmd.c_str(), nullptr};
     pid_t pid;
-    if (posix_spawn(&pid, "/bin/sh", nullptr, nullptr, (char* const*)argv, envp.data()) != 0) log(LogLevel::Warn, "exec failed: {}", cmd);
+    // We ignore some signals, and what we start would go on ignoring them: a shell then can't wait for its commands.
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    sigset_t usual;
+    sigemptyset(&usual);
+    for (int sig : {SIGCHLD, SIGPIPE, SIGINT, SIGTERM, SIGHUP}) sigaddset(&usual, sig);
+    posix_spawnattr_setsigdefault(&attr, &usual);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF);
+    const int failed = posix_spawn(&pid, "/bin/sh", nullptr, &attr, (char* const*)argv, envp.data());
+    posix_spawnattr_destroy(&attr);
+    if (failed) log(LogLevel::Warn, "exec failed: {}", cmd);
     else { started.pid = pid; log(LogLevel::Info, "exec: {}", cmd); }
     return started;
 }
