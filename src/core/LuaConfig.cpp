@@ -334,8 +334,9 @@ static int hWindowRule(lua_State* L) {
     Config* c = self(L);
     luaL_checktype(L, 1, LUA_TTABLE);
     WindowRule r;
-    r.source = "hl.window_rule " + optStr(L, 1, "name").value_or("");
-    if (optBool(L, 1, "enabled") == std::optional<bool>(false)) { lua_newtable(L); return 1; }
+    r.name    = optStr(L, 1, "name").value_or("");
+    r.source  = "hl.window_rule " + r.name;
+    r.enabled = optBool(L, 1, "enabled").value_or(true);
     lua_pushnil(L);
     while (lua_next(L, 1)) {
         if (lua_type(L, -2) == LUA_TSTRING) {
@@ -345,12 +346,14 @@ static int hWindowRule(lua_State* L) {
                 while (lua_next(L, -2)) {
                     if (lua_type(L, -2) == LUA_TSTRING) {
                         std::string v = lua_isboolean(L, -1) ? (lua_toboolean(L, -1) ? "true" : "false") : confText(L, -1);
+                        if (!isRuleProp(lua_tostring(L, -2))) c->error(std::format("hl.window_rule: unknown match field '{}'", lua_tostring(L, -2)));
                         r.matches.emplace_back(lua_tostring(L, -2), v);
                     }
                     lua_pop(L, 1);
                 }
             } else if (k != "name" && k != "enabled") {
                 std::string v = lua_isboolean(L, -1) ? (lua_toboolean(L, -1) ? "on" : "off") : confText(L, -1);
+                if (!isRuleEffect(k)) c->error(std::format("hl.window_rule: unknown field '{}'", k));
                 r.effects.emplace_back(k, v);
             }
         }
@@ -392,18 +395,43 @@ static int hDispatch(lua_State* L) {
     return 1;
 }
 
-static int hStore(lua_State* L) { // hl.monitor / hl.workspace_rule: kept for later milestones
+static int hStore(lua_State* L) { // hl.monitor / hl.workspace_rule
     Config* c = self(L);
     std::string what = lua_tostring(L, lua_upvalueindex(2));
-    if (lua_istable(L, 1)) {
-        std::string line;
-        lua_pushnil(L);
-        while (lua_next(L, 1)) {
-            if (lua_type(L, -2) == LUA_TSTRING) line += std::format("{}={} ", lua_tostring(L, -2), confText(L, -1));
+    if (lua_istable(L, 1) && what == "monitor") {
+        for (const char* k : {"reserved", "reserved_area"}) {
+            lua_getfield(L, 1, k);
+            if (!lua_isnil(L, -1)) {
+                MonitorRule r{optStr(L, 1, "output").value_or(""), {}};
+                const int t = lua_gettop(L);
+                if (lua_istable(L, t) && lua_rawlen(L, t) == 0) {
+                    const char* side[] = {"top", "right", "bottom", "left"};
+                    for (size_t i = 0; i < 4; ++i) r.reserved[i] = optNum(L, t, side[i]).value_or(0);
+                } else r.reserved = parseGaps(confText(L, t));
+                c->addMonitorRule(r);
+            }
             lua_pop(L, 1);
         }
-        if (what == "monitor") c->onMonitor(line);
-        else c->onWorkspace(line);
+    } else if (lua_istable(L, 1)) {
+        WorkspaceRule r;
+        r.selector = optStr(L, 1, "workspace").value_or("");
+        r.enabled  = optBool(L, 1, "enabled").value_or(true);
+        lua_pushnil(L);
+        while (lua_next(L, 1)) {
+            if (lua_type(L, -2) == LUA_TSTRING) {
+                const std::string k = lua_tostring(L, -2);
+                if (k == "layout_opts" && lua_istable(L, -1)) {
+                    lua_pushnil(L);
+                    while (lua_next(L, -2)) {
+                        if (lua_type(L, -2) == LUA_TSTRING) r.layoutOpts[lua_tostring(L, -2)] = confText(L, -1);
+                        lua_pop(L, 1);
+                    }
+                } else if (k != "workspace" && k != "enabled" && k != "name" && !r.set(k, confText(L, -1)))
+                    c->error(std::format("hl.workspace_rule: unknown field '{}'", k));
+            }
+            lua_pop(L, 1);
+        }
+        c->addWorkspaceRule(std::move(r));
     }
     lua_newtable(L);
     return 1;

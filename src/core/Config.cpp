@@ -1,4 +1,5 @@
 #include "Config.hpp"
+#include "WindowManager.hpp"
 #include "Settings.hpp"
 #include "Log.hpp"
 #include <hyprlang.hpp>
@@ -94,8 +95,9 @@ static CParseResult hExec(const char*, const char* v) { return wrap(g_parsing->o
 static CParseResult hExecOnce(const char*, const char* v) { return wrap(g_parsing->onExec(v, true)); }
 static CParseResult hSubmap(const char*, const char* v) { return wrap(g_parsing->onSubmap(v)); }
 static CParseResult hEnv(const char*, const char* v) { return wrap(g_parsing->onEnv(v)); }
-static CParseResult hMonitor(const char*, const char* v) { g_parsing->onMonitor(v); return {}; }
-static CParseResult hWorkspace(const char*, const char* v) { g_parsing->onWorkspace(v); return {}; }
+static CParseResult hMonitor(const char*, const char* v) { return wrap(g_parsing->onMonitor(v)); }
+static CParseResult hWorkspace(const char*, const char* v) { return wrap(g_parsing->onWorkspace(v)); }
+static CParseResult hShutdown(const char*, const char* v) { g_parsing->onShutdown(v); return {}; }
 static CParseResult hIgnored(const char* c, const char*) {
     g_parsing->warn(std::format("{} lines are read but not supported on macOS yet", c));
     return {};
@@ -134,13 +136,28 @@ static const char* LEGACY_OPTIONS[] = {
     "gestures:workspace_swipe_fingers", "gestures:workspace_swipe_distance", "misc:no_direct_scanout",
 };
 
-static const char* RULE_PROPS[] = {"class", "title", "initial_class", "initial_title", "float", "tag", "xwayland",
-                                    "fullscreen", "pin", "focus", "group", "workspace", "content", "modal"};
+static const char* RULE_PROPS[] = {"class", "title", "initial_class", "initial_title", "float", "tag", "xwayland", "fullscreen", "pin", "focus", "group",
+                                    "workspace", "content", "modal", "fullscreen_state_internal", "fullscreen_state_client", "xdg_tag"};
 static const char* RULE_EFFECTS[] = {
-    "float", "tile", "fullscreen", "maximize", "workspace", "monitor", "size", "move", "center", "opacity", "pin",
-    "no_initial_focus", "animation", "border_size", "border_color", "rounding", "no_blur", "no_shadow", "no_dim",
-    "dim_around", "opaque", "stay_focused", "suppress_event", "pseudo", "keep_aspect_ratio", "min_size", "max_size",
-    "idle_inhibit", "tag", "group", "persistent_size", "no_anim", "no_focus", "decorate", "fullscreen_state"};
+    "float", "tile", "fullscreen", "maximize", "fullscreen_state", "workspace", "monitor", "size", "move", "center", "opacity", "pin", "pseudo", "group",
+    "suppress_event", "content", "no_close_for", "no_initial_focus", "animation", "border_size", "border_color", "rounding", "rounding_power", "no_blur",
+    "no_shadow", "no_dim", "dim_around", "opaque", "stay_focused", "keep_aspect_ratio", "min_size", "max_size", "no_max_size", "idle_inhibit", "tag",
+    "persistent_size", "no_anim", "no_focus", "no_follow_mouse", "decorate", "allows_input", "focus_on_activate", "nearest_neighbor", "no_shortcuts_inhibit",
+    "no_screen_share", "no_vrr", "force_rgbx", "sync_fullscreen", "immediate", "xray", "render_unfocused", "scroll_mouse", "scroll_touchpad", "scrolling_width"};
+// Names from before 0.53 without the underscores are the same once those are dropped; these are not.
+static const char* OLD_EFFECTS[] = {"noborder", "norounding", "nomaxsize", "windowdance", "unset", "forceinput", "fakefullscreen", "bordersize", "dimaround"};
+static const char* OLD_PROPS[] = {"floating", "pinned", "onworkspace", "fullscreenstate"};
+
+bool isRuleEffect(const std::string& n) {
+    const std::string p = plainName(n);
+    auto same = [&](const char* e) { return plainName(e) == p; };
+    return std::ranges::any_of(RULE_EFFECTS, same) || std::ranges::any_of(OLD_EFFECTS, same) || p.starts_with("plugin:");
+}
+bool isRuleProp(const std::string& n) {
+    const std::string p = plainName(n);
+    auto same = [&](const char* e) { return plainName(e) == p; };
+    return std::ranges::any_of(RULE_PROPS, same) || std::ranges::any_of(OLD_PROPS, same);
+}
 
 // ------------------------------------------------------------------ Config
 Config::Config(std::string path) : m_path(std::move(path)) {}
@@ -151,6 +168,9 @@ void Config::resetCollected() {
     m_currentSubmap.clear();
     m_submapReset.clear();
     m_rules.clear();
+    m_workspaceRules.clear();
+    m_monitorRules.clear();
+    m_shutdown.clear();
     m_execs.clear();
     m_env.clear();
     m_monitors.clear();
@@ -200,7 +220,7 @@ void Config::createParser() {
                     "repeat_rate", "repeat_delay", "tap-to-click", "left_handed", "scroll_factor", "middle_button_emulation"})
         m_cfg->addSpecialConfigValue("device", v, CConfigValue{(STRING) ""});
     m_cfg->addSpecialCategory("monitorv2", {.key = "output", .ignoreMissing = true});
-    for (auto* v : {"disabled", "mode", "position", "scale", "transform", "vrr", "bitdepth", "cm", "mirror", "addreserved"})
+    for (auto* v : {"disabled", "mode", "position", "scale", "transform", "vrr", "bitdepth", "cm", "mirror", "addreserved", "sdrbrightness", "sdrsaturation", "sdr_eotf", "sdr_min_luminance", "sdr_max_luminance", "min_luminance", "max_luminance", "max_avg_luminance", "supports_wide_color", "supports_hdr", "icc"})
         m_cfg->addSpecialConfigValue("monitorv2", v, CConfigValue{(STRING) ""});
     m_cfg->addSpecialCategory("windowrule", {.key = "name", .ignoreMissing = true});
     m_cfg->addSpecialConfigValue("windowrule", "enable", CConfigValue{(INT)1});
@@ -223,7 +243,8 @@ void Config::createParser() {
     m_cfg->registerHandler(&hMonitor, "monitor", {});
     m_cfg->registerHandler(&hWorkspace, "workspace", {});
     m_cfg->registerHandler(&hSource, "source", {});
-    for (auto* n : {"exec-shutdown", "layerrule", "layerrulev2", "plugin", "permission"}) m_cfg->registerHandler(&hIgnored, n, {});
+    m_cfg->registerHandler(&hShutdown, "exec-shutdown", {});
+    for (auto* n : {"layerrule", "layerrulev2", "plugin", "permission"}) m_cfg->registerHandler(&hIgnored, n, {});
     m_cfg->registerHandler(&hIgnored, "gesture", {.allowFlags = true});
     m_cfg->commence();
 }
@@ -244,6 +265,7 @@ std::vector<std::string> Config::load() {
         if (auto* v = m_cfg->getConfigValuePtr(o); v && v->m_bSetByUser)
             m_warnings.push_back(std::format("{} was removed from Hyprland; accepted and ignored", o));
     collectRuleBlocks();
+    collectMonitorBlocks();
     applySettings();
     log(LogLevel::Info, "config {}: {} binds, {} rules, {} errors, {} warnings", m_path, m_binds.size(), m_rules.size(), m_errors.size(), m_warnings.size());
     return m_errors;
@@ -280,6 +302,7 @@ std::optional<std::string> Config::keyword(const std::string& name, const std::s
 void Config::collectRuleBlocks() {
     for (auto& key : m_cfg->listKeysForSpecialCategory("windowrule")) {
         WindowRule r;
+        r.name   = key;
         r.source = "windowrule { name = " + key + " }";
         if (auto* en = m_cfg->getSpecialConfigValuePtr("windowrule", "enable", key.c_str()); en && std::any_cast<INT>(en->getValue()) == 0) continue;
         auto get = [&](const std::string& n) -> std::string {
@@ -288,7 +311,16 @@ void Config::collectRuleBlocks() {
         };
         for (auto* p : RULE_PROPS) if (auto s = get(std::format("match:{}", p)); !s.empty()) r.matches.emplace_back(p, s);
         for (auto* e : RULE_EFFECTS) if (auto s = get(e); !s.empty()) r.effects.emplace_back(e, s);
-        if (!r.effects.empty()) m_rules.push_back(std::move(r));
+        if (!r.effects.empty()) addRule(std::move(r));
+    }
+}
+
+void Config::collectMonitorBlocks() { // monitorv2 { output = DP-1 addreserved = 0, 40, 0, 0 }
+    for (auto& key : m_cfg->listKeysForSpecialCategory("monitorv2")) {
+        auto* v = m_cfg->getSpecialConfigValuePtr("monitorv2", "addreserved", key.c_str());
+        if (!v || !v->m_bSetByUser) continue;
+        auto p = splitArgs(std::any_cast<const char*>(v->getValue()), ',');
+        if (p.size() == 4) m_monitorRules.push_back({key, {std::atof(p[0].c_str()), std::atof(p[3].c_str()), std::atof(p[1].c_str()), std::atof(p[2].c_str())}});
     }
 }
 
@@ -315,16 +347,18 @@ std::pair<double, double> Config::getVec2(const char* name) const {
     if (!v) return {0, 0};
     try { auto x = std::any_cast<SVector2D>(v->getValue()); return {x.x, x.y}; } catch (...) { return {0, 0}; }
 }
-std::array<double, 4> Config::getGaps(const char* name) const {
-    auto parts = splitArgs(trim(getStr(name)), ' ');
+std::array<double, 4> parseGaps(const std::string& in) {
+    std::string t = in;
+    std::ranges::replace(t, ',', ' ');
     std::vector<double> n;
-    for (auto& p : parts) if (!p.empty()) n.push_back(std::atof(p.c_str()));
+    for (auto& p : splitArgs(trim(t), ' ')) if (!p.empty()) n.push_back(std::atof(p.c_str()));
     if (n.empty()) return {0, 0, 0, 0};
     if (n.size() == 1) return {n[0], n[0], n[0], n[0]};
     if (n.size() == 2) return {n[0], n[1], n[0], n[1]};
     if (n.size() == 3) return {n[0], n[1], n[2], n[1]};
     return {n[0], n[1], n[2], n[3]};
 }
+std::array<double, 4> Config::getGaps(const char* name) const { return parseGaps(getStr(name)); }
 
 std::optional<std::string> Config::describeOption(const std::string& name, bool json) const {
     auto* v = m_cfg ? m_cfg->getConfigValuePtr(name.c_str()) : nullptr;
@@ -521,40 +555,128 @@ AnimationSpec Config::animation(const std::string& name) const {
     return s;
 }
 
+static bool startsLikeProp(const std::string& s) { // "class:..." but not "workspace name:x"
+    const auto c = s.find(':');
+    return c != std::string::npos && s.substr(0, c).find(' ') == std::string::npos && isRuleProp(s.substr(0, c));
+}
+
 std::optional<std::string> Config::onWindowRule(const std::string& v, bool v2) {
     WindowRule r;
     r.source = (v2 ? "windowrulev2 = " : "windowrule = ") + v;
     auto parts = splitArgs(v, ',');
-    const bool modern = !v2 && std::ranges::any_of(parts, [](auto& s) { return s.starts_with("match:"); });
+    const bool modern = std::ranges::any_of(parts, [](auto& s) { return s.starts_with("match:"); });
     if (modern) {
         // Hyprland 0.53+: windowrule = match:class ^(kitty)$, float on, workspace 2
         for (auto& el : parts) {
+            if (el.empty()) continue;
             auto sp = el.find(' ');
             if (sp == std::string::npos) return std::format("invalid field {}: missing a value", el);
-            if (el.starts_with("match:")) r.matches.emplace_back(el.substr(6, sp - 6), trim(el.substr(sp + 1)));
-            else r.effects.emplace_back(el.substr(0, sp), trim(el.substr(sp + 1)));
+            const std::string name = el.substr(0, sp), val = trim(el.substr(sp + 1));
+            if (el.starts_with("match:")) {
+                if (!isRuleProp(name.substr(6))) return std::format("invalid field type {}", name);
+                r.matches.emplace_back(name.substr(6), val);
+            } else if (name == "name") r.name = val;
+            else if (name == "enable") r.enabled = truthy(val);
+            else if (!isRuleEffect(name)) return std::format("invalid field type {}", name);
+            else r.effects.emplace_back(name, val);
         }
     } else {
-        // windowrulev2 = float, class:^(kitty)$, title:...   |   old windowrule = float, ^(kitty)$
+        // windowrulev2 = float, class:^(kitty)$, title:...   |   windowrule = float, class:^(kitty)$ (0.48+)   |   windowrule = float, ^(kitty)$
         if (parts.size() < 2) return std::format("windowrule: too few args in '{}'", v);
         auto sp = parts[0].find(' ');
-        r.effects.emplace_back(parts[0].substr(0, sp), sp == std::string::npos ? "on" : trim(parts[0].substr(sp + 1)));
+        std::string name = parts[0].substr(0, sp), val = sp == std::string::npos ? "on" : trim(parts[0].substr(sp + 1));
+        if (name.starts_with("plugin:")) return std::nullopt;
+        if (!isRuleEffect(name)) return std::format("Invalid rule found: {}", v);
+        if (name == "unset") { std::erase_if(m_rules, [&](const WindowRule& o) { return std::ranges::any_of(o.matches, [&](auto& m) { return parts[1].ends_with(":" + m.second) || parts[1] == m.second; }); }); return std::nullopt; }
+        r.effects.emplace_back(name, val);
         for (size_t i = 1; i < parts.size(); ++i) {
-            auto c = parts[i].find(':');
-            if (v2 && c != std::string::npos) {
+            // a comma may also be part of a regex: {2,3}
+            if (startsLikeProp(parts[i])) {
+                auto c = parts[i].find(':');
                 std::string prop = parts[i].substr(0, c);
                 if (prop == "initialClass") prop = "initial_class";
                 if (prop == "initialTitle") prop = "initial_title";
                 if (prop == "floating") prop = "float";
+                if (prop == "pinned") prop = "pin";
+                if (prop == "onworkspace") prop = "workspace";
                 r.matches.emplace_back(prop, trim(parts[i].substr(c + 1)));
-            } else if (!v2) {
-                if (parts[i].starts_with("title:")) r.matches.emplace_back("title", parts[i].substr(6));
-                else r.matches.emplace_back("class", parts[i]);
-            }
+            } else if (i == 1 && !v2) r.matches.emplace_back("class", parts[i]);
+            else if (!r.matches.empty() && !parts[i].empty()) r.matches.back().second += "," + parts[i];
+            else return std::format("Invalid rulev2 syntax: {}", v);
         }
         if (v2) warn(std::format("windowrulev2 is deprecated in Hyprland 0.53+, hyprmac still reads it: {}", v));
     }
-    m_rules.push_back(std::move(r));
+    addRule(std::move(r));
+    return std::nullopt;
+}
+
+WindowRule* Config::ruleNamed(const std::string& name) {
+    auto it = std::ranges::find_if(m_rules, [&](auto& r) { return !name.empty() && r.name == name; });
+    return it == m_rules.end() ? nullptr : &*it;
+}
+
+void Config::addRule(WindowRule r) { // a second rule of the same name changes the first
+    if (WindowRule* old = ruleNamed(r.name)) {
+        for (auto& [k, v] : r.matches) { std::erase_if(old->matches, [&](auto& m) { return m.first == k; }); old->matches.emplace_back(k, v); }
+        for (auto& [k, v] : r.effects) { std::erase_if(old->effects, [&](auto& m) { return m.first == k; }); old->effects.emplace_back(k, v); }
+        old->enabled = r.enabled;
+    } else m_rules.push_back(std::move(r));
+}
+
+bool WorkspaceRule::set(const std::string& key, const std::string& v) {
+    std::string k = plainName(key);
+    std::erase(k, '-');
+    if (k == "monitor") monitor = v;
+    else if (k == "gapsin") gapsIn = parseGaps(v);
+    else if (k == "gapsout") gapsOut = parseGaps(v);
+    else if (k == "bordersize") borderSize = std::atof(v.c_str());
+    else if (k == "border") border = truthy(v);
+    else if (k == "noborder") border = !truthy(v);
+    else if (k == "rounding") rounding = truthy(v);
+    else if (k == "norounding") rounding = !truthy(v);
+    else if (k == "decorate") { if (!truthy(v)) border = false; }
+    else if (k == "default") isDefault = truthy(v);
+    else if (k == "persistent") persistent = truthy(v);
+    else if (k == "defaultname") defaultName = v;
+    else if (k == "oncreatedempty") onCreatedEmpty = v;
+    else if (k == "layout") layout = v;
+    else return k == "shadow" || k == "noshadow" || k == "floatgaps" || k == "animation"; // nothing to do with them here
+    return true;
+}
+
+// workspace = 1, monitor:DP-1, default:true, gapsin:0, on-created-empty:kitty
+std::optional<std::string> Config::onWorkspace(const std::string& v) {
+    m_workspaces.push_back(v);
+    auto parts = splitArgs(v, ',');
+    if (parts.size() < 2) return "workspace: needs a workspace and a rule";
+    WorkspaceRule r{.selector = parts[0]};
+    for (size_t i = 1; i < parts.size(); ++i) {
+        const auto c = parts[i].find(':');
+        if (parts[i].empty()) continue;
+        const std::string key = parts[i].substr(0, c);
+        if (c == std::string::npos) return std::format("Failed parsing a workspace rule: {}", parts[i]);
+        if (key == "on-created-empty") { // the command may hold commas and colons of its own
+            const auto at = v.find("on-created-empty:");
+            r.onCreatedEmpty = trim(v.substr(at + 17));
+            break;
+        }
+        if (key == "layoutopt") {
+            auto kv = splitArgs(parts[i].substr(c + 1), ':', 2);
+            r.layoutOpts[kv[0]] = kv.size() > 1 ? kv[1] : "";
+        } else if (!r.set(key, trim(parts[i].substr(c + 1)))) return std::format("Failed parsing a workspace rule: {}", parts[i]);
+    }
+    m_workspaceRules.push_back(std::move(r));
+    return std::nullopt;
+}
+
+// Resolution, position and scale are set in macOS's own Displays settings. What is left:
+std::optional<std::string> Config::onMonitor(const std::string& v) {
+    m_monitors.push_back(v);
+    auto p = splitArgs(v, ',');
+    if (p.size() >= 6 && (p[1] == "addreserved" || p[1] == "reserved")) // top, bottom, left, right
+        m_monitorRules.push_back({p[0], {std::atof(p[2].c_str()), std::atof(p[5].c_str()), std::atof(p[3].c_str()), std::atof(p[4].c_str())}});
+    else if (p.size() >= 3 && p[1] == "workspace") m_workspaceRules.push_back({.selector = p[2], .monitor = p[0], .isDefault = true});
+    else if (p.size() >= 2 && (p[1] == "disable" || p[1] == "disabled")) warn(std::format("monitor {} is not switched off: use macOS's Displays settings", p[0]));
     return std::nullopt;
 }
 

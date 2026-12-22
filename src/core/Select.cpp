@@ -219,8 +219,8 @@ int WindowManager::resolveWorkspace(const std::string& in, Monitor& m, bool* isS
 Box WindowManager::tileOf(const Window& w) {
     if (w.floating || w.fullscreen) return w.target;
     if (auto t = layoutFor(w.workspace)->tile(w.id)) return *t;
-    const auto   gin    = m_cfg.getGaps("general:gaps_in");
-    const double border = (double)m_cfg.getInt("general:border_size");
+    const auto   gin    = gapsIn(w.workspace);
+    const double border = borderOn(w.workspace);
     return w.target.inset(-gin[0] - border, -gin[1] - border, -gin[2] - border, -gin[3] - border);
 }
 
@@ -261,8 +261,5 @@ Window* WindowManager::inDirection(const Box& a, int ws, int monitor, char dir, 
 }
 
 Window* WindowManager::neighbour(const Window& from, char dir) { return inDirection(tileOf(from), from.workspace, from.monitor, dir, from.id, from.floating); }
-
-bool WindowManager::isForeign(int ws, const Monitor& m) const { return false; }
-bool WindowManager::matchesWorkspace(const std::string& selector, int ws) const { return selector == workspaceName(ws) || selector == "name:" + workspaceName(ws); }
 
 } // namespace hm

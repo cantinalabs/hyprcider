@@ -1343,7 +1343,85 @@ unbind = $mod, code:99
     CHECK(err("unbind = all") == 0);
 }
 
+static void testRules() {
+    Rig r(R"(
+workspace = 1, monitor:DP-1, default:true
+workspace = 3, monitor:eDP-1, gapsin:4, gapsout:10, bordersize:2
+workspace = 4, on-created-empty:kitty --title a,b
+workspace = 5, monitor:DP-1, persistent:true, defaultName:mail
+workspace = w[t1], gapsout:30
+workspace = special:term, gapsout:50
+monitor = eDP-1, addreserved, 40, 0, 0, 100
+monitor = , preferred, auto, 1
+windowrule = float, class:^(calc)$
+windowrulev2 = size 400 300, class:^(calc)$
+windowrulev2 = move 100%-w-20 20, class:^(calc)$
+windowrule = match:class ^(video)$, float on, size (monitor_w*0.5) (monitor_h*0.25), center on, min_size 480 100
+windowrule = match:title .*(Edit|Draw).*, tag +art
+windowrule = match:tag art, no_anim on
+windowrule = workspace 6 silent, class:quiet
+windowrule = workspace 8, class:loud
+windowrule = match:class boss, group set
+windowrule = match:class loner, group barred
+windowrule {
+    name = pop
+    match:class = ^(pop)$
+    float = on
+    move = cursor_x-(window_w/2) cursor_y
+}
+exec-shutdown = bye
+)", 2);
+    for (auto& e : r.c.errors()) std::fprintf(stderr, "  %s\n", e.c_str());
+    CHECK(r.c.errors().empty());
+    CHECK(r.active(1) == 1 && r.active(0) == 2); // 1 belongs to the other monitor
+    CHECK(r.wm.workspaceName(5) == "mail");
+    auto ws = r.wm.workspaces();
+    CHECK(std::ranges::any_of(ws, [](auto& w) { return w.id == 5 && w.monitor == 1; }));
+    r.d("focusmonitor", "eDP-1");
+    r.open(1, "one");
+    CHECK(r.w(1).target == (Box{30, 70, 840, 700})); // w[t1], within what addreserved leaves
+    r.open(2, "two");
+    CHECK(r.w(1).target.x == 0 && r.w(1).target.y == 40);
+    r.open(3, "calc");
+    CHECK(r.w(3).floating && r.w(3).target == (Box{480, 60, 400, 300}));
+    r.open(4, "video");
+    CHECK(r.w(4).floating && r.w(4).target.w == 480 && r.w(4).target.cx() == 450);
+    r.open(5, "x", "Draw something");
+    CHECK(r.w(5).tags.contains("art*") && r.w(5).noAnim);
+    r.wm.windowTitleChanged(5, "Read something");
+    CHECK(r.w(5).tags.empty() && !r.w(5).noAnim);
+    r.open(6, "quiet");
+    CHECK(r.w(6).workspace == 6 && r.active(0) == 2 && r.f() != 6);
+    r.open(7, "loud");
+    CHECK(r.w(7).workspace == 8 && r.active(0) == 8 && r.f() == 7);
+    r.be.cursor = {300, 200};
+    r.open(8, "pop");
+    CHECK(r.w(8).target.cx() == 300 && r.w(8).target.y == 200);
+    r.d("workspace", "3");
+    r.open(9, "a"); r.open(10, "b");
+    CHECK(r.w(9).target.x == 12 && std::abs(r.w(10).target.x - r.w(9).target.right() - 12) < 1.01);
+    r.d("workspace", "4");
+    CHECK(r.be.execs.back() == "kitty --title a,b");
+    r.d("workspace", "5"); // bound elsewhere: opens there
+    CHECK(r.active(1) == 5 && r.active(0) == 4 && r.wm.focusedMonitor()->id == 1);
+    r.d("focusmonitor", "eDP-1");
+    r.open(11, "boss"); r.open(12, "worker"); r.open(13, "loner");
+    CHECK(r.wm.groupOf(r.w(11)).size() == 2 && r.w(12).group == r.w(11).group && !r.w(13).group);
+    CHECK(r.d("setprop", "class:loner max_size 100 100") == "ok" && r.w(13).maxSize.first == 100);
+    r.wm.quitting();
+    CHECK(r.be.execs.back() == "bye");
+    CHECK(evaluate("(a+2)*3-50%", 10, {{"a", 1}}) == std::optional<double>(4));
+    CHECK(!evaluate("a+", 10, {{"a", 1}}));
+
+    auto err = [](const char* line) { TempConfig f(line); Config c(f.file); return c.load().size(); };
+    CHECK(err("windowrule = flaot, class:a") == 1);
+    CHECK(err("windowrule = match:class a, flaot on") == 1);
+    CHECK(err("workspace = 1, nonsense:3") == 1);
+    CHECK(err("windowrule = noblur, class:a") == 0);
+}
+
 int main(int argc, char** argv) {
+    testRules();
     testSelectors();
     testMovingAround();
     testCycling();

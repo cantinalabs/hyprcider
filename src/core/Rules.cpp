@@ -1,0 +1,358 @@
+// Window rules, workspace rules and the monitor lines that make sense on a Mac.
+#include "Log.hpp"
+#include "WindowManager.hpp"
+#include <algorithm>
+#include <cmath>
+
+namespace hm {
+
+std::string plainName(std::string s) { // no_blur, noblur, noBlur
+    std::erase(s, '_');
+    std::ranges::transform(s, s.begin(), [](unsigned char c) { return std::tolower(c); });
+    return s;
+}
+
+static bool on(const std::string& v) { return v.empty() || !(v == "0" || v == "false" || v == "off" || v == "no" || v == "unset"); }
+
+// ------------------------------------------------------------------ sizes and places
+// 800, 50%, monitor_w*0.5, (monitor_w-window_w-20), and the older 100%-w-20 and 100%-20
+struct Expr {
+    const std::string&                   s;
+    double                               full; // what 100% is
+    const std::map<std::string, double>& vars;
+    size_t                               i  = 0;
+    bool                                 ok = true;
+    void   skip() { while (i < s.size() && std::isspace((unsigned char)s[i])) ++i; }
+    double sum() {
+        double v = product();
+        for (skip(); i < s.size() && (s[i] == '+' || s[i] == '-'); skip()) { const char op = s[i++]; const double r = product(); v += op == '+' ? r : -r; }
+        return v;
+    }
+    double product() {
+        double v = atom();
+        for (skip(); i < s.size() && (s[i] == '*' || s[i] == '/'); skip()) { const char op = s[i++]; const double r = atom(); v = op == '*' ? v * r : r != 0 ? v / r : 0; }
+        return v;
+    }
+    double atom() {
+        skip();
+        if (i >= s.size()) { ok = false; return 0; }
+        if (s[i] == '-') { ++i; return -atom(); }
+        if (s[i] == '+') { ++i; return atom(); }
+        if (s[i] == '(') { ++i; const double v = sum(); skip(); if (i < s.size() && s[i] == ')') ++i; else ok = false; return v; }
+        if (std::isdigit((unsigned char)s[i]) || s[i] == '.') {
+            char* end;
+            double v = std::strtod(s.c_str() + i, &end);
+            i = (size_t)(end - s.c_str());
+            if (i < s.size() && s[i] == '%') { ++i; v = v / 100 * full; }
+            else if (s.compare(i, 2, "px") == 0) i += 2;
+            return v;
+        }
+        size_t j = i;
+        while (j < s.size() && (std::isalnum((unsigned char)s[j]) || s[j] == '_')) ++j;
+        auto it = vars.find(s.substr(i, j - i));
+        if (j == i || it == vars.end()) { ok = false; return 0; }
+        i = j;
+        return it->second;
+    }
+};
+
+std::optional<double> evaluate(const std::string& text, double full, const std::map<std::string, double>& vars) {
+    Expr e{text, full, vars};
+    const double v = e.sum();
+    e.skip();
+    if (!e.ok || e.i != text.size()) return std::nullopt;
+    return v;
+}
+
+static std::vector<std::string> spaced(const std::string& s) { // by spaces, but not within brackets
+    std::vector<std::string> out{""};
+    int depth = 0;
+    for (char c : s) {
+        depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+        if (std::isspace((unsigned char)c) && depth == 0) { if (!out.back().empty()) out.push_back(""); }
+        else out.back() += c;
+    }
+    if (out.back().empty()) out.pop_back();
+    return out;
+}
+
+void WindowManager::placeFloating(Window& w, const std::string& size, const std::string& move, bool center) {
+    const Monitor& m = monitorFor(w.workspace);
+    const Box&     a = m.usable;
+    if (!w.hasFloatBox) {
+        w.floatBox = w.frame.empty() ? Box{0, 0, a.w / 2, a.h / 2} : w.frame;
+        w.hasFloatBox = true;
+        center |= move.empty();
+    }
+    Box& b = w.floatBox;
+    const auto [cx, cy] = m_backend.cursorPos();
+    auto vars = [&] {
+        return std::map<std::string, double>{{"monitor_w", a.w}, {"monitor_h", a.h}, {"window_w", b.w}, {"window_h", b.h}, {"window_x", b.x - a.x}, {"window_y", b.y - a.y},
+                                             {"cursor_x", cx - a.x}, {"cursor_y", cy - a.y}};
+    };
+    if (auto p = spaced(size); p.size() >= 2) {
+        auto one = [&](std::string s, double now, double full, const char* self) {
+            const char lim = s[0] == '<' || s[0] == '>' ? s[0] : 0; // the older "at most" and "at least"
+            if (lim) s.erase(0, 1);
+            auto v = vars();
+            v[self] = now;
+            const double x = evaluate(s, full, v).value_or(now);
+            return lim == '<' ? std::min(now, x) : lim == '>' ? std::max(now, x) : x;
+        };
+        const Box before = b;
+        const double nw = one(p[0], b.w, a.w, "w"), nh = one(p[1], b.h, a.h, "h");
+        b.w = std::max(1.0, nw); b.h = std::max(1.0, nh);
+        b.x = before.cx() - b.w / 2; b.y = before.cy() - b.h / 2;
+    }
+    if (w.maxSize.first > 0) { b.w = std::min(b.w, w.maxSize.first); b.h = std::min(b.h, w.maxSize.second); }
+    if (w.minSize.first > 0) { b.w = std::max(b.w, w.minSize.first); b.h = std::max(b.h, w.minSize.second); }
+    if (auto p = spaced(move); !p.empty()) {
+        bool onscreen = false, cursor = false;
+        while (p.size() > 2) { onscreen |= p[0] == "onscreen"; cursor |= p[0] == "cursor"; p.erase(p.begin()); }
+        if (p.size() == 2) {
+            auto v = vars();
+            v["w"] = b.w; v["h"] = b.h;
+            if (cursor) { b.x = cx + evaluate(p[0], b.w, v).value_or(0); b.y = cy + evaluate(p[1], b.h, v).value_or(0); }
+            else { b.x = a.x + evaluate(p[0], a.w, v).value_or(b.x - a.x); b.y = a.y + evaluate(p[1], a.h, v).value_or(b.y - a.y); }
+            if (onscreen) { b.x = std::clamp(b.x, a.x, std::max(a.x, a.right() - b.w)); b.y = std::clamp(b.y, a.y, std::max(a.y, a.bottom() - b.h)); }
+        }
+    } else if (center) { b.x = a.cx() - b.w / 2; b.y = a.cy() - b.h / 2; }
+    b = b.round();
+}
+
+// ------------------------------------------------------------------ window rules
+bool WindowManager::matchRule(const WindowRule& r, const Window& w) const {
+    return r.enabled && !r.matches.empty() && std::ranges::all_of(r.matches, [&](auto& m) { return matchProp(m.first, m.second, w); });
+}
+
+// The part that goes on following a window: after a new title or tag another set may hold.
+void WindowManager::applyDynamicRules(Window& w) {
+    std::erase_if(w.tags, [](const std::string& t) { return t.ends_with("*"); });
+    for (auto& r : m_cfg.windowRules()) // tags first, for other rules may ask for them
+        for (auto& [eff, val] : r.effects)
+            if (plainName(eff) == "tag" && matchRule(r, w)) {
+                std::string t = trim(val);
+                const char how = t[0] == '+' || t[0] == '-' ? t[0] : '+';
+                if (t[0] == '+' || t[0] == '-') t.erase(0, 1);
+                if (how == '-') { w.tags.erase(t); w.tags.erase(t + "*"); } else w.tags.insert(t + "*");
+            }
+    w.noAnim = w.noFocus = w.stayFocused = w.keepRatio = w.persistentSize = w.noFollowMouse = false;
+    w.minSize = w.maxSize = {0, 0};
+    w.borderSize = -1;
+    w.rounding = -1;
+    w.borderColor.clear();
+    const Box a = m_monitors.empty() ? Box{} : m_monitors.front().usable;
+    auto pair = [&](const std::string& v) -> std::pair<double, double> {
+        auto p = spaced(v);
+        if (p.size() < 2) return {0, 0};
+        const std::map<std::string, double> vars{{"monitor_w", a.w}, {"monitor_h", a.h}, {"window_w", w.frame.w}, {"window_h", w.frame.h}};
+        return {evaluate(p[0], a.w, vars).value_or(0), evaluate(p[1], a.h, vars).value_or(0)};
+    };
+    auto apply = [&](const std::string& eff, const std::string& val) {
+        const std::string e = plainName(eff);
+        if (e == "noanim") w.noAnim = on(val);
+        else if (e == "nofocus") w.noFocus = on(val);
+        else if (e == "nofollowmouse") w.noFollowMouse = on(val);
+        else if (e == "stayfocused") w.stayFocused = on(val);
+        else if (e == "keepaspectratio") w.keepRatio = on(val);
+        else if (e == "persistentsize") w.persistentSize = on(val);
+        else if (e == "minsize") w.minSize = pair(val);
+        else if (e == "maxsize") w.maxSize = pair(val);
+        else if (e == "bordersize") w.borderSize = std::atoi(val.c_str());
+        else if (e == "rounding") w.rounding = std::atoi(val.c_str());
+        else if (e == "norounding") w.rounding = on(val) ? 0 : -1;
+        else if (e == "noborder") w.borderSize = on(val) ? 0 : -1;
+        else if (e == "decorate") { if (!on(val)) w.borderSize = 0; }
+        else if (e == "bordercolor") w.borderColor = val;
+    };
+    for (auto& r : m_cfg.windowRules()) if (matchRule(r, w)) for (auto& [eff, val] : r.effects) apply(eff, val);
+    for (auto& [k, v] : w.props) apply(k, v); // hyprctl setprop beats rules
+}
+
+std::string WindowManager::setProp(Window& w, const std::string& prop, const std::string& value) {
+    const std::string p = plainName(prop);
+    if (value == "unset" || value == "-1") std::erase_if(w.props, [&](auto& x) { return x.first == p; });
+    else {
+        std::erase_if(w.props, [&](auto& x) { return x.first == p; });
+        w.props.emplace_back(p == "activebordercolor" ? "bordercolor" : p, value);
+    }
+    applyDynamicRules(w);
+    if (laidOut(w.workspace)) arrange(w.workspace);
+    return "ok";
+}
+
+// Once, when the window opens.
+void WindowManager::applyRules(Window& w) {
+    Monitor* mon = focusedMonitor();
+    if (!mon) return;
+    applyDynamicRules(w);
+    std::string size, move, group;
+    bool center = false;
+    for (auto& r : m_cfg.windowRules()) {
+        if (!matchRule(r, w)) continue;
+        for (auto& [name, val] : r.effects) {
+            const std::string eff = plainName(name);
+            const auto args = splitArgs(val, ' ');
+            if (eff == "float") w.floating = on(val);
+            else if (eff == "tile") w.floating = !on(val);
+            else if (eff == "pseudo") w.pseudo = on(val);
+            else if (eff == "fullscreen") w.fullscreen = w.fullscreenClient = on(val) ? 2 : 0;
+            else if (eff == "maximize") w.fullscreen = w.fullscreenClient = on(val) ? 1 : 0;
+            else if (eff == "fullscreenstate") { w.fullscreen = std::clamp(std::atoi(args[0].c_str()), 0, 2); w.fullscreenClient = args.size() > 1 ? std::atoi(args[1].c_str()) : w.fullscreen; }
+            else if (eff == "pin") { if (on(val)) w.pinned = w.floating = true; }
+            else if (eff == "noinitialfocus") w.noInitialFocus = on(val);
+            else if (eff == "monitor") { if (Monitor* m = selectMonitor(val)) { w.workspace = m->activeWorkspace; w.goThere = true; } }
+            else if (eff == "workspace") {
+                if (val.starts_with("unset") || val.empty()) continue;
+                const bool silent = val.ends_with(" silent");
+                if (const int id = resolveWorkspace(silent ? val.substr(0, val.size() - 7) : val, *mon)) w.workspace = id;
+                w.goThere = !silent;
+                if (silent) w.noInitialFocus = true;
+            }
+            else if (eff == "size") size = val;
+            else if (eff == "move") { move = val; center = false; }
+            else if (eff == "center") { center = on(val); if (center) move.clear(); }
+            else if (eff == "group") group += (group.empty() ? "" : " ") + (val == "on" || val == "true" || val == "1" ? std::string("set") : val);
+            else if (eff == "opacity") {
+                w.opacityActive   = (float)std::atof(args[0].c_str());
+                w.opacityInactive = args.size() > 1 ? (float)std::atof(args[1].c_str()) : w.opacityActive;
+            }
+            // The rest (blur, shadows, ...) is the window's own drawing, which macOS keeps to itself.
+        }
+    }
+    for (auto& g : splitArgs(group, ' ')) {
+        if (g == "set" || g == "new") w.groupRule |= Window::GROUP_SET;
+        if (g == "new" || g == "barred") w.groupRule |= Window::GROUP_BARRED;
+        if (g == "lock") w.groupRule |= Window::GROUP_LOCK;
+        if (g == "deny") w.groupRule |= Window::GROUP_DENY;
+        if (g == "invade") w.groupRule |= Window::GROUP_INVADE;
+        if (g == "override" || g == "unset") w.groupRule = 0;
+    }
+    if (w.persistentSize && size.empty())
+        if (auto it = m_sizes.find(w.cls); it != m_sizes.end()) size = std::format("{} {}", it->second.first, it->second.second);
+    if (!size.empty() || !move.empty() || center) placeFloating(w, size, move, center);
+}
+
+// ------------------------------------------------------------------ workspace rules
+bool WindowManager::matchesWorkspace(const std::string& in, int ws) const {
+    const std::string s = trim(in);
+    if (s.empty()) return true;
+    if (std::ranges::all_of(s, [](unsigned char c) { return std::isdigit(c); })) return std::atoi(s.c_str()) == ws;
+    if (s.starts_with("name:")) return workspaceName(ws) == s.substr(5);
+    if (s.starts_with("special")) return workspaceName(ws) == (s == "special" ? "special:special" : s);
+    auto range = [](const std::string& p, long& from, long& to) {
+        const auto d = p.find('-', 1);
+        from = std::atol(p.c_str());
+        to   = d == std::string::npos ? from : std::atol(p.c_str() + d + 1);
+        return !p.empty() && std::isdigit((unsigned char)p[0]) && to >= from;
+    };
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char what = s[i];
+        if (std::isspace((unsigned char)what)) continue;
+        const auto end = s.find(']', i);
+        if (end == std::string::npos || i + 1 >= s.size() || s[i + 1] != '[') return false;
+        std::string p = s.substr(i + 2, end - i - 2);
+        i = end;
+        long from = 0, to = 0;
+        if (what == 'r') { if (!range(p, from, to) || ws < from || ws > to) return false; }
+        else if (what == 's') { if (truthy(p) != isSpecialId(ws)) return false; }
+        else if (what == 'n') {
+            const std::string name = workspaceName(ws);
+            if (p.starts_with("s:")) { if (!name.starts_with(p.substr(2))) return false; }
+            else if (p.starts_with("e:")) { if (!name.ends_with(p.substr(2))) return false; }
+            else if (truthy(p) != (ws <= NAMED_WORKSPACE_START)) return false;
+        } else if (what == 'm') {
+            auto* self = const_cast<WindowManager*>(this);
+            const Monitor* m = self->selectMonitor(p);
+            if (!m || self->monitorFor(ws).id != m->id) return false;
+        } else if (what == 'w') {
+            int tiled = -1;
+            bool pinned = false, groups = false, seen = false;
+            size_t k = 0;
+            for (; k < p.size() && std::isalpha((unsigned char)p[k]); ++k) {
+                if (p[k] == 't') tiled = 1; else if (p[k] == 'f') tiled = 0; else if (p[k] == 'p') pinned = true; else if (p[k] == 'g') groups = true; else if (p[k] == 'v') seen = true; else return false;
+            }
+            if (!range(p.substr(k), from, to)) return false;
+            const long n = std::ranges::count_if(m_windows, [&](auto& x) {
+                const Window& w = x.second;
+                return w.workspace == ws && (tiled < 0 || w.floating != (tiled == 1)) && (!pinned || w.pinned) && (!groups || (w.group && !w.behind)) && (!seen || !w.behind);
+            });
+            if (n < from || n > to) return false;
+        } else if (what == 'f') {
+            int mode = 0;
+            for (auto& [id, w] : m_windows) if (w.workspace == ws && w.fullscreen) mode = w.fullscreen;
+            const int want = std::atoi(p.c_str()); // -1 none, 0 fullscreen, 1 maximized, 2 fullscreen the app doesn't know of
+            if (want == -1 ? mode != 0 : want == 1 ? mode != 1 : mode != 2) return false;
+        } else return false;
+    }
+    return true;
+}
+
+WorkspaceRule WindowManager::ruleFor(int ws) const {
+    WorkspaceRule all;
+    for (auto& r : m_cfg.workspaceRules()) {
+        if (!r.enabled || !matchesWorkspace(r.selector, ws)) continue;
+        if (r.gapsIn) all.gapsIn = r.gapsIn;
+        if (r.gapsOut) all.gapsOut = r.gapsOut;
+        if (r.borderSize) all.borderSize = r.borderSize;
+        if (r.border) all.border = r.border;
+        if (r.rounding) all.rounding = r.rounding;
+        if (r.persistent) all.persistent = r.persistent;
+        if (!r.monitor.empty()) all.monitor = r.monitor;
+        if (!r.onCreatedEmpty.empty()) all.onCreatedEmpty = r.onCreatedEmpty;
+        if (!r.defaultName.empty()) all.defaultName = r.defaultName;
+        if (!r.layout.empty()) all.layout = r.layout;
+        for (auto& [k, v] : r.layoutOpts) all.layoutOpts[k] = v;
+    }
+    return all;
+}
+
+// The one workspace a rule names, or 0 for a selector such as w[1].
+int WindowManager::ruleTarget(const WorkspaceRule& r) const {
+    const std::string s = trim(r.selector);
+    if (!s.empty() && std::ranges::all_of(s, [](unsigned char c) { return std::isdigit(c); })) return std::atoi(s.c_str());
+    if (s.starts_with("name:") && s.size() > 5) return const_cast<WindowManager*>(this)->namedWorkspace(s.substr(5));
+    return 0;
+}
+
+Monitor* WindowManager::boundMonitor(int ws) {
+    for (auto& r : m_cfg.workspaceRules())
+        if (r.enabled && !r.monitor.empty() && ruleTarget(r) == ws)
+            if (Monitor* m = selectMonitor(r.monitor)) return m;
+    return nullptr;
+}
+
+bool WindowManager::isForeign(int ws, const Monitor& m) const {
+    const Monitor* b = const_cast<WindowManager*>(this)->boundMonitor(ws);
+    return b && b->id != m.id;
+}
+
+void WindowManager::applyWorkspaceNames() {
+    for (auto& r : m_cfg.workspaceRules()) if (const int id = ruleTarget(r); id > 0 && !r.defaultName.empty()) m_names.try_emplace(id, r.defaultName);
+}
+
+// `workspace = 3, on-created-empty:kitty`
+void WindowManager::createdEmpty(int ws) {
+    if (auto r = ruleFor(ws); !r.onCreatedEmpty.empty()) dispatch("exec", r.onCreatedEmpty);
+}
+
+std::array<double, 4> WindowManager::gapsIn(int ws) const { auto r = ruleFor(ws); return r.gapsIn ? *r.gapsIn : m_cfg.getGaps("general:gaps_in"); }
+std::array<double, 4> WindowManager::gapsOut(int ws) const { auto r = ruleFor(ws); return r.gapsOut ? *r.gapsOut : m_cfg.getGaps("general:gaps_out"); }
+double WindowManager::borderOn(int ws) const {
+    auto r = ruleFor(ws);
+    if (r.border && !*r.border) return 0;
+    return r.borderSize ? *r.borderSize : (double)m_cfg.getInt("general:border_size");
+}
+
+// ------------------------------------------------------------------ monitors
+void WindowManager::applyReserved() {
+    for (auto& m : m_monitors) {
+        if (m.work.empty()) m.work = m.usable;
+        m.usable = m.work;
+        for (auto& r : m_cfg.monitorRules())
+            if (r.output.empty() || r.output == m.name || (r.output.starts_with("desc:") && m.description.starts_with(trim(r.output.substr(5)))))
+                m.usable = m.work.inset(r.reserved[0], r.reserved[1], r.reserved[2], r.reserved[3]);
+    }
+}
+
+} // namespace hm

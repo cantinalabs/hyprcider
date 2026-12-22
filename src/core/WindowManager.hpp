@@ -67,6 +67,7 @@ class WindowManager {
     void retileAll() { for (auto& m : m_monitors) arrangeMonitor(m); }
     // hyprland.lua can ask for a reload from inside a bind; it runs once the Lua call returns.
     void flushPending() { if (m_reloadPending) { m_reloadPending = false; reloadConfig(); } }
+    void quitting();                              // exec-shutdown
     void startup();                               // exec-once etc.
 
     // ---- dispatchers (hyprctl dispatch NAME ARG and binds)
@@ -91,6 +92,8 @@ class WindowManager {
     IBackend&                           backend() { return m_backend; }
     std::string                         workspaceName(int id) const;
     Layout*                             layoutFor(int workspace);
+    WorkspaceRule                       ruleFor(int workspace) const; // all that match, later ones on top
+    double                              borderOn(int workspace) const;
 
     // ---- used by layouts
     Window*      window(WindowID id);
@@ -117,6 +120,7 @@ class WindowManager {
     void                 makeGroup(Window& w, bool keep);
     void                 addToGroup(Window& w, Window& onto);
     void                 toggleGroup(Window& w);
+    bool                 takesNew(const Window& front, const Window& w) const; // may w join front's group on its own?
     std::string          groupDispatch(const std::string& name, const std::string& arg, Window* w);
     void                 updateGroups(const AnimationSpec& spec = {.enabled = false});
     bool                 shows(const Window& w) const { return !w.behind && visible(w); }
@@ -124,6 +128,16 @@ class WindowManager {
     void   growToMinimum(int workspace, const Monitor& m);
     void   arrangeMonitor(Monitor& m, bool animate = true);
     void   applyRules(Window& w);
+    void   applyDynamicRules(Window& w);
+    void   placeFloating(Window& w, const std::string& size, const std::string& move, bool center);
+    int    ruleTarget(const WorkspaceRule& r) const;
+    Monitor* boundMonitor(int workspace);
+    void   applyWorkspaceNames();
+    void   createdEmpty(int workspace);
+    void   applyReserved();
+    std::array<double, 4> gapsIn(int workspace) const, gapsOut(int workspace) const;
+    std::map<std::string, std::pair<double, double>> m_sizes; // persistent_size: class -> size it last had
+    int    m_gapsFor = 0;                             // the workspace being laid out
     bool   matchRule(const WindowRule& r, const Window& w) const;
     void   focus(Window* w, bool warp = false, bool keepHistory = false);
     void   focusMonitor(Monitor& m);
@@ -230,6 +244,8 @@ class WindowManager {
 bool   truthy(const std::string& v);
 bool   regexFull(const std::string& pattern, const std::string& text);
 char   dirOf(const std::string& s); // l, r, u, d, or 0
+std::string plainName(std::string s);
+std::optional<double> evaluate(const std::string& text, double full, const std::map<std::string, double>& vars);
 double parseLen(const std::string& s, double ref);
 
 } // namespace hm

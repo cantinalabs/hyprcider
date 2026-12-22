@@ -32,9 +32,16 @@ struct Window {
     uint64_t    focusSerial = 0; // bigger = more recently focused
     uint64_t    zSerial = 0;     // raised or lowered by hand
     float       opacityActive = 1.f, opacityInactive = 1.f;
-    bool        noInitialFocus = false, noAnim = false, noFocus = false;
+    bool        noInitialFocus = false, noAnim = false, noFocus = false, noFollowMouse = false, stayFocused = false, keepRatio = false, persistentSize = false;
     int         group = 0;       // shares its tile with the others in this group; 0 = none
     bool        behind = false;  // in a group, but not the one in front
+    bool        goThere = false;         // a rule opened it on a workspace, to be shown
+    enum { GROUP_SET = 1, GROUP_BARRED = 2, GROUP_LOCK = 4, GROUP_DENY = 8, GROUP_INVADE = 16 };
+    int         groupRule = 0;
+    std::pair<double, double> minSize{0, 0}, maxSize{0, 0}; // from rules; 0 = none
+    int         borderSize = -1, rounding = -1;             // from rules; -1 = none
+    std::string borderColor;
+    std::vector<std::pair<std::string, std::string>> props; // hyprctl setprop
     std::set<std::string> tags;  // ones set by a window rule end in *
     int         fullscreenClient = 0;
     bool        modal = false;
@@ -47,7 +54,8 @@ struct Monitor {
     int         id = 0;
     std::string name, description;
     Box         full;   // whole display, global points, top-left origin
-    Box         usable; // minus menu bar and Dock
+    Box         usable; // minus menu bar, Dock and what `monitor = ..., addreserved` keeps free
+    Box         work;   // the same without addreserved
     double      scale = 1, refreshRate = 60;
     int         activeWorkspace = 1;
     int         activeSpecial   = 0; // 0 = none open

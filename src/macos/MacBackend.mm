@@ -186,6 +186,7 @@ void MacBackend::start() {
 }
 
 void MacBackend::shutdown() {
+    if (m_wm) m_wm->quitting();
     std::vector<WindowID> ids;
     for (auto& [id, t] : m_windows) ids.push_back(id);
     m_anim.restoreAll(ids);

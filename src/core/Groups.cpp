@@ -90,6 +90,13 @@ void WindowManager::addToGroup(Window& w, Window& onto) {
     setFront(w);
 }
 
+bool WindowManager::takesNew(const Window& front, const Window& w) const {
+    if (w.groupRule & (Window::GROUP_BARRED | Window::GROUP_DENY)) return false;
+    if (w.groupRule & Window::GROUP_INVADE) return true;
+    auto it = m_groups.find(front.group);
+    return !m_groupsLocked && it != m_groups.end() && !it->second.locked;
+}
+
 void WindowManager::toggleGroup(Window& w) {
     if (!w.group) { makeGroup(w, true); return; }
     const int id = w.group;

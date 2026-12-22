@@ -64,6 +64,24 @@ struct WindowRule {
     std::vector<std::pair<std::string, std::string>> matches; // prop -> regex (props: class, title, initial_class, initial_title, float, ...)
     std::vector<std::pair<std::string, std::string>> effects; // effect -> value  (float -> "on", workspace -> "2 silent", size -> "800 600")
     std::string source; // original line, for hyprctl and errors
+    std::string name;
+    bool        enabled = true;
+};
+
+struct WorkspaceRule {
+    std::string selector, monitor, onCreatedEmpty, defaultName, layout;
+    std::optional<std::array<double, 4>> gapsIn, gapsOut;
+    std::optional<double> borderSize;
+    std::optional<bool>   border, rounding, isDefault, persistent;
+    std::map<std::string, std::string> layoutOpts;
+    bool        enabled = true;
+    // key as in hyprland.conf or hl.workspace_rule; false when there is no such field
+    bool        set(const std::string& key, const std::string& value);
+};
+
+struct MonitorRule {
+    std::string output;
+    std::array<double, 4> reserved{}; // top, right, bottom, left
 };
 
 struct ExecLine {
@@ -95,7 +113,12 @@ class Config {
     void        removeBinds(uint32_t mods, const std::string& key);
     void        setSubmapContext(const std::string& s, const std::string& reset = "") { m_currentSubmap = s; m_submapReset = reset; }
     const std::string& submapContext() const { return m_currentSubmap; }
-    void        addRule(WindowRule r) { m_rules.push_back(std::move(r)); }
+    void        addRule(WindowRule r);
+    WindowRule* ruleNamed(const std::string& name);
+    void        addWorkspaceRule(WorkspaceRule r) { m_workspaceRules.push_back(std::move(r)); }
+    std::vector<WorkspaceRule>& mutableWorkspaceRules() { return m_workspaceRules; }
+    std::vector<WindowRule>&    mutableRules() { return m_rules; }
+    void        addMonitorRule(MonitorRule r) { m_monitorRules.push_back(std::move(r)); }
     void        addExec(const std::string& cmd, bool once);
     void        addEnv(const std::string& k, const std::string& v) { m_env.emplace_back(k, v); }
     void        addStartHook(int ref) { m_startHooks.push_back(ref); }
@@ -117,6 +140,9 @@ class Config {
     const BezierTable&            beziers() const { return m_beziers; }
     const std::vector<Bind>&      binds() const { return m_binds; }
     const std::vector<WindowRule>& windowRules() const { return m_rules; }
+    const std::vector<WorkspaceRule>& workspaceRules() const { return m_workspaceRules; }
+    const std::vector<MonitorRule>&   monitorRules() const { return m_monitorRules; }
+    const std::vector<std::string>&   shutdownExecs() const { return m_shutdown; }
     const std::vector<ExecLine>&  execs() const { return m_execs; }
     const auto&                   env() const { return m_env; }
     const std::vector<std::string>& monitorLines() const { return m_monitors; }
@@ -135,8 +161,9 @@ class Config {
     std::optional<std::string> onExec(const std::string& v, bool once);
     std::optional<std::string> onSubmap(const std::string& v);
     std::optional<std::string> onEnv(const std::string& v);
-    void                       onMonitor(const std::string& v) { m_monitors.push_back(v); }
-    void                       onWorkspace(const std::string& v) { m_workspaces.push_back(v); }
+    std::optional<std::string> onMonitor(const std::string& v);
+    std::optional<std::string> onWorkspace(const std::string& v);
+    void                       onShutdown(const std::string& v) { m_shutdown.push_back(v); }
     void                       onSource(const std::string& v) { m_sourced.push_back(v); }
     void                       warn(std::string w) { m_warnings.push_back(std::move(w)); }
 
@@ -147,6 +174,7 @@ class Config {
     void closeLua();
     void resetCollected();
     void collectRuleBlocks();
+    void collectMonitorBlocks();
 
     std::string                       m_path;
     std::unique_ptr<Hyprlang::CConfig> m_cfg;
@@ -156,6 +184,9 @@ class Config {
     std::map<std::string, AnimationNode> m_anims;
     BezierTable                       m_beziers;
     std::vector<WindowRule>           m_rules;
+    std::vector<WorkspaceRule>        m_workspaceRules;
+    std::vector<MonitorRule>          m_monitorRules;
+    std::vector<std::string>          m_shutdown;
     std::vector<ExecLine>             m_execs;
     std::vector<std::pair<std::string, std::string>> m_env;
     std::vector<std::string>          m_monitors, m_workspaces, m_warnings, m_errors, m_sourced;
@@ -171,6 +202,9 @@ std::string defaultConfigText();
 // First start: write it to `path` unless anything is there. False when it couldn't be written.
 bool        writeDefaultConfig(const std::string& path);
 
+bool isRuleEffect(const std::string& name);
+bool isRuleProp(const std::string& name);
+std::array<double, 4> parseGaps(const std::string& s); // css-style: top right bottom left
 std::string trim(std::string s);
 std::vector<std::string> splitArgs(const std::string& s, char sep = ',', size_t maxParts = 0);
 

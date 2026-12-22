@@ -654,6 +654,4 @@ void WindowManager::swapWindows(Window& a, Window& b) {
     arrange(wb);
 }
 
-std::string WindowManager::setProp(Window& w, const std::string& prop, const std::string& value) { return "ok"; }
-
 } // namespace hm
