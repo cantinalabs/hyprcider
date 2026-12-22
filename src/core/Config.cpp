@@ -1,4 +1,5 @@
 #include "Config.hpp"
+#include "Settings.hpp"
 #include "Log.hpp"
 #include <hyprlang.hpp>
 #include <algorithm>
@@ -239,8 +240,29 @@ std::vector<std::string> Config::load() {
         if (auto* v = m_cfg->getConfigValuePtr(o); v && v->m_bSetByUser)
             m_warnings.push_back(std::format("{} was removed from Hyprland; accepted and ignored", o));
     collectRuleBlocks();
+    applySettings();
     log(LogLevel::Info, "config {}: {} binds, {} rules, {} errors, {} warnings", m_path, m_binds.size(), m_rules.size(), m_errors.size(), m_warnings.size());
     return m_errors;
+}
+
+void Config::applySettings() {
+    const std::string path = Settings::pathFor(m_path);
+    m_currentSubmap.clear(); // whatever the config ended in
+    auto lines = Settings::parse(path);
+    for (auto& [k, v] : lines) {
+        std::optional<std::string> err;
+        auto p = splitArgs(v, ',');
+        if (k == "bind") err = onBind(k, v);
+        else if (k == "unbind" && p.size() >= 2) std::erase_if(m_binds, [&](const Bind& b) { return b.submap.empty() && b.mods == parseMods(p[0]) && b.key == normalizeKey(p[1]); });
+        else if (k == "movebind" && p.size() >= 4) {
+            for (auto& b : m_binds)
+                if (b.submap.empty() && b.mods == parseMods(p[0]) && b.key == normalizeKey(p[1])) { b.mods = parseMods(p[2]); b.modsText = modsToString(b.mods); b.key = normalizeKey(p[3]); }
+        } else if (k == "windowrule") err = onWindowRule(v, false);
+        else if (k == "animation") err = onAnimation(v);
+        else err = keyword(k, v);
+        if (err) m_errors.push_back(std::format("{}: {}", path, *err));
+    }
+    if (!lines.empty()) log(LogLevel::Info, "applied {} changes from {}", lines.size(), path);
 }
 
 std::optional<std::string> Config::keyword(const std::string& name, const std::string& value) {

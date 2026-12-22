@@ -1,0 +1,625 @@
+#include "SettingsUI.hpp"
+#include "MacBackend.hpp"
+#include "core/Settings.hpp"
+#include "core/WindowManager.hpp"
+#import <AppKit/AppKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <cmath>
+#include <functional>
+#include <objc/runtime.h>
+
+using namespace hm;
+
+static NSString* ns(const std::string& s) { return [NSString stringWithUTF8String:s.c_str()] ?: @""; }
+
+// Target/action with a block.
+@interface HMAction : NSObject
+@property(copy) void (^block)(id);
+- (void)run:(id)sender;
+@end
+@implementation HMAction
+- (void)run:(id)sender { self.block(sender); }
+@end
+static void onAction(id control, void (^block)(id)) {
+    HMAction* a = [HMAction new];
+    a.block = block;
+    [control setTarget:a];
+    [control setAction:@selector(run:)];
+    static char key;
+    objc_setAssociatedObject(control, &key, a, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+struct ActionChoice { const char* title; const char* dispatcher; const char* arg; const char* ask; }; // ask: what to type, or "app"
+static const ActionChoice ACTIONS[] = {
+    {"Open an app…", "exec", "", "app"},
+    {"Run a command", "exec", "", "Command"},
+    {"Close window", "killactive", "", nullptr},
+    {"Float or tile window", "togglefloating", "", nullptr},
+    {"Fullscreen window", "fullscreen", "0", nullptr},
+    {"Maximize window", "fullscreen", "1", nullptr},
+    {"Focus window left", "movefocus", "l", nullptr},
+    {"Focus window right", "movefocus", "r", nullptr},
+    {"Focus window up", "movefocus", "u", nullptr},
+    {"Focus window down", "movefocus", "d", nullptr},
+    {"Move window left", "movewindow", "l", nullptr},
+    {"Move window right", "movewindow", "r", nullptr},
+    {"Move window up", "movewindow", "u", nullptr},
+    {"Move window down", "movewindow", "d", nullptr},
+    {"Focus next window", "cyclenext", "", nullptr},
+    {"Focus last window", "focuscurrentorlast", "", nullptr},
+    {"Turn split", "togglesplit", "", nullptr},
+    {"Go to workspace", "workspace", "", "Workspace number"},
+    {"Move window to workspace", "movetoworkspace", "", "Workspace number"},
+    {"Show or hide the scratchpad", "togglespecialworkspace", "", nullptr},
+    {"Move window to the scratchpad", "movetoworkspace", "special", nullptr},
+    {"Reload config", "reload", "", nullptr},
+    {"Quit hyprmac", "exit", "", nullptr},
+};
+
+@interface HMSettings : NSObject <NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate>
+- (instancetype)initWithManager:(WindowManager*)wm backend:(MacBackend*)backend;
+- (void)show;
+@property(strong) NSWindow* window;
+@end
+
+@implementation HMSettings {
+    WindowManager* _wm;
+    MacBackend*    _backend;
+    NSMutableArray<void (^)(void)>* _refreshers;
+    NSTableView *  _binds, *_rules;
+    NSButton *     _bindChange, *_bindRemove, *_ruleRemove;
+    std::vector<Bind> _shown;
+    std::vector<std::pair<std::string, std::string>> _shownRules;
+    BOOL _reloading;
+}
+
+- (instancetype)initWithManager:(WindowManager*)wm backend:(MacBackend*)backend {
+    if ((self = [super init])) { _wm = wm; _backend = backend; _refreshers = [NSMutableArray new]; }
+    return self;
+}
+
+- (Config&)cfg { return _wm->config(); }
+
+// Every change: into hyprmac-settings.conf, then the same reload that saving the config triggers.
+- (void)change:(const std::function<void(Settings&)>&)edit {
+    if (_reloading) return;
+    Settings s(Settings::pathFor([self cfg].path()));
+    edit(s);
+    if (!s.save()) {
+        NSAlert* a = [NSAlert new];
+        a.messageText     = @"The change couldn’t be saved";
+        a.informativeText = [NSString stringWithFormat:@"hyprmac can’t write to %@.", ns(Settings::pathFor([self cfg].path()))];
+        [a beginSheetModalForWindow:self.window completionHandler:nil];
+        return;
+    }
+    _wm->reloadConfig();
+    [self refresh];
+}
+
+- (void)refresh {
+    _reloading = YES;
+    for (void (^r)(void) in _refreshers) r();
+    _shown.clear();
+    for (auto& b : [self cfg].binds()) if (b.submap.empty()) _shown.push_back(b);
+    _shownRules = Settings(Settings::pathFor([self cfg].path())).appRules();
+    const NSInteger b = _binds.selectedRow, r = _rules.selectedRow;
+    [_binds reloadData];
+    [_rules reloadData];
+    if (b >= 0 && b < (NSInteger)_shown.size()) [_binds selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)b] byExtendingSelection:NO];
+    if (r >= 0 && r < (NSInteger)_shownRules.size()) [_rules selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)r] byExtendingSelection:NO];
+    _reloading = NO;
+    [self selectionChanged];
+}
+
+// ---------------------------------------------------------------- building blocks
+- (NSTextField*)hint:(NSString*)text {
+    NSTextField* t = [NSTextField wrappingLabelWithString:text];
+    t.font      = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    t.textColor = NSColor.secondaryLabelColor;
+    t.selectable = NO;
+    [t.widthAnchor constraintLessThanOrEqualToConstant:380].active = YES;
+    return t;
+}
+- (NSView*)form:(NSArray<NSArray<NSView*>*>*)rows {
+    NSGridView* g = [NSGridView gridViewWithViews:rows];
+    g.rowSpacing    = 12;
+    g.columnSpacing = 12;
+    [g columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
+    g.rowAlignment = NSGridRowAlignmentFirstBaseline;
+    g.translatesAutoresizingMaskIntoConstraints = NO;
+    NSView* v = [NSView new];
+    [v addSubview:g];
+    [NSLayoutConstraint activateConstraints:@[[g.topAnchor constraintEqualToAnchor:v.topAnchor constant:20], [g.centerXAnchor constraintEqualToAnchor:v.centerXAnchor]]];
+    return v;
+}
+- (NSTextField*)label:(NSString*)s { return [NSTextField labelWithString:s]; }
+
+- (NSView*)check:(NSString*)title option:(const char*)option {
+    NSButton* b = [NSButton checkboxWithTitle:title target:nil action:nil];
+    const std::string opt = option;
+    __weak HMSettings* me = self;
+    onAction(b, ^(NSButton* x) { [me change:[&](Settings& s) { s.set(opt, x.state == NSControlStateValueOn ? "1" : "0"); }]; });
+    [_refreshers addObject:^{ b.state = [me cfg].getInt(opt.c_str()) ? NSControlStateValueOn : NSControlStateValueOff; }];
+    return b;
+}
+// choices: value shown, value stored
+- (NSView*)popup:(NSArray<NSArray<NSString*>*>*)choices option:(const char*)option label:(NSString*)label {
+    NSPopUpButton* p = [NSPopUpButton new];
+    for (NSArray* c in choices) { [p addItemWithTitle:c[0]]; p.lastItem.representedObject = c[1]; }
+    p.accessibilityLabel = label;
+    const std::string opt = option;
+    __weak HMSettings* me = self;
+    onAction(p, ^(NSPopUpButton* x) { [me change:[&](Settings& s) { s.set(opt, [x.selectedItem.representedObject UTF8String]); }]; });
+    [_refreshers addObject:^{
+        const NSInteger i = [p indexOfItemWithRepresentedObject:ns([me cfg].getStr(opt.c_str()))];
+        [p selectItemAtIndex:MAX(i, 0)];
+    }];
+    return p;
+}
+- (NSView*)gap:(const char*)option label:(NSString*)label {
+    NSTextField* f = [NSTextField textFieldWithString:@""];
+    NSStepper*   s = [NSStepper new];
+    NSNumberFormatter* nf = [NSNumberFormatter new];
+    nf.minimum = @0; nf.maximum = @200; nf.allowsFloats = NO;
+    f.formatter = nf;
+    f.alignment = NSTextAlignmentRight;
+    f.accessibilityLabel = s.accessibilityLabel = label;
+    [f.widthAnchor constraintEqualToConstant:52].active = YES;
+    s.minValue = 0; s.maxValue = 200; s.increment = 1; s.valueWraps = NO;
+    const std::string opt = option;
+    __weak HMSettings* me = self;
+    void (^store)(id) = ^(NSControl* c) {
+        const int v = c.intValue;
+        if (v == (int)[me cfg].getGaps(opt.c_str())[0]) return; // leaving the field unchanged isn't a change
+        [me change:[&](Settings& x) { x.set(opt, std::to_string(v)); }];
+    };
+    onAction(f, store);
+    onAction(s, store);
+    [_refreshers addObject:^{ f.intValue = s.intValue = (int)[me cfg].getGaps(opt.c_str())[0]; }];
+    NSStackView* row = [NSStackView stackViewWithViews:@[f, s, [self label:@"points"]]];
+    row.spacing = 6;
+    return row;
+}
+- (NSButton*)button:(NSString*)title action:(void (^)(id))block {
+    NSButton* b = [NSButton buttonWithTitle:title target:nil action:nil];
+    onAction(b, block);
+    return b;
+}
+
+// ---------------------------------------------------------------- tabs
+- (NSView*)generalTab {
+    __weak HMSettings* me = self;
+    NSSlider*    mfact = [NSSlider sliderWithValue:55 minValue:10 maxValue:90 target:nil action:nil];
+    NSTextField* pct   = [self label:@"55%"];
+    mfact.continuous = NO;
+    mfact.accessibilityLabel = @"Master window width";
+    [mfact.widthAnchor constraintEqualToConstant:180].active = YES;
+    onAction(mfact, ^(NSSlider* x) { [me change:[&](Settings& s) { s.set("master:mfact", std::format("{:.2f}", x.doubleValue / 100)); }]; });
+    [_refreshers addObject:^{
+        mfact.doubleValue = [me cfg].getFloat("master:mfact") * 100;
+        pct.stringValue   = [NSString stringWithFormat:@"%.0f%%", mfact.doubleValue];
+    }];
+    NSStackView* share = [NSStackView stackViewWithViews:@[mfact, pct]];
+    NSView* none = NSGridCell.emptyContentView;
+    return [self form:@[
+        @[[self label:@"Super key:"], [self popup:@[@[@"Command ⌘", @"cmd"], @[@"Option ⌥", @"option"], @[@"Control ⌃", @"ctrl"]] option:"hyprmac:super_key" label:@"Super key"]],
+        @[none, [self hint:@"With Command, shortcuts such as Super + C replace the Mac’s own ⌘C while hyprmac runs. Option keeps the Mac’s."]],
+        @[[self label:@"Focus:"], [self check:@"Follows the mouse" option:"input:follow_mouse"]],
+        @[[self label:@"Gap between windows:"], [self gap:"general:gaps_in" label:@"Gap between windows"]],
+        @[[self label:@"Gap at the screen edge:"], [self gap:"general:gaps_out" label:@"Gap at the screen edge"]],
+        @[[self label:@"Layout:"], [self popup:@[@[@"Dwindle (split the focused window)", @"dwindle"], @[@"Master (one main window, a stack beside it)", @"master"]] option:"general:layout" label:@"Layout"]],
+        @[[self label:@"Dwindle:"], [self check:@"Splits keep their direction when resized" option:"dwindle:preserve_split"]],
+        @[[self label:@"New windows open:"], [self popup:@[@[@"On the mouse’s side", @"0"], @[@"Left or above", @"1"], @[@"Right or below", @"2"]] option:"dwindle:force_split" label:@"New windows open"]],
+        @[[self label:@"Master window width:"], share],
+        @[[self label:@"Master is on the:"], [self popup:@[@[@"Left", @"left"], @[@"Right", @"right"], @[@"Top", @"top"], @[@"Bottom", @"bottom"], @[@"Center", @"center"]] option:"master:orientation" label:@"Master side"]],
+        @[[self label:@"New windows become:"], [self popup:@[@[@"The master", @"master"], @[@"Part of the stack", @"slave"]] option:"master:new_status" label:@"New windows become"]],
+    ]];
+}
+
+- (NSArray<NSView*>*)animationRow:(NSString*)title leaves:(std::vector<std::string>)leaves styles:(BOOL)styles {
+    __weak HMSettings* me = self;
+    NSButton*      on    = [NSButton checkboxWithTitle:title target:nil action:nil];
+    NSSlider*      time  = [NSSlider sliderWithValue:4 minValue:1 maxValue:15 target:nil action:nil];
+    NSTextField*   ms    = [self label:@"0000 ms"];
+    NSPopUpButton* curve = [NSPopUpButton new];
+    NSPopUpButton* style = styles ? [NSPopUpButton new] : nil;
+    time.continuous = NO;
+    time.accessibilityLabel  = [title stringByAppendingString:@" duration"];
+    curve.accessibilityLabel = [title stringByAppendingString:@" curve"];
+    style.accessibilityLabel = [title stringByAppendingString:@" style"];
+    ms.font = [NSFont monospacedDigitSystemFontOfSize:NSFont.systemFontSize weight:NSFontWeightRegular];
+    [ms.widthAnchor constraintEqualToConstant:62].active = YES;
+    [time.widthAnchor constraintEqualToConstant:120].active = YES;
+    for (NSArray* s in @[@[@"Slide", @"slide"], @[@"Slide up", @"slidevert"], @[@"Glide", @"fade"]]) { [style addItemWithTitle:s[0]]; style.lastItem.representedObject = s[1]; }
+    const std::string first = leaves.front();
+    void (^store)(id) = ^(id) {
+        const std::string c = curve.titleOfSelectedItem ? [curve.titleOfSelectedItem UTF8String] : "default";
+        [me change:[&](Settings& s) {
+            for (auto& l : leaves)
+                s.setAnimation(l, on.state == NSControlStateValueOn, time.doubleValue, c, style ? [style.selectedItem.representedObject UTF8String] : [me cfg].animation(l).style);
+        }];
+    };
+    onAction(on, store); onAction(time, store); onAction(curve, store);
+    if (style) onAction(style, store);
+    [_refreshers addObject:^{
+        Config& c = [me cfg];
+        const bool all = c.getInt("animations:enabled");
+        const auto a = c.animation(first);
+        const bool spring = c.beziers().isSpring(a.curve);
+        [curve removeAllItems];
+        std::set<std::string> names;
+        for (auto& [n, b] : c.beziers().all()) names.insert(n);
+        for (auto& [n, s] : c.beziers().springs()) names.insert(n);
+        for (auto& n : names) [curve addItemWithTitle:ns(n)];
+        [curve selectItemWithTitle:ns(a.curve)];
+        if (all) on.state = a.enabled ? NSControlStateValueOn : NSControlStateValueOff;
+        if (!spring) time.doubleValue = a.durationMs / 100;
+        ms.stringValue = [NSString stringWithFormat:@"%.0f ms", a.durationMs];
+        on.enabled = all;
+        curve.enabled = style.enabled = all && a.enabled;
+        time.enabled = curve.enabled && !spring; // a spring takes the time it takes
+        if (style) {
+            const std::string kind = splitArgs(a.style, ' ')[0];
+            [style selectItemAtIndex:MAX([style indexOfItemWithRepresentedObject:ns(kind.ends_with("vert") ? "slidevert" : kind.find("fade") != std::string::npos ? "fade" : "slide")], 0)];
+        }
+    }];
+    return @[on, time, ms, curve, style ?: NSGridCell.emptyContentView];
+}
+- (NSView*)animationsTab {
+    NSView*  none = NSGridCell.emptyContentView;
+    NSArray* rows = @[
+        @[[self check:@"Animate windows" option:"animations:enabled"], none, none, none, none],
+        @[none, [self label:@"Duration"], none, [self label:@"Curve"], [self label:@"Style"]],
+        [self animationRow:@"Moving and resizing" leaves:{"windowsMove"} styles:NO],
+        [self animationRow:@"Opening windows" leaves:{"windowsIn"} styles:NO],
+        [self animationRow:@"Switching workspaces" leaves:{"workspaces", "workspacesIn", "workspacesOut"} styles:YES],
+        @[[self hint:@"Slide needs a free side: with another display next to this one, workspaces glide up instead. Fading windows isn’t possible while System Integrity Protection is on."], none, none, none, none],
+    ];
+    NSView*     v = [self form:rows];
+    NSGridView* g = (NSGridView*)v.subviews.firstObject;
+    [g columnAtIndex:0].xPlacement = NSGridCellPlacementLeading;
+    g.rowAlignment = NSGridRowAlignmentNone;
+    for (NSInteger i = 0; i < g.numberOfRows; ++i) [g rowAtIndex:i].yPlacement = NSGridCellPlacementCenter;
+    [g mergeCellsInHorizontalRange:NSMakeRange(0, 5) verticalRange:NSMakeRange(5, 1)];
+    return v;
+}
+
+- (NSTableView*)table:(NSArray<NSArray*>*)columns {
+    NSTableView* t = [NSTableView new];
+    for (NSArray* c in columns) {
+        NSTableColumn* col = [[NSTableColumn alloc] initWithIdentifier:c[0]];
+        col.title = c[0];
+        col.width = [c[1] doubleValue];
+        [t addTableColumn:col];
+    }
+    t.rowHeight = 17;
+    t.usesAlternatingRowBackgroundColors = YES;
+    t.dataSource = self;
+    t.delegate   = self;
+    return t;
+}
+- (NSView*)tableTab:(NSTableView*)table buttons:(NSArray<NSView*>*)buttons hint:(NSString*)hint {
+    NSScrollView* sc = [NSScrollView new];
+    sc.documentView = table;
+    sc.hasVerticalScroller = YES;
+    sc.borderType = NSBezelBorder;
+    NSStackView* bar = [NSStackView stackViewWithViews:buttons];
+    NSTextField* h   = [self hint:hint];
+    NSView* v = [NSView new];
+    for (NSView* x in @[sc, bar, h]) { x.translatesAutoresizingMaskIntoConstraints = NO; [v addSubview:x]; }
+    [NSLayoutConstraint activateConstraints:@[
+        [sc.topAnchor constraintEqualToAnchor:v.topAnchor constant:12], [sc.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:12],
+        [sc.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-12], [bar.topAnchor constraintEqualToAnchor:sc.bottomAnchor constant:10],
+        [bar.leadingAnchor constraintEqualToAnchor:sc.leadingAnchor], [h.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:8],
+        [h.leadingAnchor constraintEqualToAnchor:sc.leadingAnchor], [h.trailingAnchor constraintLessThanOrEqualToAnchor:sc.trailingAnchor],
+        [h.bottomAnchor constraintEqualToAnchor:v.bottomAnchor constant:-10]]];
+    return v;
+}
+- (NSView*)bindsTab {
+    __weak HMSettings* me = self;
+    _binds      = [self table:@[@[@"Shortcut", @190], @[@"Action", @450]]];
+    _bindChange = [self button:@"Change Shortcut…" action:^(id) { [me changeBind]; }];
+    _bindRemove = [self button:@"Remove" action:^(id) { [me removeBind]; }];
+    return [self tableTab:_binds buttons:@[[self button:@"Add…" action:^(id) { [me addBind]; }], _bindChange, _bindRemove]
+                     hint:@"Super is the key chosen under General. Mouse shortcuts can be removed here, but only changed in the config file."];
+}
+- (NSView*)rulesTab {
+    __weak HMSettings* me = self;
+    _rules      = [self table:@[@[@"App", @240], @[@"When it opens a window", @400]]];
+    _ruleRemove = [self button:@"Remove" action:^(id) { [me removeRule]; }];
+    return [self tableTab:_rules buttons:@[[self button:@"Add App…" action:^(id) { [me addRule]; }], _ruleRemove]
+                     hint:@"Applies to windows opened from now on. Rules written in the config file also apply, but aren’t listed."];
+}
+
+- (void)build {
+    NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 720, 560) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
+    w.title              = @"hyprmac Settings";
+    w.releasedWhenClosed = NO;
+    w.delegate           = self;
+    w.level              = NSFloatingWindowLevel; // tiles raised behind it shouldn't cover it
+    w.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
+    NSTabView* tabs = [NSTabView new];
+    for (NSArray* t in @[@[@"General", [self generalTab]], @[@"Animations", [self animationsTab]], @[@"Keybindings", [self bindsTab]], @[@"Apps", [self rulesTab]]]) {
+        NSTabViewItem* i = [[NSTabViewItem alloc] initWithIdentifier:t[0]];
+        i.label = t[0];
+        i.view  = t[1];
+        [tabs addTabViewItem:i];
+    }
+    __weak HMSettings* me = self;
+    NSTextField* where = [self hint:@""];
+    where.maximumNumberOfLines = 2;
+    [_refreshers addObject:^{
+        const std::string p = [me cfg].path();
+        where.stringValue = [NSString stringWithFormat:@"Changes apply at once. They are kept in hyprmac-settings.conf, on top of %@, which is never edited.", ns(p).lastPathComponent];
+    }];
+    NSButton* undo = [self button:@"Undo All Changes…" action:^(id) { [me undoAll]; }];
+    [_refreshers addObject:^{ undo.enabled = !Settings(Settings::pathFor([me cfg].path())).empty(); }];
+    for (NSView* x in @[tabs, where, undo]) { x.translatesAutoresizingMaskIntoConstraints = NO; [w.contentView addSubview:x]; }
+    NSView* c = w.contentView;
+    [NSLayoutConstraint activateConstraints:@[
+        [tabs.topAnchor constraintEqualToAnchor:c.topAnchor constant:12], [tabs.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:14],
+        [tabs.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-14], [undo.topAnchor constraintEqualToAnchor:tabs.bottomAnchor constant:12],
+        [undo.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-20], [undo.bottomAnchor constraintEqualToAnchor:c.bottomAnchor constant:-16],
+        [where.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:20], [where.centerYAnchor constraintEqualToAnchor:undo.centerYAnchor],
+        [where.trailingAnchor constraintLessThanOrEqualToAnchor:undo.leadingAnchor constant:-12]]];
+    self.window = w;
+    [w center];
+}
+
+- (void)show {
+    if (!self.window) [self build];
+    [self refresh];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.window makeKeyAndOrderFront:nil];
+}
+- (void)windowDidBecomeKey:(NSNotification*)n { [self refresh]; } // the config file may have changed meanwhile
+- (void)windowWillClose:(NSNotification*)n { _backend->keyCapture = nullptr; }
+
+// ---------------------------------------------------------------- tables
+- (NSInteger)numberOfRowsInTableView:(NSTableView*)t { return t == _binds ? (NSInteger)_shown.size() : (NSInteger)_shownRules.size(); }
+- (NSString*)appName:(const std::string&)bundle {
+    NSURL* u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:ns(bundle)];
+    return u ? [NSFileManager.defaultManager displayNameAtPath:u.path] : ns(bundle);
+}
+- (NSView*)tableView:(NSTableView*)t viewForTableColumn:(NSTableColumn*)col row:(NSInteger)row {
+    NSTextField* f = [t makeViewWithIdentifier:col.identifier owner:self];
+    if (!f) { f = [NSTextField labelWithString:@""]; f.identifier = col.identifier; f.lineBreakMode = NSLineBreakByTruncatingTail; }
+    if (t == _binds) {
+        const Bind& b = _shown[(size_t)row];
+        if ([col.identifier isEqual:@"Shortcut"]) f.stringValue = ns(shortcutText(b.mods, b.key));
+        else f.stringValue = ns(!b.description.empty() ? b.description : b.luaRef >= 0 ? describeAction(b.shownDispatcher, b.shownArg) : describeAction(b.dispatcher, b.arg));
+    } else {
+        auto& [app, effect] = _shownRules[(size_t)row];
+        f.stringValue = [col.identifier isEqual:@"App"] ? [self appName:app] : effect == "float on" ? @"Float it" : effect.starts_with("workspace ") ? [@"Put it on workspace " stringByAppendingString:ns(effect.substr(10))] : ns(effect);
+    }
+    f.toolTip = f.stringValue;
+    return f;
+}
+- (void)tableViewSelectionDidChange:(NSNotification*)n { if (!_reloading) [self selectionChanged]; }
+- (void)selectionChanged {
+    const NSInteger r = _binds.selectedRow;
+    const bool ok = r >= 0 && r < (NSInteger)_shown.size();
+    _bindRemove.enabled = ok;
+    _bindChange.enabled = ok && !_shown[(size_t)r].key.starts_with("mouse");
+    _ruleRemove.enabled = _rules.selectedRow >= 0;
+}
+
+// ---------------------------------------------------------------- dialogs
+// A button that records the next key pressed. The event tap hands the key over before any bind sees it.
+- (NSButton*)recorder:(std::shared_ptr<std::pair<uint32_t, std::string>>)into changed:(void (^)(void))changed {
+    MacBackend* be = _backend;
+    NSButton*   b  = [self button:@"Click, then press keys" action:^(NSButton* x) {
+        if (!be->tap) { x.title = @"Allow Accessibility first"; return; }
+        x.title = @"Press the shortcut…";
+        be->keyCapture = [x, into, changed](uint32_t mods, const std::string& key) {
+            if (key == "escape" && !mods) x.title = into->second.empty() ? @"Click, then press keys" : ns(shortcutText(into->first, into->second));
+            else { *into = {mods, key}; x.title = ns(shortcutText(mods, key)); }
+            changed();
+        };
+    }];
+    [b.widthAnchor constraintGreaterThanOrEqualToConstant:200].active = YES;
+    return b;
+}
+- (NSAlert*)alert:(NSString*)title text:(NSString*)text ok:(NSString*)ok {
+    NSAlert* a = [NSAlert new];
+    a.messageText     = title;
+    a.informativeText = text;
+    [a addButtonWithTitle:ok];
+    [a addButtonWithTitle:@"Cancel"];
+    return a;
+}
+- (void)place:(NSView*)v in:(NSAlert*)a {
+    [v layoutSubtreeIfNeeded];
+    v.frame         = NSMakeRect(0, 0, 320, v.fittingSize.height);
+    a.accessoryView = v;
+}
+// What a shortcut does now, or "" when it's free.
+- (std::string)takenBy:(const std::pair<uint32_t, std::string>&)k {
+    for (auto& b : _shown) if (b.mods == k.first && b.key == k.second) return b.luaRef >= 0 ? describeAction(b.shownDispatcher, b.shownArg) : describeAction(b.dispatcher, b.arg);
+    return "";
+}
+- (void)describe:(const std::pair<uint32_t, std::string>&)k in:(NSTextField*)note {
+    const std::string by = k.second.empty() ? std::string() : [self takenBy:k];
+    note.stringValue = !by.empty() ? [NSString stringWithFormat:@"Replaces: %@", ns(by)] : !k.second.empty() && !(k.first & ~(uint32_t)MOD_SHIFT) && k.second.size() == 1 ? @"Without Super, Ctrl or Alt you can no longer type this key." : @" ";
+}
+
+- (void)changeBind {
+    const NSInteger r = _binds.selectedRow;
+    if (r < 0 || r >= (NSInteger)_shown.size()) return;
+    const Bind b = _shown[(size_t)r];
+    auto keys = std::make_shared<std::pair<uint32_t, std::string>>(0, "");
+    NSAlert*     a    = [self alert:@"Change shortcut" text:[NSString stringWithFormat:@"New shortcut instead of %@:", ns(shortcutText(b.mods, b.key))] ok:@"Change"];
+    NSTextField* note = [self hint:@" "];
+    __weak NSButton* ok = a.buttons[0];
+    ok.enabled = NO;
+    __weak HMSettings* me = self;
+    NSButton*    rec  = [self recorder:keys changed:^{ [me describe:*keys in:note]; ok.enabled = !keys->second.empty(); }];
+    NSStackView* v    = [NSStackView stackViewWithViews:@[rec, note]];
+    v.orientation = NSUserInterfaceLayoutOrientationVertical;
+    v.alignment   = NSLayoutAttributeLeading;
+    [self place:v in:a];
+    MacBackend* be = _backend;
+    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse resp) {
+        be->keyCapture = nullptr;
+        if (resp != NSAlertFirstButtonReturn || (keys->first == b.mods && keys->second == b.key)) return;
+        [me change:[&](Settings& s) {
+            if (![me takenBy:*keys].empty()) s.removeBind(keys->first, keys->second);
+            s.moveBind(b.mods, b.key, keys->first, keys->second);
+        }];
+    }];
+}
+- (void)removeBind {
+    const NSInteger r = _binds.selectedRow;
+    if (r < 0 || r >= (NSInteger)_shown.size()) return;
+    const Bind b = _shown[(size_t)r];
+    [self change:[&](Settings& s) { s.removeBind(b.mods, b.key); }];
+}
+- (NSURL*)chooseApp {
+    NSOpenPanel* p = [NSOpenPanel openPanel];
+    p.directoryURL        = [NSURL fileURLWithPath:@"/Applications"];
+    p.allowedContentTypes = @[UTTypeApplicationBundle];
+    p.prompt              = @"Choose";
+    p.level               = NSModalPanelWindowLevel;
+    return [p runModal] == NSModalResponseOK ? p.URL : nil;
+}
+- (void)addBind {
+    auto keys = std::make_shared<std::pair<uint32_t, std::string>>(0, "");
+    auto app  = std::make_shared<std::string>();
+    NSAlert*       a    = [self alert:@"Add a shortcut" text:@"Choose what it does, then record the keys." ok:@"Add"];
+    NSPopUpButton* what = [NSPopUpButton new];
+    for (auto& c : ACTIONS) [what addItemWithTitle:@(c.title)];
+    NSTextField* arg  = [NSTextField textFieldWithString:@""];
+    NSTextField* note = [self hint:@" "];
+    __weak HMSettings* me = self;
+    __weak NSButton*   ok = a.buttons[0];
+    [arg.widthAnchor constraintEqualToConstant:300].active = YES;
+    void (^update)(void) = ^{
+        const auto& c = ACTIONS[what.indexOfSelectedItem];
+        const bool isApp = c.ask && std::string(c.ask) == "app";
+        arg.hidden = !c.ask || isApp;
+        arg.placeholderString = c.ask && !isApp ? @(c.ask) : @"";
+        ok.enabled = !keys->second.empty() && (!c.ask || (isApp ? !app->empty() : arg.stringValue.length > 0));
+        [me describe:*keys in:note];
+    };
+    NSButton* pick = [self button:@"Choose App…" action:^(NSButton* x) {
+        if (NSURL* u = [me chooseApp]) { *app = [u.path UTF8String]; x.title = [NSFileManager.defaultManager displayNameAtPath:u.path]; }
+        update();
+    }];
+    onAction(what, ^(id) {
+        const auto& c = ACTIONS[what.indexOfSelectedItem];
+        pick.hidden = !(c.ask && std::string(c.ask) == "app");
+        arg.stringValue = @"";
+        update();
+    });
+    id typed = [NSNotificationCenter.defaultCenter addObserverForName:NSControlTextDidChangeNotification object:arg queue:nil usingBlock:^(NSNotification*) { update(); }];
+    NSButton*    rec = [self recorder:keys changed:update];
+    NSStackView* v   = [NSStackView stackViewWithViews:@[what, pick, arg, rec, note]];
+    v.orientation = NSUserInterfaceLayoutOrientationVertical;
+    v.alignment   = NSLayoutAttributeLeading;
+    v.detachesHiddenViews = NO;
+    update();
+    [self place:v in:a];
+    MacBackend* be = _backend;
+    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse resp) {
+        be->keyCapture = nullptr;
+        [NSNotificationCenter.defaultCenter removeObserver:typed];
+        if (resp != NSAlertFirstButtonReturn) return;
+        const auto& c = ACTIONS[what.indexOfSelectedItem];
+        std::string value = !c.ask ? c.arg : std::string(c.ask) == "app" ? "" : trim([arg.stringValue UTF8String]);
+        if (c.ask && std::string(c.ask) == "app") {
+            std::string q;
+            for (char ch : *app) { if (ch == '\'') q += "'\\''"; else q += ch; } // for the shell that runs it
+            value = "open -a '" + q + "'";
+        }
+        [me change:[&](Settings& s) {
+            if (![me takenBy:*keys].empty()) s.removeBind(keys->first, keys->second);
+            s.addBind(keys->first, keys->second, c.dispatcher, value);
+        }];
+    }];
+}
+- (void)addRule {
+    NSURL* u = [self chooseApp];
+    if (!u) return;
+    NSString* bundle = [NSBundle bundleWithURL:u].bundleIdentifier;
+    if (!bundle) return;
+    NSAlert*       a    = [self alert:[NSFileManager.defaultManager displayNameAtPath:u.path] text:@"When it opens a window:" ok:@"Add"];
+    NSPopUpButton* what = [NSPopUpButton new];
+    [what addItemWithTitle:@"Float it"];
+    for (int i = 1; i <= 10; ++i) [what addItemWithTitle:[NSString stringWithFormat:@"Put it on workspace %d", i]];
+    [self place:what in:a];
+    __weak HMSettings* me = self;
+    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse resp) {
+        if (resp != NSAlertFirstButtonReturn) return;
+        const NSInteger i = what.indexOfSelectedItem;
+        [me change:[&](Settings& s) { s.addAppRule([bundle UTF8String], i == 0 ? "float on" : std::format("workspace {}", i)); }];
+    }];
+}
+- (void)removeRule {
+    const NSInteger r = _rules.selectedRow;
+    if (r >= 0) [self change:[&](Settings& s) { s.removeAppRule((size_t)r); }];
+}
+- (void)undoAll {
+    NSAlert* a = [self alert:@"Undo all changes made here?" text:@"Every setting goes back to what your config file says. The config file itself isn’t touched." ok:@"Undo All Changes"];
+    a.buttons[0].hasDestructiveAction = YES;
+    __weak HMSettings* me = self;
+    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse resp) {
+        if (resp == NSAlertFirstButtonReturn) [me change:[](Settings& s) { s.clear(); }];
+    }];
+}
+@end
+
+// ------------------------------------------------------------------ menu bar
+namespace hm {
+
+static HMSettings*   g_settings;
+static NSStatusItem* g_item;
+
+void openSettings() { [g_settings show]; }
+
+static NSMenuItem* entry(NSString* title, void (^block)(id)) {
+    NSMenuItem* i = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+    onAction(i, block);
+    return i;
+}
+
+void installMenuBarItem(WindowManager& wm, MacBackend& backend) {
+    WindowManager* w = &wm;
+    MacBackend*    b = &backend;
+    g_settings = [[HMSettings alloc] initWithManager:w backend:b];
+    b->ownWindowHasKeys = [] { return g_settings.window.visible && NSApp.active; };
+
+    // The app has no menu bar of its own, but text fields still need their shortcuts.
+    NSMenu* main = [NSMenu new];
+    NSMenu* edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [edit addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    [main addItemWithTitle:@"" action:nil keyEquivalent:@""]; // the first menu is the app's
+    [main itemAtIndex:0].submenu = [NSMenu new];
+    [main addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
+    NSApp.mainMenu = main;
+
+    g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    NSImage* img = [NSImage imageWithSystemSymbolName:@"rectangle.split.2x1" accessibilityDescription:@"hyprmac"];
+    [img setTemplate:YES];
+    g_item.button.image   = img;
+    g_item.button.toolTip = @"hyprmac";
+    NSMenu* m = [NSMenu new];
+    [m addItem:entry(@"Settings…", ^(id) { openSettings(); })];
+    [m addItem:NSMenuItem.separatorItem];
+    [m addItem:entry(@"Open Config File", ^(id) {
+        NSURL* cfg = [NSURL fileURLWithPath:ns(w->config().path())];
+        // .lua often has no app of its own; TextEdit always works
+        if (![NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:cfg] || ![NSWorkspace.sharedWorkspace openURL:cfg])
+            [NSWorkspace.sharedWorkspace openURLs:@[cfg] withApplicationAtURL:[NSURL fileURLWithPath:@"/System/Applications/TextEdit.app"] configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+    })];
+    [m addItem:entry(@"Reload Config", ^(id) { w->reloadConfig(); })];
+    [m addItem:NSMenuItem.separatorItem];
+    [m addItem:entry(@"Quit hyprmac", ^(id) { b->quit(); })];
+    g_item.menu = m;
+}
+
+} // namespace hm

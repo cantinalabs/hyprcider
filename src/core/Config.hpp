@@ -29,6 +29,7 @@ struct Bind {
     std::string dispatcher, arg, submap = "", description;
     bool        locked = false, release = false, repeat = false, mouse = false, nonConsuming = false,
          transparent = false, ignoreMods = false, longPress = false;
+    std::string shownDispatcher, shownArg; // hyprland.lua: what a plain hl.dsp.* bind does, for the settings window
     int luaRef = -1; // hyprland.lua: the Lua function to call (dispatcher closures are functions too)
 };
 
@@ -131,6 +132,7 @@ class Config {
 
   private:
     void createParser();
+    void applySettings(); // hyprmac-settings.conf, see Settings.hpp
     void loadLua();
     void closeLua();
     void resetCollected();

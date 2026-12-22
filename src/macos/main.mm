@@ -1,6 +1,7 @@
 // hyprmac: Hyprland's tiling, config and IPC on macOS.
 //   hyprmac [-c ~/.config/hypr/hyprland.conf] [-v]
 #include "MacBackend.hpp"
+#include "SettingsUI.hpp"
 #include "core/HyprCtl.hpp"
 #include "core/IPC.hpp"
 #include "core/Log.hpp"
@@ -82,6 +83,7 @@ int main(int argc, char** argv) {
         backend.start();
         for (auto& w : cfg.warnings()) log(LogLevel::Warn, "config: {}", w);
         backend.showErrorBar(errors);
+        installMenuBarItem(wm, backend);
         wm.startup();
         if (wroteConfig) backend.notify("Wrote Hyprland's default config. SUPER is Cmd: Cmd+C closes, Cmd+Q opens a terminal, Cmd+M quits.", 12000);
 

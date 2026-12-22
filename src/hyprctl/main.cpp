@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
             std::puts("usage: hyprctl [-j] [-i N] [--batch \"cmd ; cmd\"] COMMAND [ARGS]\n"
                       "commands: version clients activewindow workspaces activeworkspace monitors binds dispatch keyword\n"
                       "          reload getoption animations layouts submap configerrors cursorpos notify seterror instances\n"
-                      "hyprmac:  animtest [live|snapshot] [N]   animstats");
+                      "hyprmac:  settings   animtest [ax|live|snapshot] [N]   animstats");
             return 0;
         } else args.push_back(a);
     }

@@ -5,6 +5,7 @@
 #include "core/Backend.hpp"
 #include "core/Config.hpp"
 #import <ApplicationServices/ApplicationServices.h>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -47,6 +48,10 @@ class MacBackend final : public IBackend {
     void appActivated(pid_t pid);
     void refreshMonitors();
     CFMachPortRef tap = nullptr;
+    // The settings window: while it records a shortcut the next key goes to keyCapture and nowhere else;
+    // while it has the keyboard, binds rest, so Cmd+C there copies instead of closing a window behind it.
+    std::function<void(uint32_t mods, const std::string& key)> keyCapture;
+    std::function<bool()>                                      ownWindowHasKeys;
 
   private:
     struct Tracked {

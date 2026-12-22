@@ -1,5 +1,6 @@
 #include "MacBackend.hpp"
 #include "KeyNames.hpp"
+#include "SettingsUI.hpp"
 #include "SkyLight.h"
 #include "core/Log.hpp"
 #include "core/WindowManager.hpp"
@@ -474,7 +475,7 @@ void MacBackend::flushMotion() {
     m_mouseHandled = CFAbsoluteTimeGetCurrent();
     if (!m_wm) return;
     if (m_wm->dragging()) m_wm->handleMotion(m_mouse.x, m_mouse.y);
-    else if (m_hovering) m_wm->handleHover(m_mouse.x, m_mouse.y);
+    else if (m_hovering && !(ownWindowHasKeys && ownWindowHasKeys())) m_wm->handleHover(m_mouse.x, m_mouse.y);
 }
 
 // Mice report up to 1000 times a second; the screen can't show more than one position per frame.
@@ -526,7 +527,7 @@ std::optional<WindowID> MacBackend::windowAt(double x, double y) {
         if ([d[(__bridge id)kCGWindowAlpha] doubleValue] < 0.05) continue;
         const WindowID wid = [d[(__bridge id)kCGWindowNumber] unsignedIntValue];
         if (m_windows.contains(wid)) return wid;
-        if ([d[(__bridge id)kCGWindowLayer] intValue] >= 1000 || [d[(__bridge id)kCGWindowOwnerPID] intValue] == getpid()) continue; // screen-wide overlays, our own bar
+        if ([d[(__bridge id)kCGWindowLayer] intValue] >= 1000 || ([d[(__bridge id)kCGWindowOwnerPID] intValue] == getpid() && [d[(__bridge id)kCGWindowLayer] intValue] > kCGFloatingWindowLevel)) continue; // screen-wide overlays, our own bars
         return 0;
     }
     return 0;
@@ -539,6 +540,11 @@ bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
     const uint32_t mods = modsFrom(f);
     std::string name = keyNameFor(code);
     if (name.empty()) return false;
+    if (keyCapture && type != kCGEventFlagsChanged) {
+        if (type == kCGEventKeyDown) { auto done = std::move(keyCapture); keyCapture = nullptr; done(mods & ~(uint32_t)MOD_CAPS, name); }
+        return true;
+    }
+    if (ownWindowHasKeys && ownWindowHasKeys()) return false;
     if (type == kCGEventFlagsChanged) {
         // a modifier on its own (e.g. bindr = SUPER, SUPER_L, exec, ...): never swallow these
         const bool down = (uint32_t)f > m_lastFlags;
@@ -576,6 +582,7 @@ std::string MacBackend::platformCommand(const std::string& req) {
     if (parts[0] == "animstats")
         return std::format("{{\"method\": \"{}\", \"dockPayload\": {}, \"accessibility\": {}, \"last\": {}, \"summary\": {}, \"log\": \"{}\"}}", method(),
                            m_sa.available(true) ? "true" : "false", m_mover.statsJson(), m_anim.lastJson(), m_anim.summary(), m_anim.logPath());
+    if (parts[0] == "settings") { openSettings(); return "ok"; }
     if (parts[0] == "animtest") {
         // hyprctl animtest [ax|live|snapshot] [N]: retile the focused workspace N times with one method
         std::string m = parts.size() > 1 ? parts[1] : method();

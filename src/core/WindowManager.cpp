@@ -860,7 +860,6 @@ bool WindowManager::handleKey(uint32_t mods, const std::string& key, bool presse
 // ------------------------------------------------------------------ config
 void WindowManager::reloadConfig() {
     m_heldReleaseBinds.clear(); // their Lua functions belong to the old config
-    for (auto& [id, w] : m_windows) w.minW = w.minH = 0; // apps change their minds; learn afresh
     auto errs = m_cfg.load();
     m_backend.showErrorBar(errs);
     emit("configreloaded", "");

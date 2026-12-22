@@ -251,7 +251,7 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
     }
     if (cmd == "dismissnotify" || cmd == "setcursor" || cmd == "switchxkblayout" || cmd == "output") return "ok";
     if (cmd == "systeminfo") return "hyprmac 0.1.0 on macOS\n";
-    if ((cmd == "animtest" || cmd == "animstats") && ex.platformCommand) return ex.platformCommand(req);
+    if ((cmd == "animtest" || cmd == "animstats" || cmd == "settings") && ex.platformCommand) return ex.platformCommand(req);
     return "unknown request";
 }
 

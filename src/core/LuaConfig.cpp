@@ -214,6 +214,11 @@ static int hBind(lua_State* L) {
     b.modsText = modsToString(mods);
     b.key = key;
     b.dispatcher = "lua";
+    b.shownDispatcher = "lua";
+    if (lua_tocfunction(L, 2) == dspCall) { // hl.dsp.*: its upvalues say what it does
+        if (lua_getupvalue(L, 2, 2)) { b.shownDispatcher = lua_tostring(L, -1); lua_pop(L, 1); }
+        if (lua_getupvalue(L, 2, 3)) { b.shownArg = lua_tostring(L, -1); lua_pop(L, 1); }
+    }
     lua_pushvalue(L, 2);
     b.luaRef = luaL_ref(L, LUA_REGISTRYINDEX);
     if (lua_istable(L, 3)) {

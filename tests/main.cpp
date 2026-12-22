@@ -2,6 +2,8 @@
 //   cmake -B build && cmake --build build && (cd tests && ../build/hyprmac_tests)
 #include "core/Config.hpp"
 #include "core/Bezier.hpp"
+#include "core/Settings.hpp"
+#include <filesystem>
 #include "core/WindowManager.hpp"
 #include "core/IPC.hpp"
 #include "core/HyprCtl.hpp"
@@ -446,6 +448,67 @@ static void testFollowMouse() {
     CHECK(wm.focused()->id == 1);
 }
 
+// The settings window's file: on top of either config language, never touching the config itself.
+static void testSettings() {
+    for (const char* ext : {".lua", ".conf"}) {
+        char dir[] = "/tmp/hyprmac-test-XXXXXX";
+        CHECK(mkdtemp(dir));
+        const std::string path = std::string(dir) + "/hyprland" + ext;
+        std::filesystem::copy_file(std::string("../examples/hyprland") + ext, path);
+        const auto size = std::filesystem::file_size(path);
+        Config c(path);
+        c.load();
+        const size_t binds = c.binds().size();
+        Settings s(Settings::pathFor(path));
+        CHECK(s.empty());
+        s.set("general:gaps_in", "3");
+        s.set("general:gaps_in", "9"); // replaces, doesn't pile up
+        s.set("hyprmac:super_key", "option");
+        s.setAnimation("windowsMove", true, 2.5, "easeOutQuint", "");
+        s.moveBind(MOD_SUPER, "v", MOD_SUPER | MOD_ALT, "v");
+        s.removeBind(MOD_SUPER, "c");
+        s.addBind(MOD_SUPER | MOD_CTRL, "t", "exec", "open -a Notes, \"$HOME\" # x");
+        s.addAppRule("com.apple.calculator", "float on");
+        s.addAppRule("com.apple.Notes", "workspace 4");
+        CHECK(s.save() && s.lines().size() == 8);
+        CHECK(c.load().empty());
+        NEAR(c.getGaps("general:gaps_in")[0], 9);
+        CHECK(c.getStr("hyprmac:super_key") == "option");
+        NEAR(c.animation("windowsMove").durationMs, 250);
+        auto find = [&](uint32_t m, const std::string& k) { return std::ranges::find_if(c.binds(), [&](const Bind& b) { return b.mods == m && b.key == k; }); };
+        CHECK(c.binds().size() == binds); // one removed, one added
+        CHECK(find(MOD_SUPER, "v") == c.binds().end() && find(MOD_SUPER, "c") == c.binds().end());
+        CHECK(find(MOD_SUPER | MOD_CTRL, "t")->arg == "open -a Notes, \"$HOME\" # x");
+        FakeBackend be;
+        WindowManager wm(c, be);
+        wm.setMonitors({testMonitor()});
+        wm.windowOpened(mk(1, "a"));
+        CHECK(wm.handleKey(MOD_SUPER | MOD_ALT, "v", true, false) && wm.windows().at(1).floating); // a moved bind still works
+        wm.windowOpened(mk(2, "com.apple.calculator"));
+        wm.windowOpened(mk(3, "com.apple.Notes"));
+        CHECK(wm.windows().at(2).floating && wm.windows().at(3).workspace == 4);
+        Settings again(Settings::pathFor(path));
+        CHECK(again.lines() == s.lines());
+        CHECK(again.appRules().size() == 2 && again.appRules()[0] == std::pair(std::string("com.apple.calculator"), std::string("float on")));
+        again.removeAppRule(0);
+        CHECK(again.appRules().size() == 1 && again.appRules()[0].second == "workspace 4");
+        again.removeBind(MOD_SUPER | MOD_CTRL, "t");
+        again.clear(); // undo everything
+        CHECK(again.save() && !std::filesystem::exists(Settings::pathFor(path)));
+        c.load();
+        CHECK(c.binds().size() == binds && c.getStr("hyprmac:super_key") != "option");
+        CHECK(std::filesystem::file_size(path) == size);
+        std::filesystem::remove_all(dir);
+    }
+    Config lua("../examples/hyprland.lua");
+    lua.load();
+    std::vector<std::string> words;
+    for (auto& b : lua.binds()) words.push_back(shortcutText(b.mods, b.key) + ": " + describeAction(b.shownDispatcher, b.shownArg));
+    for (const char* w : {"Super + C: Close window", "Super + M: Quit hyprmac", "Super + Shift + 3: Move window to workspace 3", "Super + Left: Focus window left",
+                          "Super + Left click: Drag to move window", "Super + Right click: Drag to resize window", "Super + S: Show or hide the scratchpad \"magic\""})
+        CHECK(std::ranges::find(words, w) != words.end());
+}
+
 static void testMouseMaster() {
     Config c("../examples/hyprland.conf");
     c.load();
@@ -671,6 +734,7 @@ int main(int argc, char** argv) {
     testMouseMaster();
     testFollowMouse();
     testDefaultConfig();
+    testSettings();
     testWorkspaceAnimation();
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
     if (argc > 1) testLua(argv[1]);

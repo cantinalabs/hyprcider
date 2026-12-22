@@ -73,7 +73,7 @@ if(APPLE)
   add_executable(hyprmac ${MAC_SRC})
   target_link_libraries(hyprmac PRIVATE hyprmac_core
     "-framework AppKit" "-framework ApplicationServices" "-framework CoreVideo"
-    "-framework QuartzCore" "-framework Carbon"
+    "-framework QuartzCore" "-framework Carbon" "-framework UniformTypeIdentifiers"
     "-F/System/Library/PrivateFrameworks" "-framework SkyLight")
   target_compile_options(hyprmac PRIVATE -fobjc-arc -Wall -Wno-unused-parameter -Wno-deprecated-declarations)
   set_target_properties(hyprmac PROPERTIES BUILD_RPATH "@executable_path" INSTALL_RPATH "@executable_path")
