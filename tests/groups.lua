@@ -1,0 +1,5 @@
+hl.bind("SUPER + G", hl.dsp.group.toggle())
+hl.bind("SUPER + TAB", hl.dsp.group.next())
+hl.bind("SUPER + 2", hl.dsp.group.active({ index = 2 }))
+hl.bind("SUPER + O", hl.dsp.window.move({ out_of_group = true }))
+hl.bind("SUPER + L", hl.dsp.window.move({ into_or_create_group = "l" }))

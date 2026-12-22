@@ -5,6 +5,12 @@
 
 namespace hm {
 
+static std::string groupList(WindowManager& wm, const Window& w, const char* quote) {
+    std::string out;
+    for (WindowID id : wm.groupOf(w)) out += std::format("{}{}{}{}", out.empty() ? "" : ",", quote, addressOf(id), quote);
+    return out;
+}
+
 static std::string clientJson(WindowManager& wm, const Window& w) {
     return std::format(R"({{
     "address": "{}",
@@ -25,7 +31,7 @@ static std::string clientJson(WindowManager& wm, const Window& w) {
     "pinned": {},
     "fullscreen": {},
     "fullscreenClient": {},
-    "grouped": [],
+    "grouped": [{}],
     "tags": [],
     "swallowing": "0x0",
     "focusHistoryID": {},
@@ -37,16 +43,16 @@ static std::string clientJson(WindowManager& wm, const Window& w) {
 }})",
                        w.address(), jbool(w.hidden), w.frame.x, w.frame.y, w.frame.w, w.frame.h, w.workspace, jstr(wm.workspaceName(w.workspace)),
                        jbool(w.floating), jbool(w.pseudo), w.monitor, jstr(w.cls), jstr(w.title), jstr(w.initialClass), jstr(w.initialTitle),
-                       w.pid, jbool(w.pinned), w.fullscreen, w.fullscreen, 0, jstr(w.bundleID), jstr(w.appName));
+                       w.pid, jbool(w.pinned), w.fullscreen, w.fullscreen, groupList(wm, w, "\""), 0, jstr(w.bundleID), jstr(w.appName));
 }
 
 static std::string clientText(WindowManager& wm, const Window& w) {
     return std::format("Window {:x} -> {}:\n\tmapped: 1\n\thidden: {}\n\tat: {:.0f},{:.0f}\n\tsize: {:.0f},{:.0f}\n\tworkspace: {} ({})\n\tfloating: {}\n"
                        "\tpseudo: {}\n\tmonitor: {}\n\tclass: {}\n\ttitle: {}\n\tinitialClass: {}\n\tinitialTitle: {}\n\tpid: {}\n\txwayland: 0\n"
-                       "\tpinned: {}\n\tfullscreen: {}\n\tfullscreenClient: {}\n\tgrouped: 0\n\ttags: \n\tswallowing: 0\n\tfocusHistoryID: 0\n\tbundleID: {}\n\n",
+                       "\tpinned: {}\n\tfullscreen: {}\n\tfullscreenClient: {}\n\tgrouped: {}\n\ttags: \n\tswallowing: 0\n\tfocusHistoryID: 0\n\tbundleID: {}\n\n",
                        w.id, w.title, (int)w.hidden, w.frame.x, w.frame.y, w.frame.w, w.frame.h, w.workspace, wm.workspaceName(w.workspace),
                        (int)w.floating, (int)w.pseudo, w.monitor, w.cls, w.title, w.initialClass, w.initialTitle, w.pid, (int)w.pinned,
-                       w.fullscreen, w.fullscreen, w.bundleID);
+                       w.fullscreen, w.fullscreen, w.group ? groupList(wm, w, "") : "0", w.bundleID);
 }
 
 static std::string workspaceJson(WindowManager& wm, const Workspace& ws) {

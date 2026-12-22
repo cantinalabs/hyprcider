@@ -578,6 +578,152 @@ static void testDesktopsInAdvance() {
     }
 }
 
+// Stacks: windows dropped on each other share a tile and are switched like tabs.
+static void testStacks() {
+    struct BarBackend : FakeBackend {
+        std::vector<GroupBar> bars;
+        std::vector<WindowID> hidden, focus;
+        void showGroups(const std::vector<GroupBar>& b, const AnimationSpec&) override { bars = b; }
+        void hideWindow(WindowID id, const Monitor&) override { hidden.push_back(id); }
+        void focusWindow(WindowID id) override { focus.push_back(id); }
+    };
+    using Drop = WindowManager::Drop;
+    for (const char* layout : {"dwindle", "master"}) {
+        Config c("../examples/hyprland.lua");
+        c.load();
+        c.keyword("general:layout", layout);
+        BarBackend be;
+        WindowManager wm(c, be);
+        wm.setMonitors({testMonitor()});
+        auto win = [&](int i) -> const Window& { return wm.windows().at(i); };
+        for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, i == 3 ? "c" : "a"));
+        const Box one = win(1).target;
+        // switched off: a dropped window just goes back
+        CHECK(wm.dropAt(3, one.cx(), one.cy()).kind == Drop::Back);
+        const Box three = win(3).target;
+        wm.titleDrop(3, Box{300, 300, three.w, three.h}, one.cx(), one.cy());
+        CHECK(win(3).target == three && win(3).group == 0 && be.bars.empty());
+
+        c.keyword("hyprmac:title_bar_stacking", "1");
+        CHECK(wm.dropAt(3, one.cx(), one.cy()).kind == Drop::Stack && wm.dropAt(3, one.cx(), one.cy()).target == 1);
+        CHECK(wm.dropAt(3, three.cx(), three.cy()).kind == Drop::Back); // on its own place
+        wm.titleDrop(3, Box{300, 300, three.w, three.h}, one.cx(), one.cy());
+        CHECK(win(3).group && win(3).group == win(1).group && win(1).behind && !win(3).behind);
+        CHECK(win(1).target == win(3).target && wm.focused()->id == 3);
+        CHECK(be.bars.size() == 1 && be.bars[0].tabs.size() == 2 && be.bars[0].front == 3 && be.bars[0].focused);
+        CHECK(be.bars[0].box.bottom() <= win(3).target.y && be.bars[0].box.y >= 47); // above the windows, on screen
+        // two tiles left, filling the screen
+        CHECK(win(2).target.h == 1011 && win(3).target.h + 26 == 1011);
+
+        // switching moves nothing
+        const Box both = win(3).target;
+        wm.showTab(1);
+        CHECK(win(3).behind && !win(1).behind && wm.focused()->id == 1 && win(1).target == both && be.bars[0].front == 1);
+        wm.dispatch("changegroupactive", "f");
+        CHECK(wm.focused()->id == 3);
+        wm.dispatch("changegroupactive", "1");
+        CHECK(wm.focused()->id == 1);
+        wm.windowFocused(3); // Cmd-Tab
+        CHECK(!win(3).behind && be.bars[0].front == 3);
+
+        // the whole stack goes to another workspace and comes along when it's shown
+        be.hidden.clear();
+        wm.dispatch("movetoworkspacesilent", "4");
+        CHECK(win(1).workspace == 4 && win(3).workspace == 4 && be.hidden.size() == 2 && win(2).target.w == 1876);
+        wm.dispatch("workspace", "4");
+        CHECK(win(1).target == win(3).target && win(3).target.w == 1876 && be.bars.size() == 1);
+        wm.dispatch("workspace", "1");
+        CHECK(be.bars.empty() || be.bars[0].outOfSight);
+        wm.dispatch("workspace", "4");
+
+        // a new window joins the focused stack; the smallest size is that of the pickiest
+        wm.dispatch("focuswindow", "address:0x3");
+        wm.windowOpened(mk(5, "d"));
+        CHECK(win(5).group == win(1).group && be.bars[0].tabs.size() == 3 && be.bars[0].tabs[2].id == 5);
+        // closing the one in front brings up a neighbour
+        const Box before = win(5).target;
+        wm.windowClosed(5);
+        CHECK(wm.focused() && !wm.focused()->behind && wm.focused()->target == before && be.bars[0].tabs.size() == 2);
+        wm.windowReplaced(1, 11, "tab", before);
+        CHECK(win(11).group && be.bars[0].tabs[0].id == 11);
+        wm.windowClosed(11);
+        CHECK(win(3).group == 0 && !win(3).behind && be.bars.empty() && win(3).target.h == 1011); // one window is no stack
+    }
+
+    // beside, apart again, floating
+    Config c("../examples/hyprland.lua");
+    c.load();
+    c.keyword("hyprmac:title_bar_stacking", "1");
+    BarBackend be;
+    WindowManager wm(c, be);
+    wm.setMonitors({testMonitor()});
+    auto win = [&](int i) -> const Window& { return wm.windows().at(i); };
+    for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, "a"));
+    const Box one = win(1).target;
+    auto d = wm.dropAt(3, one.cx(), one.bottom() - 20);
+    CHECK(d.kind == Drop::Beside && d.target == 1);
+    wm.titleDrop(3, one, one.cx(), one.bottom() - 20);
+    CHECK(!win(3).group && win(3).target.x == win(1).target.x && win(3).target.y > win(1).target.y && overlaps(wm) == 0);
+    wm.titleDrop(3, one, win(1).target.cx(), win(1).target.y + 10);
+    wm.titleDrop(2, one, win(3).target.cx(), win(3).target.y - 10); // on the tabs
+    CHECK(be.bars.size() == 1 && be.bars[0].tabs.size() == 3);
+    wm.tabDrop(2, be.bars[0].box.cx(), be.bars[0].box.cy()); // let go where it was
+    CHECK(be.bars[0].tabs.size() == 3);
+    wm.tabDrop(2, 900, 700);
+    CHECK(win(2).group == 0 && be.bars[0].tabs.size() == 2 && !win(2).behind && win(2).target.w < 1000);
+    wm.dispatch("focuswindow", "address:0x3");
+    wm.dispatch("moveoutofgroup", "");
+    CHECK(win(3).group == 0 && win(1).group == 0 && be.bars.empty() && overlaps(wm) == 0);
+    wm.dispatch("togglegroup", "");
+    CHECK(win(3).group && be.bars.size() == 1); // a group of one, as in Hyprland
+    wm.dispatch("togglegroup", "");
+    CHECK(!win(3).group && be.bars.empty());
+    auto stack31 = [&] { // 3 goes onto 1, whichever side that is on
+        wm.dispatch("focuswindow", "address:0x3");
+        const Box a = win(1).target, b = win(3).target;
+        const bool beside = std::abs(a.cx() - b.cx()) > std::abs(a.cy() - b.cy());
+        wm.dispatch("moveintoorcreategroup", beside ? (a.x < b.x ? "l" : "r") : a.y < b.y ? "u" : "d");
+        CHECK(win(3).group && win(3).group == win(1).group);
+    };
+    stack31();
+    wm.dispatch("togglefloating", "");
+    CHECK(win(1).target == win(3).target && win(2).target.w == 1876);
+    wm.dispatch("togglefloating", "");
+    wm.dispatch("togglegroup", "");
+    CHECK(!win(1).group && !win(3).group && overlaps(wm) == 0);
+    double area = 0;
+    for (auto& [id, w] : wm.windows()) area += (w.target.w + 14) * (w.target.h + 14);
+    CHECK(area > 1876.0 * 1011);
+
+    // on several Desktops
+    wm.desktopChanged(0, 100);
+    stack31();
+    wm.desktopChanged(0, 200);
+    CHECK(be.bars.empty() || be.bars[0].outOfSight);
+    wm.desktopChanged(0, 100);
+    CHECK(be.bars.size() == 1);
+    const int moved = wm.focused() ? (int)wm.focused()->id : 3;
+    wm.windowOnDesktop(moved, 0, 200);
+    CHECK(win(moved).group == 0 && be.bars.empty());
+
+    // hyprctl and hyprland.lua
+    Config x("groups.lua");
+    for (auto& e : x.load()) { std::fprintf(stderr, "  groups.lua: %s\n", e.c_str()); CHECK(false); }
+    BarBackend b2;
+    WindowManager w2(x, b2);
+    w2.setMonitors({testMonitor()});
+    for (int i = 1; i <= 3; ++i) w2.windowOpened(mk(i, "a"));
+    CHECK(w2.handleKey(MOD_SUPER, "g", true, false));
+    CHECK(w2.windows().at(3).group && b2.bars.size() == 1);
+    w2.windowOpened(mk(4, "a"));
+    CHECK(b2.bars[0].tabs.size() == 2);
+    CHECK(w2.handleKey(MOD_SUPER, "tab", true, false) && w2.focused()->id == 3);
+    CHECK(w2.handleKey(MOD_SUPER, "2", true, false) && w2.focused()->id == 4);
+    CHECK(handleHyprCtl(w2, "j/clients", {}).find("\"grouped\": [\"0x3\",\"0x4\"]") != std::string::npos);
+    CHECK(w2.handleKey(MOD_SUPER, "o", true, false) && w2.windows().at(4).group == 0);
+    CHECK(w2.handleKey(MOD_SUPER, "l", true, false));
+}
+
 // First start without a config: Hyprland's own binds, all of them doing something.
 static void testDefaultConfig() {
     char dir[] = "/tmp/hyprmac-test-XXXXXX";
@@ -930,6 +1076,7 @@ int main(int argc, char** argv) {
     testNoHoles();
     testDesktops();
     testDesktopsInAdvance();
+    testStacks();
     testDefaultConfig();
     testSettings();
     testWorkspaceAnimation();

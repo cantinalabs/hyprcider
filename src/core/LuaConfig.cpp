@@ -171,11 +171,23 @@ DSP(dMove) {
     if (!lua_istable(L, 1)) return luaL_error(L, "hl.dsp.window.move: expected a table");
     Config* c = self(L);
     if (auto w = wsText(L, 1); !w.empty()) pushDsp(L, c, optBool(L, 1, "follow").value_or(true) ? "movetoworkspace" : "movetoworkspacesilent", w);
-    else if (auto d = optStr(L, 1, "direction")) pushDsp(L, c, "movewindow", dirLetter(*d));
+    else if (auto d = optStr(L, 1, "direction")) pushDsp(L, c, optBool(L, 1, "group_aware").value_or(false) ? "movewindoworgroup" : "movewindow", dirLetter(*d));
     else if (auto x = optNum(L, 1, "x"); x) pushDsp(L, c, "moveactive", std::format("{} {}", *x, optNum(L, 1, "y").value_or(0)));
-    else pushDsp(L, c, "pass", ""); // monitor / group moves arrive later
+    else if (auto g = optStr(L, 1, "into_group")) pushDsp(L, c, "moveintogroup", dirLetter(*g));
+    else if (auto n = optStr(L, 1, "into_or_create_group")) pushDsp(L, c, "moveintoorcreategroup", dirLetter(*n));
+    else if (optStr(L, 1, "out_of_group") || optBool(L, 1, "out_of_group").value_or(false)) pushDsp(L, c, "moveoutofgroup", "");
+    else pushDsp(L, c, "pass", ""); // moves to a monitor arrive later
     return 1;
 }
+DSP(dGroupToggle) { pushDsp(L, self(L), "togglegroup", ""); return 1; }
+DSP(dGroupNext) { pushDsp(L, self(L), "changegroupactive", "f"); return 1; }
+DSP(dGroupPrev) { pushDsp(L, self(L), "changegroupactive", "b"); return 1; }
+DSP(dGroupActive) {
+    if (!lua_istable(L, 1)) return luaL_error(L, "hl.dsp.group.active: expected a table { index }");
+    pushDsp(L, self(L), "changegroupactive", std::format("{}", (int)optNum(L, 1, "index").value_or(1)));
+    return 1;
+}
+DSP(dGroupMove) { pushDsp(L, self(L), "movegroupwindow", lua_istable(L, 1) && !optBool(L, 1, "forward").value_or(true) ? "b" : "f"); return 1; }
 DSP(dSwap) {
     if (!lua_istable(L, 1)) return luaL_error(L, "hl.dsp.window.swap: expected a table");
     if (auto d = optStr(L, 1, "direction")) pushDsp(L, self(L), "swapwindow", dirLetter(*d));
@@ -419,7 +431,7 @@ static int hPrint(lua_State* L) {
 }
 
 // Anything under hl.* we don't implement yet (hl.device, hl.gesture, hl.notification.create,
-// hl.dsp.group.toggle, ...): a named stub that can be indexed and called. Called, it warns once;
+// hl.dsp.group.lock, ...): a named stub that can be indexed and called. Called, it warns once;
 // under hl.dsp it gives back a dispatcher that does nothing, elsewhere another stub.
 static void pushNamedStub(lua_State* L, Config* c, const std::string& name);
 static int stubIndex(lua_State* L) {
@@ -531,6 +543,14 @@ void Config::loadLua() {
     setFn(L, this, "toggle_special", dToggleSpecial);
     setUnknownHandler(L, this, "dsp.workspace.");
     lua_setfield(L, -2, "workspace");
+    lua_newtable(L); // hl.dsp.group
+    setFn(L, this, "toggle", dGroupToggle);
+    setFn(L, this, "next", dGroupNext);
+    setFn(L, this, "prev", dGroupPrev);
+    setFn(L, this, "active", dGroupActive);
+    setFn(L, this, "move_window", dGroupMove);
+    setUnknownHandler(L, this, "dsp.group.");
+    lua_setfield(L, -2, "group");
     setUnknownHandler(L, this, "dsp.");
     lua_setfield(L, -2, "dsp");
     lua_setglobal(L, "hl");

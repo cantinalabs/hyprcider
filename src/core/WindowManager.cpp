@@ -63,7 +63,7 @@ Layout* WindowManager::layoutFor(int ws) {
 
 std::vector<Window*> WindowManager::tiledOn(int ws) {
     std::vector<Window*> out;
-    for (auto& [id, w] : m_windows) if (w.workspace == ws && !w.floating) out.push_back(&w);
+    for (auto& [id, w] : m_windows) if (w.workspace == ws && !w.floating && !w.behind) out.push_back(&w);
     return out;
 }
 
@@ -114,12 +114,14 @@ Box WindowManager::applyGaps(const Box& n, const Box& area) const {
 
 std::pair<double, double> WindowManager::minTile(WindowID id, Edges e) {
     auto* w = window(id);
-    if (!w || (w->minW <= 0 && w->minH <= 0)) return {0, 0};
+    if (!w) return {0, 0};
+    const auto [minW, minH] = leastSize(*w);
+    if (minW <= 0 && minH <= 0) return {0, 0};
     auto gin  = m_cfg.getGaps("general:gaps_in"), gout = m_cfg.getGaps("general:gaps_out");
     const double border = (double)m_cfg.getInt("general:border_size");
     const double h = (e.t ? gout[0] : gin[0]) + (e.b ? gout[2] : gin[2]) + 2 * border;
     const double v = (e.r ? gout[1] : gin[1]) + (e.l ? gout[3] : gin[3]) + 2 * border;
-    return {w->minW > 0 ? w->minW + v : 0, w->minH > 0 ? w->minH + h : 0};
+    return {minW > 0 ? minW + v : 0, minH > 0 ? minH + h + (w->group ? barHeight() : 0) : 0};
 }
 
 std::vector<double> shareOut(double total, const std::vector<double>& weights, const std::vector<double>& mins) {
@@ -268,16 +270,19 @@ void WindowManager::arrangeMonitor(Monitor& m, bool animate) {
 // the screen, and windows that would cover each other completely are cascaded to stay reachable.
 void WindowManager::growToMinimum(int ws, const Monitor& m) {
     constexpr double STEP = 32; // a title bar
-    const Box&       room = m.usable;
     std::vector<Box>     taken;
     std::vector<Window*> grown;
     for (auto& [id, w] : m_windows) {
-        if (w.workspace != ws || w.floating || w.fullscreen) continue;
-        (w.minW > w.target.w || w.minH > w.target.h ? (void)grown.push_back(&w) : (void)taken.push_back(w.target));
+        if (w.workspace != ws || w.floating || w.fullscreen || w.behind) continue;
+        const auto [mw, mh] = leastSize(w);
+        (mw > w.target.w || mh > w.target.h ? (void)grown.push_back(&w) : (void)taken.push_back(w.target));
     }
     for (Window* w : grown) {
         Box&         t  = w->target;
-        const double tw = std::max(t.w, w->minW), th = std::max(t.h, w->minH);
+        const auto [mw, mh] = leastSize(*w);
+        Box room = m.usable;
+        if (w->group) { room.y += barHeight(); room.h -= barHeight(); }
+        const double tw = std::max(t.w, mw), th = std::max(t.h, mh);
         const double maxX = std::max(room.x, room.right() - tw), maxY = std::max(room.y, room.bottom() - th);
         t = {std::clamp(t.x, room.x, maxX), std::clamp(t.y, room.y, maxY), tw, th};
         auto place = [&](double x, double y) {
@@ -313,19 +318,24 @@ void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
                 const double pw = std::min(w.openW, w.target.w), ph = std::min(w.openH, w.target.h);
                 w.target = Box{w.target.cx() - pw / 2, w.target.cy() - ph / 2, pw, ph}.round();
             }
+    for (auto& [id, g] : m_groups)
+        if (auto* f = window(g.front); f && f->workspace == ws && !f->floating) { f->target.y += barHeight(); f->target.h = std::max(40.0, f->target.h - barHeight()); }
     growToMinimum(ws, m);
+    for (auto& [id, w] : m_windows) {
+        if (w.workspace != ws || !w.floating || w.behind) continue;
+        if (!w.hasFloatBox) {
+            Box b = w.frame.empty() ? Box{0, 0, area.w * 0.5, area.h * 0.5} : w.frame;
+            b.x = area.cx() - b.w / 2; b.y = area.cy() - b.h / 2;
+            w.floatBox = b.round(); w.hasFloatBox = true;
+        }
+        w.target = w.floatBox;
+    }
+    for (auto& [id, g] : m_groups)
+        if (auto* f = window(g.front); f && f->workspace == ws) for (auto* o : fellows(*f)) o->target = f->target;
     std::vector<FrameChange> moves, opens;
     for (auto& [id, w] : m_windows) {
         if (w.workspace != ws) continue;
         w.monitor = m.id;
-        if (w.floating) {
-            if (!w.hasFloatBox) {
-                Box b = w.frame.empty() ? Box{0, 0, area.w * 0.5, area.h * 0.5} : w.frame;
-                b.x = area.cx() - b.w / 2; b.y = area.cy() - b.h / 2;
-                w.floatBox = b.round(); w.hasFloatBox = true;
-            }
-            w.target = w.floatBox;
-        }
         if (w.fullscreen == 2) w.target = m.usable;
         else if (w.fullscreen == 1) w.target = applyGaps(area, area);
         if (!w.isNew && w.arriving.empty() && w.target.near(w.frame)) continue;
@@ -363,6 +373,9 @@ void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
     };
     run(moves, moveAnim);
     run(opens, "windowsIn");
+    AnimationSpec bars = m_cfg.animation(moveAnim);
+    if (!animate) bars.enabled = false;
+    updateGroups(bars);
 }
 
 // ------------------------------------------------------------------ window lifecycle
@@ -398,6 +411,8 @@ WindowID WindowManager::admit(Window w, bool found) {
         for (auto* t : tiledOn(ref.workspace))
             if (t->id != id && (!biggest || t->target.w * t->target.h > biggest->target.w * biggest->target.h + 1)) biggest = t;
         layoutFor(ref.workspace)->add(*this, ref, biggest);
+    } else if (Window* f = focused(); !ref.floating && f && f->group && !f->floating && !f->fullscreen && f->workspace == ref.workspace && m_cfg.getInt("group:auto_group")) {
+        addToGroup(ref, *f); // as in Hyprland, a new window joins the focused group
     } else if (!ref.floating) {
         auto [cx, cy] = m_backend.cursorPos();
         const Layout::Cursor cursor{cx, cy};
@@ -432,7 +447,8 @@ void WindowManager::windowClosed(WindowID id) {
     const int ws = w->workspace;
     if (m_drag.id == id) m_drag = {};
     if (m_hover == id) m_hover = 0;
-    if (!w->floating) layoutFor(ws)->remove(*this, *w);
+    const auto rest = fellows(*w);
+    detach(*w);
     m_windows.erase(id);
     emit("closewindow", hexAddr(id));
     if (m_focused == id) {
@@ -440,6 +456,7 @@ void WindowManager::windowClosed(WindowID id) {
         Window* next = nullptr;
         for (auto& [i, o] : m_windows)
             if (o.workspace == ws && visible(o) && (!next || o.focusSerial > next->focusSerial)) next = &o;
+        for (auto* o : rest) if (!o->behind && visible(*o)) next = o; // the tab that takes its place
         if (next) focus(next);
         else emitActive();
     }
@@ -459,6 +476,11 @@ void WindowManager::windowReplaced(WindowID old, WindowID now, const std::string
     w.frame    = frame;
     m_dwindle->rename(old, now);
     m_master->rename(old, now);
+    if (w.group) {
+        auto& g = m_groups[w.group];
+        std::ranges::replace(g.members, old, now);
+        if (g.front == old) g.front = now;
+    }
     if (m_hover == old) m_hover = now;
     emit("closewindow", hexAddr(old));
     emit("openwindow", std::format("{},{},{},{}", hexAddr(now), workspaceName(w.workspace), w.cls, w.title));
@@ -470,6 +492,7 @@ void WindowManager::windowReplaced(WindowID old, WindowID now, const std::string
 void WindowManager::windowFocused(WindowID id) {
     auto* w = window(id);
     if (!w || id == m_focused) return;
+    if (w->behind) setFront(*w);
     // Cmd-Tab or a Dock click onto a window on a hidden workspace: go there, as AeroSpace does.
     if (elsewhere(w->workspace)) { // macOS is on its way to that Desktop; desktopChanged does the rest
         prepareDesktop(w->workspace);
@@ -483,7 +506,16 @@ void WindowManager::windowFocused(WindowID id) {
     m_focused      = id;
     w->focusSerial = ++m_focusSerial;
     m_focusedMonitor = w->monitor;
+    // macOS brings all windows of the app forward, so one that belongs behind may now cover its stack
+    bool raised = false;
+    for (auto& [gid, g] : m_groups) {
+        const Window* f = window(g.front);
+        if (!f || !visible(*f) || f->pid == w->pid) continue;
+        if (std::ranges::any_of(g.members, [&](WindowID m) { auto* o = window(m); return o && o->pid == w->pid; })) { m_backend.raiseWindow(g.front); raised = true; }
+    }
+    if (raised) raiseFloating(*w);
     emitActive();
+    updateGroups();
 }
 
 void WindowManager::windowTitleChanged(WindowID id, const std::string& t) {
@@ -492,6 +524,7 @@ void WindowManager::windowTitleChanged(WindowID id, const std::string& t) {
         emit("windowtitle", hexAddr(id));
         emit("windowtitlev2", std::format("{},{}", hexAddr(id), t));
         if (id == m_focused) emitActive();
+        if (w->group) updateGroups();
     }
 }
 
@@ -548,6 +581,8 @@ void WindowManager::emitActive() {
 
 void WindowManager::focus(Window* w, bool warp) {
     if (!w) return;
+    const bool turned = w->behind;
+    if (turned) setFront(*w);
     m_focused      = w->id;
     w->focusSerial = ++m_focusSerial;
     if (m_focusedMonitor != w->monitor) {
@@ -561,6 +596,8 @@ void WindowManager::focus(Window* w, bool warp) {
     if (!w->fullscreen) raiseFloating(*w);
     if (warp && !m_cfg.getInt("cursor:no_warps")) m_backend.warpCursor(w->target.cx(), w->target.cy());
     emitActive();
+    if (turned && laidOut(w->workspace)) arrange(w->workspace, false); // also shows the tabs
+    else updateGroups();
 }
 
 Window* WindowManager::neighbour(const Window& from, char dir) {
@@ -568,7 +605,7 @@ Window* WindowManager::neighbour(const Window& from, char dir) {
     Window*    best = nullptr;
     double     bestScore = 1e18;
     for (auto& [id, w] : m_windows) {
-        if (id == from.id || !visible(w)) continue;
+        if (id == from.id || !shows(w)) continue;
         const Box& b = w.target;
         double gap, overlap;
         switch (dir) {
@@ -688,7 +725,7 @@ void WindowManager::windowOnDesktop(WindowID id, int monitor, uint64_t desktop) 
     Monitor* m = monitorById(monitor);
     if (!w || !m || !desktop || desktopOf(w->workspace) == desktop || m_drag.id == id) return;
     const int ws = m->desktop == desktop ? m->activeWorkspace : workspaceForDesktop(monitor, desktop), old = w->workspace;
-    if (!w->floating) layoutFor(old)->remove(*this, *w);
+    detach(*w);
     w->workspace = ws;
     w->monitor   = monitor;
     m_workspaceMonitor.try_emplace(ws, monitor);
@@ -831,9 +868,11 @@ void WindowManager::moveToWorkspace(Window& w, int id, bool follow) {
     }
     settleOnDesktop(id);
     const int old = w.workspace;
+    if (w.behind) setFront(w);
     if (!w.floating) layoutFor(old)->remove(*this, w);
     w.workspace = id;
     w.monitor   = monitorFor(id).id;
+    for (auto* o : fellows(w)) { o->workspace = id; o->monitor = w.monitor; } // a group moves as one
     if (!w.floating) layoutFor(id)->add(*this, w, nullptr);
     emit("movewindow", std::format("{},{}", hexAddr(w.id), workspaceName(id)));
     emit("movewindowv2", std::format("{},{},{}", hexAddr(w.id), id, workspaceName(id)));
@@ -842,6 +881,8 @@ void WindowManager::moveToWorkspace(Window& w, int id, bool follow) {
     if (visible(w)) arrange(id);
     else {
         m_backend.hideWindow(w.id, monitorFor(id));
+        for (auto* o : fellows(w)) m_backend.hideWindow(o->id, monitorFor(id));
+        updateGroups();
         if (m_focused == w.id) {
             Window* best = nullptr;
             for (auto& [i, o] : m_windows) if (o.workspace == old && (!best || o.focusSerial > best->focusSerial)) best = &o;
@@ -860,7 +901,7 @@ Window* WindowManager::windowUnder(double x, double y) {
     if (auto id = m_backend.windowAt(x, y)) { auto* w = window(*id); return w && visible(*w) ? w : nullptr; }
     Window* best = nullptr; // floating windows are above tiled ones, then the most recently focused
     for (auto& [id, w] : m_windows) {
-        if (!visible(w) || x < w.target.x || x >= w.target.right() || y < w.target.y || y >= w.target.bottom()) continue;
+        if (!shows(w) || x < w.target.x || x >= w.target.right() || y < w.target.y || y >= w.target.bottom()) continue;
         if (!best || std::pair(w.floating, w.focusSerial) > std::pair(best->floating, best->focusSerial)) best = &w;
     }
     return best;
@@ -905,7 +946,7 @@ void WindowManager::handleHover(double x, double y) {
     if (m_cfg.getInt("input:follow_mouse") != 1 || m_drag.id) return;
     bool any = false, other = false;
     for (auto& [id, w] : m_windows) {
-        if (x < w.target.x || x >= w.target.right() || y < w.target.y || y >= w.target.bottom() || !visible(w)) continue;
+        if (x < w.target.x || x >= w.target.right() || y < w.target.y || y >= w.target.bottom() || !shows(w)) continue;
         any = true;
         other |= id != m_hover;
     }
@@ -922,7 +963,7 @@ void WindowManager::handleHover(double x, double y) {
 void WindowManager::raiseFloating(const Window& above) {
     if (above.floating) return;
     std::vector<Window*> fl;
-    for (auto& [id, w] : m_windows) if (w.floating && visible(w) && w.monitor == above.monitor) fl.push_back(&w);
+    for (auto& [id, w] : m_windows) if (w.floating && shows(w) && w.monitor == above.monitor) fl.push_back(&w);
     std::ranges::sort(fl, {}, &Window::focusSerial);
     for (auto* w : fl) m_backend.raiseWindow(w->id);
 }
@@ -933,7 +974,7 @@ void WindowManager::beginDrag(bool resize) {
     if (!w) { // the gaps belong to the tiles beside them, as in Hyprland, or the line between two windows couldn't be grabbed
         double best = 1e9;
         for (auto& [id, o] : m_windows) {
-            if (!visible(o) || o.floating) continue;
+            if (!shows(o) || o.floating) continue;
             const Box& t = o.target;
             const double dx = std::max({t.x - m_press.x, m_press.x - t.right(), 0.0}), dy = std::max({t.y - m_press.y, m_press.y - t.bottom(), 0.0});
             const double d = std::max(dx, dy);
@@ -958,8 +999,11 @@ void WindowManager::placeNow(Window& w) {
     now.enabled = false;
     now.interim = m_drag.id == w.id;
     w.target = w.floatBox.round();
-    m_backend.applyFrames({FrameChange{.id = w.id, .from = w.frame, .to = w.target}}, now);
+    std::vector<FrameChange> all{{.id = w.id, .from = w.frame, .to = w.target}};
     w.frame = w.target;
+    for (auto* o : fellows(w)) { o->target = w.target; all.push_back({.id = o->id, .from = o->frame, .to = o->target}); o->frame = o->target; }
+    m_backend.applyFrames(all, now);
+    if (w.group) updateGroups();
 }
 
 void WindowManager::handleMotion(double x, double y) {
@@ -1030,6 +1074,7 @@ void WindowManager::endDrag() {
         const Layout::Cursor cursor{d.x, d.y, true};
         layoutFor(w->workspace)->add(*this, *w, nullptr, &cursor);
     }
+    for (auto* o : fellows(*w)) { o->workspace = w->workspace; o->monitor = w->monitor; }
     if (old != w->workspace) arrange(old);
     arrange(w->workspace);
 }
@@ -1142,6 +1187,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         Window* w = byAddressOrFocused(arg);
         if (!w) return "no window";
         bool want = name == "togglefloating" ? !w->floating : name == "setfloating";
+        if (w->behind) setFront(*w);
         if (want == w->floating) return "ok";
         w->minW = w->minH = 0;
         if (want) {
@@ -1225,6 +1271,12 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         if (f && f->floating) f->pinned = !f->pinned;
         return "ok";
     }
+    if (name == "togglegroup" || name == "changegroupactive" || name == "movegroupwindow" || name == "moveintogroup" || name == "moveintoorcreategroup" || name == "moveoutofgroup")
+        return groupDispatch(name, name == "togglegroup" ? "" : arg, name == "togglegroup" || name == "moveoutofgroup" ? byAddressOrFocused(arg) : f);
+    if (name == "movewindoworgroup") { // into a group that way, out of its own, or just over
+        Window* n = f ? neighbour(*f, arg.empty() ? 'r' : arg[0]) : nullptr;
+        return dispatch(n && n->group && !n->floating ? "moveintogroup" : f && f->group ? "moveoutofgroup" : "movewindow", f && f->group && !(n && n->group) ? "" : arg);
+    }
     if (name == "togglesplit") return f ? (layoutFor(f->workspace)->toggleSplit(*this, *f), arrange(f->workspace), "ok") : "no window";
     if (name == "swapsplit") return f ? (layoutFor(f->workspace)->swapSplit(*this, *f), arrange(f->workspace), "ok") : "no window";
     if (name == "layoutmsg") {
@@ -1262,7 +1314,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
     }
     if (name == "cyclenext") {
         std::vector<Window*> vis;
-        for (auto& [i, w] : m_windows) if (visible(w) && w.monitor == mon->id) vis.push_back(&w);
+        for (auto& [i, w] : m_windows) if (shows(w) && w.monitor == mon->id) vis.push_back(&w);
         if (vis.empty()) return "ok";
         std::ranges::sort(vis, [](Window* a, Window* b) { return a->target.x != b->target.x ? a->target.x < b->target.x : a->target.y < b->target.y; });
         long i = f ? std::ranges::find(vis, f) - vis.begin() : -1, n = vis.size();
@@ -1299,8 +1351,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
     if (name == "exit") { m_backend.quit(); return "ok"; }
     if (name == "reload") { m_reloadPending = true; return "ok"; }
     if (name == "forcerendererreload" || name == "dpms" || name == "pass" || name == "sendshortcut" || name == "bringactivetotop" ||
-        name == "alterzorder" || name == "togglegroup" || name == "changegroupactive" || name == "lockgroups" || name == "moveoutofgroup" ||
-        name == "moveintogroup" || name == "global" || name == "splitratio" ||
+        name == "alterzorder" || name == "lockgroups" || name == "lockactivegroup" || name == "denywindowfromgroup" || name == "global" || name == "splitratio" ||
         name == "movecurrentworkspacetomonitor" || name == "renameworkspace" || name == "setprop" || name == "toggleswallow")
         return "ok"; // accepted; arrives in later milestones
     return std::format("Invalid dispatcher {}", name);

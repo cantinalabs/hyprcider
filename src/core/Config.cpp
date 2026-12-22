@@ -189,6 +189,7 @@ void Config::createParser() {
     // hyprmac's own options, under a category Hyprland never uses
     m_cfg->addConfigValue("hyprmac:animation_method", CConfigValue{(STRING) "live"}); // live | snapshot (both need the Dock payload, else ax) | ax | none
     m_cfg->addConfigValue("hyprmac:super_key", CConfigValue{(STRING) "cmd"});         // cmd | option | ctrl
+    m_cfg->addConfigValue("hyprmac:title_bar_stacking", CConfigValue{(INT)0});        // drop a window on another by its title bar to stack them
     m_cfg->addConfigValue("hyprmac:frame_log", CConfigValue{(INT)1});
 
     m_cfg->addSpecialCategory("device", {.key = "name", .ignoreMissing = true});

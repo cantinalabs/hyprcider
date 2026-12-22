@@ -51,6 +51,13 @@ class WindowManager {
     void handleMotion(double x, double y);  // while dragging
     void handleHover(double x, double y);   // otherwise: input:follow_mouse
     bool handleScroll(uint32_t mods, bool up);
+    // Stacks (Hyprland's groups)
+    struct Drop { enum Kind { Back, Stack, Beside } kind = Back; WindowID target = 0; Box box; };
+    Drop dropAt(WindowID id, double x, double y);                  // what letting go of its title bar here would do
+    void titleDrop(WindowID id, const Box& now, double x, double y);
+    void tabDrop(WindowID id, double x, double y);
+    void showTab(WindowID id);
+    std::vector<WindowID> groupOf(const Window& w) const;          // in the order of the tabs
     bool dragging() const { return m_drag.id != 0; }
     void endDrag();
     void reloadConfig();
@@ -87,6 +94,22 @@ class WindowManager {
     std::function<void(const std::string&, const std::string&)> onEvent;
 
   private:
+    struct Group { std::vector<WindowID> members; WindowID front = 0; bool keep = false; }; // keep: stays with one window left
+    std::map<int, Group> m_groups;
+    int                  m_groupSerial = 0;
+    bool                 m_hadBars = false;
+    double               barHeight() const;
+    Box                  barBox(const Window& front) const;
+    std::vector<Window*> fellows(const Window& w);
+    std::pair<double, double> leastSize(const Window& w);
+    void                 setFront(Window& w);
+    void                 detach(Window& w);
+    void                 makeGroup(Window& w, bool keep);
+    void                 addToGroup(Window& w, Window& onto);
+    void                 toggleGroup(Window& w);
+    std::string          groupDispatch(const std::string& name, const std::string& arg, Window* w);
+    void                 updateGroups(const AnimationSpec& spec = {.enabled = false});
+    bool                 shows(const Window& w) const { return !w.behind && visible(w); }
     void   arrange(int workspace, bool animate = true, const char* moveAnim = "windowsMove");
     void   growToMinimum(int workspace, const Monitor& m);
     void   arrangeMonitor(Monitor& m, bool animate = true);

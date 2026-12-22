@@ -18,6 +18,16 @@ struct FrameChange {
     Box      from, to;
 };
 
+// The tabs above windows that share a tile.
+struct GroupBar {
+    struct Tab { WindowID id = 0; pid_t pid = 0; std::string title; bool operator==(const Tab&) const = default; };
+    int              group = 0;
+    Box              box;
+    std::vector<Tab> tabs;
+    WindowID         front = 0;
+    bool             focused = false, outOfSight = false; // outOfSight: on a Desktop that isn't showing
+};
+
 // What the portable core asks the platform to do. The macOS implementation
 // lives in src/macos; tests use a recording fake.
 class IBackend {
@@ -39,6 +49,8 @@ class IBackend {
     virtual std::optional<WindowID> windowAt(double x, double y) { return std::nullopt; }
     virtual bool menuOpen() { return false; } // an open menu keeps the mouse to itself, even beside it
     virtual void showErrorBar(const std::vector<std::string>& lines) {}
+    // All bars there should be; any other goes.
+    virtual void showGroups(const std::vector<GroupBar>& bars, const AnimationSpec& spec) {}
     virtual void notify(const std::string& text, int ms) {}
     virtual void quit() {}
 };

@@ -104,7 +104,7 @@ std::string describeAction(const std::string& d, const std::string& arg) {
     static const std::map<std::string, std::string> PLAIN = {
         {"killactive", "Close window"}, {"closewindow", "Close window"}, {"togglefloating", "Float or tile window"}, {"setfloating", "Float window"},
         {"settiled", "Tile window"}, {"pseudo", "Keep window's own size in its tile"}, {"centerwindow", "Centre floating window"}, {"pin", "Pin floating window to every workspace"},
-        {"togglesplit", "Turn split"}, {"swapsplit", "Swap the halves of the split"}, {"cyclenext", arg.starts_with("prev") ? "Focus previous window" : "Focus next window"},
+        {"togglesplit", "Turn split"}, {"togglegroup", "Stack or unstack windows"}, {"moveoutofgroup", "Take window out of the stack"}, {"swapsplit", "Swap the halves of the split"}, {"cyclenext", arg.starts_with("prev") ? "Focus previous window" : "Focus next window"},
         {"focuscurrentorlast", "Focus last window"}, {"exit", "Quit hyprmac"}, {"reload", "Reload config"}, {"lua", "Custom Lua function"}, {"pass", "Nothing (not available on the Mac)"}};
     auto side = [&] { auto i = SIDE.find(arg.substr(0, 1)); return i == SIDE.end() ? arg : i->second; };
     if (d == "exec") return arg.find("hl.dsp.exit") != std::string::npos ? "Quit hyprmac" : "Run: " + arg;
@@ -114,6 +114,10 @@ std::string describeAction(const std::string& d, const std::string& arg) {
     if (d == "togglespecialworkspace") return arg.empty() ? "Show or hide the scratchpad" : std::format("Show or hide the scratchpad \"{}\"", arg);
     if (d == "movefocus") return "Focus window " + side();
     if (d == "movewindow" && !arg.empty()) return "Move window " + side();
+    if (d == "changegroupactive") return arg.starts_with("b") ? "Previous tab in the stack" : !arg.empty() && std::isdigit((unsigned char)arg[0]) ? "Tab " + arg + " of the stack" : "Next tab in the stack";
+    if (d == "movegroupwindow") return arg.starts_with("b") ? "Move tab back" : "Move tab forward";
+    if (d == "moveintogroup" || d == "moveintoorcreategroup") return "Stack with window " + side();
+    if (d == "movewindoworgroup") return "Move window " + side() + ", in or out of a stack";
     if (d == "swapwindow") return "Swap with window " + side();
     if (d == "mouse") return arg == "resizewindow" ? "Drag to resize window" : "Drag to move window";
     if (d == "movewindow") return "Drag to move window";
