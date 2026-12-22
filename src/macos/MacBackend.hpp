@@ -61,12 +61,12 @@ class MacBackend final : public IBackend {
     void     trackWindow(AXUIElementRef win, pid_t pid);
     void     untrack(WindowID id);
     WindowID idFor(AXUIElementRef el);
-    void     setFrame(WindowID id, const Box& b);
+    void     setFrame(WindowID id, const Box& b, bool interim = false);
     Box      axFrame(AXUIElementRef win) { return AXMover::read(win); }
     AXUIElementRef appFor(pid_t pid) { auto it = m_apps.find(pid); return it == m_apps.end() ? nullptr : it->second; }
     const Monitor* monitorAt(const Box& b);
     bool     throughDock(); // animate with the Dock payload rather than Accessibility
-    void     settled(WindowID id, const Box& asked, const Box& got);
+    void     settled(WindowID id, const Box& asked, const Box& got, bool refused);
     void     startEventTap();
     uint32_t modsFrom(CGEventFlags f) const;
     void     flushMotion();

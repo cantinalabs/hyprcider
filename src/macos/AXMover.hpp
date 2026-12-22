@@ -17,7 +17,8 @@ namespace hm {
 class AXMover {
   public:
     // Runs on the main queue once a window has stopped: what we asked for and what the app did.
-    using Settled = std::function<void(WindowID, const Box& asked, const Box& got)>;
+    // refused: it is bigger because the app has a minimum size, not because it rounds or is slow.
+    using Settled = std::function<void(WindowID, const Box& asked, const Box& got, bool refused)>;
     // Also on the main queue: a window that is about to shrink can't get below these (0 = it can).
     using Refused = std::function<void(WindowID, double minW, double minH)>;
     AXMover(Settled s, Refused r) : m_settled(std::move(s)), m_refused(std::move(r)) {}
@@ -55,7 +56,11 @@ class AXMover {
         bool               active = false, report = true;
         Box                sent; // last frame given to the app
         bool               hasSent = false;
-        bool               probe = false;            // find out first whether the app allows `to`
+        bool               plan = false;             // decide first how to get to `to`
+        bool               once = false;             // sized already: only the position still moves
+        bool               ours = false;             // `from` is where we put it, not a made-up starting point
+        bool               fast = false, late = false; // follows each frame; answers only after a while
+        Box                asked, gave;              // the last size asked for, and what the app made of it
         double             okW = 1e9, okH = 1e9;     // smallest size it is known to accept
     };
     struct Worker {
@@ -64,9 +69,11 @@ class AXMover {
         std::map<WindowID, Item> items;
         bool                     running = false;
         double                   hz = 60;
+        int                      heavy = 0; // frames in a row that took too long
     };
     void run(std::shared_ptr<Worker> w);
-    void probe(std::shared_ptr<Worker> w, WindowID id, AXUIElementRef win, const Box& to, const Box& bounds);
+    struct Plan { bool once = false, fast = false; Box from, at; double okW = 1e9, okH = 1e9; };
+    Plan plan(WindowID id, AXUIElementRef win, const Item& it);
     void check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIElementRef win, Box asked, Box bounds, int attempt);
     std::shared_ptr<Worker> worker(pid_t pid);
 

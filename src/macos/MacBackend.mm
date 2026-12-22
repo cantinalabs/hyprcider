@@ -57,7 +57,7 @@ static CGEventRef tapCallback(CGEventTapProxy, CGEventType type, CGEventRef ev, 
 
 // ------------------------------------------------------------------ setup
 MacBackend::MacBackend(Config& cfg)
-    : m_cfg(cfg), m_mover([this](WindowID id, const Box& asked, const Box& got) { settled(id, asked, got); },
+    : m_cfg(cfg), m_mover([this](WindowID id, const Box& asked, const Box& got, bool refused) { settled(id, asked, got, refused); },
                               [this](WindowID id, double w, double h) { if (m_wm && !m_parked.contains(id)) m_wm->windowRefused(id, w, h); }), m_anim(m_sa, [this](WindowID id, const Box& b) { setFrame(id, b); }) {
     g_backend = this;
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0);
@@ -261,7 +261,7 @@ const Monitor* MacBackend::monitorAt(const Box& b) {
     return &m_wm->monitors().front();
 }
 
-void MacBackend::setFrame(WindowID id, const Box& b) {
+void MacBackend::setFrame(WindowID id, const Box& b, bool interim) {
     auto it = m_windows.find(id);
     if (it == m_windows.end()) return;
     m_expected[id] = b;
@@ -270,18 +270,18 @@ void MacBackend::setFrame(WindowID id, const Box& b) {
     const Box bounds = mon ? mon->usable : Box{};
     if (throughDock()) {
         AXMover::place(it->second.ax, appFor(it->second.pid), b, bounds);
-        m_mover.verify(id, it->second.pid, it->second.ax, b, bounds);
+        if (!interim) m_mover.verify(id, it->second.pid, it->second.ax, b, bounds);
         return;
     }
     AnimationSpec now;
     now.enabled = false;
-    m_mover.start({.id = id, .pid = it->second.pid, .win = it->second.ax, .to = b, .bounds = bounds}, now);
+    m_mover.start({.id = id, .pid = it->second.pid, .win = it->second.ax, .to = b, .bounds = bounds, .hz = mon ? mon->refreshRate : 60, .report = !interim}, now);
 }
 
 void MacBackend::applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec) {
     std::vector<FrameChange> known;
     for (auto& c : changes) if (m_windows.contains(c.id)) known.push_back(c);
-    if (method() == "none" || !spec.enabled) { for (auto& c : known) setFrame(c.id, c.to); return; }
+    if (method() == "none" || !spec.enabled) { for (auto& c : known) setFrame(c.id, c.to, spec.interim); return; }
     if (throughDock()) {
         for (auto& c : known) m_parked.erase(c.id);
         m_anim.animate(known, spec, method());
@@ -298,11 +298,12 @@ void MacBackend::applyFrames(const std::vector<FrameChange>& changes, const Anim
 
 // A window has stopped: remember what the app really did with it, so the difference
 // isn't taken for a move by the user.
-void MacBackend::settled(WindowID id, const Box& asked, const Box& got) {
+void MacBackend::settled(WindowID id, const Box& asked, const Box& got, bool refused) {
     auto e = m_expected.find(id);
     if (e == m_expected.end() || !e->second.near(asked, 2)) return; // it has somewhere new to be
     e->second = got;
-    if (m_wm && !m_parked.contains(id)) m_wm->windowSettled(id, got);
+    // A few pixels off because the app rounds is no news to the layout.
+    if (m_wm && !m_parked.contains(id)) m_wm->windowSettled(id, refused ? got : Box{got.x, got.y, std::min(got.w, asked.w), std::min(got.h, asked.h)});
 }
 
 void MacBackend::hideWindow(WindowID id, const Monitor& m) {

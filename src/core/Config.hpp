@@ -48,6 +48,7 @@ struct AnimationSpec {
     double              durationMs = 800;
     std::string         curve = "default", style;
     std::vector<double> samples; // the curve, sampled evenly over durationMs (see common/Curve.hpp)
+    bool                interim = false; // one step of a mouse drag: the next is on its way, so don't judge what the app made of this one
 };
 
 struct WindowRule {
