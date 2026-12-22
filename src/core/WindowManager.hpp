@@ -83,6 +83,7 @@ class WindowManager {
         if (std::exchange(m_reloadPending, false)) reloadConfig();
         else if (std::exchange(m_applyPending, false)) applyConfig();
     }
+    void wallpaperChanged(int monitor, const std::vector<uint32_t>& pixels); // empty when it cant be read
     void quitting();                              // runs exec-shutdown
     void startup();                               // runs exec-once
 
@@ -210,6 +211,7 @@ class WindowManager {
     Gradient borderColorOf(const Window& w, bool active) const;
     Gradient borderColorOf(const Window& w) const;
     std::vector<Border> m_borders;
+    std::map<int, PictureColors> m_wallpaper; // per monitor
     Monitor& monitorFor(int workspace);
     Box    areaFor(const Monitor& m) const;
 

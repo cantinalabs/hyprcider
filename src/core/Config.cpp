@@ -215,6 +215,7 @@ void Config::createParser() {
     m_cfg->addConfigValue("hyprmac:title_bar_stacking", CConfigValue{(INT)1});        // stack windows by dropping their title bar
     m_cfg->addConfigValue("hyprmac:control_shortcuts", CConfigValue{(INT)0});         // ctrl c v z act like cmd c v z
     m_cfg->addConfigValue("hyprmac:borders", CConfigValue{(INT)1});                   // draw the borders
+    m_cfg->addConfigValue("hyprmac:border_colors", CConfigValue{(STRING) "config"}); // config or wallpaper
     m_cfg->addConfigValue("hyprmac:frame_log", CConfigValue{(INT)1});
 
     m_cfg->addSpecialCategory("device", {.key = "name", .ignoreMissing = true});

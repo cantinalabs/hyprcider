@@ -34,7 +34,7 @@ guide walks you through the rest. It works with **System Integrity Protection on
 - **Stacking.** Drop windows on one another by the title bar and switch between them like tabs. Optional.
 - **Window and workspace rules**, matched on Linux class names too: a rule for `firefox` finds Firefox.app.
 - **`hyprctl`, its JSON and the event socket**, so scripts keep working.
-- **Settings without code**, from the menu bar icon: Super key, gaps, borders, layouts, animations, keybindings, apps.
+- **Settings without code**, from the menu bar icon: Super key, gaps, border colours (yours or your wallpaper's), layouts, animations, keybindings, apps.
 
 ## Installation
 
@@ -138,6 +138,7 @@ if tostring(hl.version()):find("hyprmac") then
         control_shortcuts  = false,   -- Control + C, V, Z, ... do what Command + C, V, Z, ... do
         title_bar_stacking = true,    -- stack windows by dropping one on another by its title bar
         borders            = true,    -- draw general.border_size and its colours
+        border_colors      = "config", -- "wallpaper" takes the colours from your wallpaper instead
     } })
 end
 ```

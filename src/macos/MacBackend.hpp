@@ -116,6 +116,9 @@ class MacBackend final : public IBackend {
     Animator                          m_anim;
     GroupBars                         m_bars;
     Borders                           m_borders;
+    void                              checkWallpaper(); // for hyprmac:border_colors
+    std::map<int, std::string>        m_wallpapers; // the picture we last looked at
+    int                               m_wallpaperTick = 0;
     // title bar drag
     // macos moves the window and we watch where it lands
     struct TitleDrag { WindowID id = 0; CGPoint down{}; CGRect was{}; bool started = false; };

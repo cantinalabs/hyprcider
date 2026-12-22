@@ -1801,6 +1801,35 @@ static void testControlShortcuts() {
     CHECK(controlShortcut("c", false, "") == Command);
 }
 
+static void testWallpaperColors() {
+    auto hueOf = [](uint32_t c) { // 0 red 1 green 2 blue is the strongest
+        const uint32_t r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255;
+        return r >= g && r >= b ? 0 : g >= b ? 1 : 2;
+    };
+    std::vector<uint32_t> p(600, 0x102080);
+    p.insert(p.end(), 200, 0x802010);
+    p.insert(p.end(), 900, 0x000000); // black doesnt count
+    const auto c = colorsFrom(p);
+    CHECK(c.active.colors.size() == 2 && hueOf(c.active.colors[0]) == 2 && hueOf(c.active.colors[1]) == 0);
+    CHECK((c.active.colors[0] & 255) >= 220 && c.active.colors[0] >> 24 == 0xee); // dark pictures still give a bright line
+    CHECK(c.inactive.colors.size() == 1 && c.inactive.colors[0] >> 24 == 0xaa);
+    const auto one = colorsFrom(std::vector<uint32_t>(100, 0x00ff00));
+    CHECK(one.active.colors.size() == 2 && one.active.colors[0] != one.active.colors[1]);
+    const auto gray = colorsFrom(std::vector<uint32_t>(100, 0x777777));
+    CHECK(gray.active.colors == (std::vector<uint32_t>{0xeed8d8d8, 0xee9a9a9a}));
+
+    Rig r("general:border_size = 2\ngeneral:col.active_border = rgb(ff0000)\nhyprmac:border_colors = wallpaper\n", 2);
+    r.open(1);
+    CHECK(r.be.borders[0].color.colors == std::vector<uint32_t>{0xffff0000}); // nothing read yet
+    r.wm.wallpaperChanged(1, p);
+    CHECK(r.be.borders[0].color == c.active); // borrowed from the other monitor
+    r.wm.wallpaperChanged(0, std::vector<uint32_t>(100, 0x00ff00));
+    CHECK(r.be.borders[0].color == one.active);
+    r.c.keyword("hyprmac:border_colors", "config");
+    r.wm.retileAll();
+    CHECK(r.be.borders[0].color.colors == std::vector<uint32_t>{0xffff0000});
+}
+
 static void testExec() {
     CHECK(parseExec("[workspace 2 silent; float] kitty -e top").cmd == "kitty -e top");
     CHECK(parseExec("[workspace 2 silent; float] kitty").rules.size() == 2);
@@ -1914,6 +1943,7 @@ int main(int argc, char** argv) {
     if (argc > 1) testLuaApi();
     testChangesWhileRunning();
     testControlShortcuts();
+    testWallpaperColors();
     testBorders();
     testLua(argv[1]);
     testBezier();

@@ -46,6 +46,8 @@ void Settings::set(const std::string& option, const std::string& value) {
     m_lines.emplace_back(option, value);
 }
 
+void Settings::unset(const std::string& option) { std::erase_if(m_lines, [&](auto& l) { return l.first == option; }); }
+
 void Settings::setAnimation(const std::string& leaf, bool on, double speed, const std::string& curve, const std::string& style) {
     const std::string v = on ? std::format("{}, 1, {:.2f}, {}{}", leaf, speed, curve, style.empty() ? "" : ", " + style) : leaf + ", 0";
     for (auto& [k, old] : m_lines) if (k == "animation" && splitArgs(old, ',')[0] == leaf) { old = v; return; }

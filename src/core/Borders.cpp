@@ -1,6 +1,9 @@
 // decides which windows get a border and its color
 #include "WindowManager.hpp"
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
 
 namespace hm {
 
@@ -62,6 +65,67 @@ std::string to_string(const Gradient& g) {
     return out + std::format("{:.0f}deg", g.angle);
 }
 
+// hue from 0 to 1
+static uint32_t fromHsv(double h, double s, double v, uint32_t alpha) {
+    uint32_t out = alpha;
+    for (double n : {5.0, 3.0, 1.0}) {
+        const double k = std::fmod(n + h * 6, 6);
+        out = out << 8 | (uint32_t)std::lround(255 * (v - v * s * std::clamp(std::min(k, 4 - k), 0.0, 1.0)));
+    }
+    return out;
+}
+
+PictureColors colorsFrom(const std::vector<uint32_t>& pixels) {
+    constexpr int BINS = 24;
+    struct Bin { double weight = 0, x = 0, y = 0, s = 0, v = 0; };
+    std::array<Bin, BINS> bins{};
+    double total = 0;
+    for (uint32_t p : pixels) {
+        const double r = (p >> 16 & 255) / 255.0, g = (p >> 8 & 255) / 255.0, b = (p & 255) / 255.0;
+        const double hi = std::max({r, g, b}), d = hi - std::min({r, g, b}), s = hi > 0 ? d / hi : 0;
+        if (hi < 0.12 || s < 0.12) continue; // no color to speak of
+        double h = hi == r ? (g - b) / d : hi == g ? 2 + (b - r) / d : 4 + (r - g) / d;
+        h = std::fmod(h / 6 + 1, 1);
+        const double w = s * hi, a = h * 2 * std::numbers::pi;
+        Bin& to = bins[(size_t)(h * BINS) % BINS];
+        to.weight += w; to.x += w * std::cos(a); to.y += w * std::sin(a); to.s += w * s; to.v += w * hi;
+        total += w;
+    }
+    if (total <= (double)pixels.size() * 0.01) return {{{0xeed8d8d8, 0xee9a9a9a}, 45}, {{0xaa595959}, 0}};
+    // count the bins next to it too so one color isnt split in two
+    auto around = [&](int i) {
+        Bin sum;
+        for (int k : {-1, 0, 1}) {
+            const Bin& b = bins[(size_t)((i + k + BINS) % BINS)];
+            sum.weight += b.weight; sum.x += b.x; sum.y += b.y; sum.s += b.s; sum.v += b.v;
+        }
+        return sum;
+    };
+    auto strongest = [&](int awayFrom) {
+        int best = -1;
+        for (int i = 0; i < BINS; ++i) {
+            const int far = std::abs(i - awayFrom);
+            if (awayFrom >= 0 && std::min(far, BINS - far) < 3) continue;
+            if (best < 0 || around(i).weight > around(best).weight) best = i;
+        }
+        return best;
+    };
+    auto hue = [](const Bin& b) { return std::fmod(std::atan2(b.y, b.x) / (2 * std::numbers::pi) + 1, 1); };
+    // bright enough to see on any window
+    auto lively = [&](const Bin& b, double h) { return fromHsv(h, std::clamp(b.s / b.weight, 0.55, 0.9), std::max(b.v / b.weight, 0.88), 0xee); };
+    const int    main  = strongest(-1);
+    const Bin    first = around(main), other = around(strongest(main));
+    const bool   two   = other.weight > first.weight * 0.12;
+    const double h     = hue(first);
+    return {{{lively(first, h), two ? lively(other, hue(other)) : lively(first, std::fmod(h + 0.09, 1))}, 45}, {{fromHsv(h, 0.25, 0.4, 0xaa)}, 0}};
+}
+
+void WindowManager::wallpaperChanged(int monitor, const std::vector<uint32_t>& pixels) {
+    if (pixels.empty()) m_wallpaper.erase(monitor);
+    else m_wallpaper[monitor] = colorsFrom(pixels);
+    updateBorders();
+}
+
 double WindowManager::borderSizeOf(const Window& w) const {
     const auto rule = ruleFor(w.workspace).border;
     return w.borderSize >= 0 ? w.borderSize : rule && !*rule ? 0 : borderOn(w.workspace);
@@ -70,8 +134,15 @@ double WindowManager::borderSizeOf(const Window& w) const {
 Gradient WindowManager::borderColorOf(const Window& w) const { return borderColorOf(w, w.id == m_focused); }
 Gradient WindowManager::borderColorOf(const Window& w, bool active) const {
     if (!w.borderColor.empty()) if (auto g = ruleColor(w.borderColor, active); !g.colors.empty()) return g;
+    const auto group = m_groups.find(w.group);
+    const bool locked = group != m_groups.end() && (group->second.locked || m_groupsLocked);
+    if (!locked && !m_wallpaper.empty() && m_cfg.getStr("hyprmac:border_colors") == "wallpaper") {
+        auto it = m_wallpaper.find(w.monitor);
+        if (it == m_wallpaper.end()) it = m_wallpaper.begin(); // couldnt read this one
+        return active ? it->second.active : it->second.inactive;
+    }
     std::string key = active ? "general:col.active_border" : "general:col.inactive_border";
-    if (auto g = m_groups.find(w.group); g != m_groups.end()) key = std::string("group:col.border_") + (g->second.locked || m_groupsLocked ? "locked_" : "") + (active ? "active" : "inactive");
+    if (group != m_groups.end()) key = std::string("group:col.border_") + (locked ? "locked_" : "") + (active ? "active" : "inactive");
     return parseGradient(m_cfg.getStr(key.c_str()));
 }
 

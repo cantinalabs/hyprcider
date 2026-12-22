@@ -5,6 +5,7 @@
 #include "core/Log.hpp"
 #include "core/WindowManager.hpp"
 #import <AppKit/AppKit.h>
+#import <ImageIO/ImageIO.h>
 #import <Carbon/Carbon.h>
 #include <cmath>
 #include <csignal>
@@ -147,6 +148,51 @@ void MacBackend::refreshDesktops() {
     }
 }
 
+// small copy of a picture as 0xRRGGBB
+static std::vector<uint32_t> pixelsOf(NSURL* url) {
+    std::vector<uint32_t> out;
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, nullptr);
+    if (!src) return out;
+    NSDictionary* small = @{(id)kCGImageSourceCreateThumbnailFromImageAlways : @YES, (id)kCGImageSourceThumbnailMaxPixelSize : @96};
+    if (CGImageRef im = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)small)) {
+        const size_t w = CGImageGetWidth(im), h = CGImageGetHeight(im);
+        out.resize(w * h);
+        CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef    ctx = CGBitmapContextCreate(out.data(), w, h, 8, w * 4, rgb, (uint32_t)kCGImageAlphaNoneSkipFirst | (uint32_t)kCGBitmapByteOrder32Little);
+        if (ctx) { CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), im); CGContextRelease(ctx); }
+        else out.clear();
+        CGColorSpaceRelease(rgb);
+        CGImageRelease(im);
+    }
+    CFRelease(src);
+    return out;
+}
+
+void MacBackend::checkWallpaper() {
+    if (!m_wm) return;
+    if (m_cfg.getStr("hyprmac:border_colors") != "wallpaper") { m_wallpapers.clear(); return; }
+    int i = 0;
+    for (NSScreen* s in NSScreen.screens) {
+        const int id  = i++;
+        NSURL*    url = [NSWorkspace.sharedWorkspace desktopImageURLForScreen:s];
+        NSDate*   at  = nil;
+        [url getResourceValue:&at forKey:NSURLContentModificationDateKey error:nil];
+        const std::string key = std::format("{} {}", url.path.UTF8String ?: "", at.timeIntervalSince1970);
+        if (auto it = m_wallpapers.find(id); it != m_wallpapers.end() && it->second == key) continue;
+        m_wallpapers[id] = key;
+        // big pictures take a while
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            auto pixels = std::make_shared<std::vector<uint32_t>>(url ? pixelsOf(url) : std::vector<uint32_t>());
+            dispatch_async(dispatch_get_main_queue(), ^{
+                auto it = m_wallpapers.find(id);
+                if (it == m_wallpapers.end() || it->second != key) return; // changed again
+                if (pixels->empty()) log(LogLevel::Info, "cant read the wallpaper of monitor {}", id);
+                m_wm->wallpaperChanged(id, *pixels);
+            });
+        });
+    }
+}
+
 void MacBackend::start() {
     refreshMonitors();
     refreshDesktops();
@@ -189,10 +235,11 @@ void MacBackend::start() {
     [nc addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
         this->refreshDesktops();
         this->reconcileSoon();
+        this->checkWallpaper(); // each desktop can have its own
     }];
     for (NSNotificationName n in @[NSWorkspaceDidHideApplicationNotification, NSWorkspaceDidUnhideApplicationNotification])
         [nc addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) { this->reconcileSoon(); }];
-    [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer*) { this->reconcile(); }];
+    [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer*) { this->reconcile(); if (m_wallpapers.empty() || ++m_wallpaperTick % 6 == 0) this->checkWallpaper(); }];
     readLayout();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), this, [](CFNotificationCenterRef, void* me, CFNotificationName, const void*, CFDictionaryRef) { ((MacBackend*)me)->layoutSwitched(); },
                                     kTISNotifySelectedKeyboardInputSourceChanged, nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);

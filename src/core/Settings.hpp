@@ -20,6 +20,7 @@ class Settings {
     void clear() { m_lines.clear(); }
 
     void set(const std::string& option, const std::string& value);
+    void unset(const std::string& option);
     void setAnimation(const std::string& leaf, bool on, double speed, const std::string& curve, const std::string& style);
     void addBind(uint32_t mods, const std::string& key, const std::string& dispatcher, const std::string& arg);
     void removeBind(uint32_t mods, const std::string& key);

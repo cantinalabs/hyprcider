@@ -235,8 +235,6 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
         @[[self label:@"Focus:"], [self check:@"Follows the mouse" option:"input:follow_mouse"]],
         @[[self label:@"Gap between windows:"], [self gap:"general:gaps_in" label:@"Gap between windows"]],
         @[[self label:@"Gap at the screen edge:"], [self gap:"general:gaps_out" label:@"Gap at the screen edge"]],
-        @[[self label:@"Borders:"], [self check:@"Draw a coloured border around windows" option:"hyprmac:borders"]],
-        @[[self label:@"Border width:"], [self gap:"general:border_size" label:@"Border width"]],
         @[[self label:@"Layout:"], [self popup:@[@[@"Dwindle (split the focused window)", @"dwindle"], @[@"Master (one main window, a stack beside it)", @"master"], @[@"Scrolling (columns that scroll sideways)", @"scrolling"], @[@"Monocle (one window at a time)", @"monocle"]] option:"general:layout" label:@"Layout"]],
         @[[self label:@"Dwindle:"], [self check:@"Splits keep their direction when resized" option:"dwindle:preserve_split"]],
         @[[self label:@"New windows open:"], [self popup:@[@[@"On the mouse’s side", @"0"], @[@"Left or above", @"1"], @[@"Right or below", @"2"]] option:"dwindle:force_split" label:@"New windows open"]],
@@ -244,6 +242,74 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
         @[[self label:@"Master is on the:"], [self popup:@[@[@"Left", @"left"], @[@"Right", @"right"], @[@"Top", @"top"], @[@"Bottom", @"bottom"], @[@"Center", @"center"]] option:"master:orientation" label:@"Master side"]],
         @[[self label:@"New windows become:"], [self popup:@[@[@"The master", @"master"], @[@"Part of the stack", @"slave"]] option:"master:new_status" label:@"New windows become"]],
     ]];
+}
+
+- (NSColorWell*)well:(NSString*)label {
+    NSColorWell* w = [NSColorWell new];
+    w.accessibilityLabel = label;
+    [w.widthAnchor constraintEqualToConstant:46].active  = YES;
+    [w.heightAnchor constraintEqualToConstant:24].active = YES;
+    return w;
+}
+- (NSView*)bordersTab {
+    __weak HMSettings* me = self;
+    static const char *ACTIVE = "general:col.active_border", *INACTIVE = "general:col.inactive_border";
+    NSColorWell* first  = [self well:@"Active window colour"];
+    NSColorWell* second = [self well:@"Second colour of the active window"];
+    NSColorWell* rest   = [self well:@"Colour of other windows"];
+    NSButton*    blend  = [NSButton checkboxWithTitle:@"Blend into" target:nil action:nil];
+    auto text = [](NSColor* c) {
+        c = [c colorUsingColorSpace:NSColorSpace.sRGBColorSpace] ?: NSColor.whiteColor;
+        auto n = [](double v) { return (int)std::lround(std::clamp(v, 0.0, 1.0) * 255); };
+        return std::format("rgba({:02x}{:02x}{:02x}{:02x})", n(c.redComponent), n(c.greenComponent), n(c.blueComponent), n(c.alphaComponent));
+    };
+    auto color = [](uint32_t c) { return [NSColor colorWithSRGBRed:(c >> 16 & 255) / 255.0 green:(c >> 8 & 255) / 255.0 blue:(c & 255) / 255.0 alpha:(c >> 24) / 255.0]; };
+    void (^storeActive)(id) = ^(id) {
+        const Gradient was = parseGradient([me cfg].getStr(ACTIVE));
+        std::string v = text(first.color);
+        if (blend.state == NSControlStateValueOn) v += " " + text(second.color) + std::format(" {:.0f}deg", was.colors.size() > 1 ? was.angle : 45);
+        // stacks have their own colors so change those too
+        [me change:[&](Settings& s) { s.set(ACTIVE, v); s.set("group:col.border_active", v); }];
+    };
+    void (^storeRest)(id) = ^(id) { [me change:[&](Settings& s) { const std::string v = text(rest.color); s.set(INACTIVE, v); s.set("group:col.border_inactive", v); }]; };
+    // the color panel reports every step so wait until it pauses
+    auto serial = std::make_shared<int>(0);
+    auto soon   = [serial](void (^store)(id)) {
+        return ^(id) {
+            const int mine = ++*serial;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (mine == *serial) store(nil); });
+        };
+    };
+    onAction(first, soon(storeActive)); onAction(second, soon(storeActive)); onAction(rest, soon(storeRest));
+    onAction(blend, storeActive);
+    NSButton* reset = [self button:@"Use the Config’s Colours" action:^(id) {
+        [me change:[&](Settings& s) { for (const char* o : {ACTIVE, INACTIVE, "group:col.border_active", "group:col.border_inactive", "hyprmac:border_colors"}) s.unset(o); }];
+    }];
+    [_refreshers addObject:^{
+        const bool own = [me cfg].getStr("hyprmac:border_colors") != "wallpaper";
+        const auto on  = parseGradient([me cfg].getStr(ACTIVE)).colors, off = parseGradient([me cfg].getStr(INACTIVE)).colors;
+        // leave the one being picked alone
+        if (!first.active && !on.empty()) first.color = color(on[0]);
+        if (!second.active && !on.empty()) second.color = color(on.back());
+        if (!rest.active && !off.empty()) rest.color = color(off[0]);
+        blend.state    = on.size() > 1 ? NSControlStateValueOn : NSControlStateValueOff;
+        first.enabled  = rest.enabled = blend.enabled = own;
+        second.enabled = own && on.size() > 1;
+        if (!own) for (NSColorWell* w in @[first, second, rest]) [w deactivate];
+    }];
+    NSView* none = NSGridCell.emptyContentView;
+    NSView* v = [self form:@[
+        @[[self label:@"Borders:"], [self check:@"Draw a coloured border around windows" option:"hyprmac:borders"]],
+        @[[self label:@"Border width:"], [self gap:"general:border_size" label:@"Border width"]],
+        @[[self label:@"Colours:"], [self popup:@[@[@"Choose them here", @"config"], @[@"Match the wallpaper", @"wallpaper"]] option:"hyprmac:border_colors" label:@"Border colours"]],
+        @[none, [self hint:@"Matching picks the strongest colours of your wallpaper, for each display on its own, and follows along when you change it."]],
+        @[[self label:@"Active window:"], [NSStackView stackViewWithViews:@[first, blend, second]]],
+        @[[self label:@"Other windows:"], rest],
+        @[none, reset],
+    ]];
+    NSGridView* g = (NSGridView*)v.subviews.firstObject;
+    for (NSInteger i : {4, 5}) { [g rowAtIndex:i].rowAlignment = NSGridRowAlignmentNone; [g rowAtIndex:i].yPlacement = NSGridCellPlacementCenter; }
+    return v;
 }
 
 // f is next and b is previous
@@ -414,12 +480,13 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 - (void)build {
     NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 720, 690) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
     w.title              = @"hyprmac Settings";
+    NSColorPanel.sharedColorPanel.showsAlpha = YES;
     w.releasedWhenClosed = NO;
     w.delegate           = self;
     w.level              = NSFloatingWindowLevel; // stay above the tiles
     w.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
     NSTabView* tabs = [NSTabView new];
-    for (NSArray* t in @[@[@"General", [self generalTab]], @[@"Stacking", [self stackingTab]], @[@"Animations", [self animationsTab]], @[@"Keybindings", [self bindsTab]], @[@"Apps", [self rulesTab]]]) {
+    for (NSArray* t in @[@[@"General", [self generalTab]], @[@"Borders", [self bordersTab]], @[@"Stacking", [self stackingTab]], @[@"Animations", [self animationsTab]], @[@"Keybindings", [self bindsTab]], @[@"Apps", [self rulesTab]]]) {
         NSTabViewItem* i = [[NSTabViewItem alloc] initWithIdentifier:t[0]];
         i.label = t[0];
         i.view  = t[1];

@@ -46,6 +46,10 @@ std::optional<uint32_t> parseColor(const std::string& s);
 Gradient                parseGradient(const std::string& s);
 std::string             to_string(const Gradient& g);
 
+// border colors picked from a picture given as 0xRRGGBB
+struct PictureColors { Gradient active, inactive; };
+PictureColors colorsFrom(const std::vector<uint32_t>& pixels);
+
 // colored border around a window
 struct Border {
     WindowID id = 0;
