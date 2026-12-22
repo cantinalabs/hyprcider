@@ -1017,7 +1017,8 @@ static void testIPC(const char* hyprctlPath) {
     CHECK(run(hc + " -j --batch 'dispatch workspace 1 ; activeworkspace'").find("\"id\": 1") != std::string::npos);
     CHECK(run(hc + " -j monitors").find("\"name\": \"eDP-1\"") != std::string::npos);
     CHECK(run(hc + " binds").find("dispatcher: togglesplit") != std::string::npos);
-    CHECK(run(hc + " version").starts_with("Hyprland 0.54.0 "));
+    CHECK(run(hc + " version").starts_with("Hyprland 0.54.0 ") && run(hc + " version").contains("Hyprcider " HM_VERSION " for macOS"));
+    CHECK(run(hc + " -j version").contains("\"Hyprcider " HM_VERSION " for macOS\""));
     CHECK(run(hc + " -j instances").find(ipc.signature()) != std::string::npos);
     CHECK(run(hc + " rollinglog").find("IPC at") != std::string::npos);
     CHECK(run(hc + " dispatch nonsense").starts_with("Invalid dispatcher"));

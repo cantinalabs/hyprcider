@@ -478,7 +478,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 }
 
 - (void)build {
-    NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 720, 690) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
+    NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 720, 710) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
     w.title              = @"Hyprcider Settings";
     NSColorPanel.sharedColorPanel.showsAlpha = YES;
     w.releasedWhenClosed = NO;
@@ -499,6 +499,12 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
         const std::string p = [me cfg].path();
         where.stringValue = [NSString stringWithFormat:@"Changes apply at once. They are kept in hyprcider-settings.conf, on top of %@, which is never edited.", ns(p).lastPathComponent];
     }];
+    NSTextField* version = [self hint:@"Hyprcider " HM_VERSION];
+    version.selectable   = YES;
+    NSStackView* info    = [NSStackView stackViewWithViews:@[where, version]];
+    info.orientation     = NSUserInterfaceLayoutOrientationVertical;
+    info.alignment       = NSLayoutAttributeLeading;
+    info.spacing         = 3;
     NSButton* undo = [self button:@"Undo All Changes…" action:^(id) { [me undoAll]; }];
     [_refreshers addObject:^{ undo.enabled = !Settings(Settings::pathFor([me cfg].path())).empty(); }];
     NSButton* coffee = [self button:@"Buy Me a Coffee" action:^(id) { openCoffee(); }];
@@ -506,14 +512,14 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     coffee.imagePosition = NSImageLeading;
     coffee.toolTip       = @HM_COFFEE_URL;
     NSStackView* right = [NSStackView stackViewWithViews:*HM_COFFEE_URL ? @[coffee, undo] : @[undo]];
-    for (NSView* x in @[tabs, where, right]) { x.translatesAutoresizingMaskIntoConstraints = NO; [w.contentView addSubview:x]; }
+    for (NSView* x in @[tabs, info, right]) { x.translatesAutoresizingMaskIntoConstraints = NO; [w.contentView addSubview:x]; }
     NSView* c = w.contentView;
     [NSLayoutConstraint activateConstraints:@[
         [tabs.topAnchor constraintEqualToAnchor:c.topAnchor constant:12], [tabs.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:14],
-        [tabs.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-14], [right.topAnchor constraintEqualToAnchor:tabs.bottomAnchor constant:12],
-        [right.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-20], [right.bottomAnchor constraintEqualToAnchor:c.bottomAnchor constant:-16],
-        [where.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:20], [where.centerYAnchor constraintEqualToAnchor:right.centerYAnchor],
-        [where.trailingAnchor constraintLessThanOrEqualToAnchor:right.leadingAnchor constant:-12]]];
+        [tabs.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-14], [info.topAnchor constraintEqualToAnchor:tabs.bottomAnchor constant:10],
+        [right.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-20], [info.bottomAnchor constraintEqualToAnchor:c.bottomAnchor constant:-12],
+        [info.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:20], [right.centerYAnchor constraintEqualToAnchor:info.centerYAnchor],
+        [info.trailingAnchor constraintLessThanOrEqualToAnchor:right.leadingAnchor constant:-12]]];
     self.window = w;
     [w center];
 }

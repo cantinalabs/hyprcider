@@ -63,6 +63,8 @@ cmake --install build --prefix ~/.local/opt/hyprcider
 Keep that folder together: Hyprcider uses the files next to it. For `hyprctl` in your
 own shell, add the folder to your `PATH`.
 
+The version is at the bottom of the settings window, and `hyprcider --version` prints it.
+
 **Updating:** pull, build and install again, then restart Hyprcider. macOS ties the Accessibility
 permission to the exact build, so after an update remove Hyprcider from the Accessibility list and allow it again.
 
@@ -608,7 +610,7 @@ Hyprcider never changes SIP, and turning SIP off lowers your Mac's protection. S
 
 Contributions are welcome and issues are open.
 
-**Found a bug, or something that behaves differently from Hyprland?** Please open an issue with your macOS version, what you did, what
+**Found a bug, or something that behaves differently from Hyprland?** Please open an issue with your Hyprcider and macOS versions, what you did, what
 you expected, the output of `hyprctl systeminfo` and `hyprctl rollinglog`, and the part of your config it is about. The log can name
 your apps, commands and folders, so read it before posting.
 

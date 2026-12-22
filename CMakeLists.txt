@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(hyprcider VERSION 0.1.0 LANGUAGES C CXX)
+project(hyprcider VERSION 0.0.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,6 +52,7 @@ file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/DefaultConfig.inc CONTENT "R
 add_library(hyprcider_core STATIC ${CORE_SRC})
 target_include_directories(hyprcider_core PUBLIC src third_party/hyprland-values PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(hyprcider_core PUBLIC hyprlang lua55 ${CMAKE_DL_LIBS})
+target_compile_definitions(hyprcider_core PUBLIC HM_VERSION="${PROJECT_VERSION}")
 target_compile_options(hyprcider_core PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 find_package(Threads REQUIRED)
 target_link_libraries(hyprcider_core PUBLIC Threads::Threads)

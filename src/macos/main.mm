@@ -107,8 +107,9 @@ int main(int argc, char** argv) {
             if ((a == "-c" || a == "--config") && i + 1 < argc) { o.cfgPath = argv[++i]; o.ownPath = true; }
             else if (a == "--only-pid" && i + 1 < argc) o.onlyPids.insert(std::atoi(argv[++i]));
             else if (a == "-v" || a == "--verbose") g_logLevel = LogLevel::Trace;
+            else if (a == "--version") { std::puts("Hyprcider " HM_VERSION); return 0; }
             else if (a == "-h" || a == "--help") {
-                std::puts("hyprcider [-c PATH] [-v] [--only-pid PID]\n  Tiles macOS windows from your Hyprland config.\n  Default: ~/.config/hypr/hyprland.lua, else ~/.config/hypr/hyprland.conf\n  --only-pid: manage just this app's windows, to try something out (repeatable)");
+                std::puts("hyprcider [-c PATH] [-v] [--only-pid PID] [--version]\n  Tiles macOS windows from your Hyprland config.\n  Default: ~/.config/hypr/hyprland.lua, else ~/.config/hypr/hyprland.conf\n  --only-pid: manage just this app's windows, to try something out (repeatable)");
                 return 0;
             }
         }
