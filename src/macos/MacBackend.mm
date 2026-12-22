@@ -755,8 +755,8 @@ std::pair<double, double> MacBackend::cursorPos() {
 }
 
 void MacBackend::quit() {
-    shutdown();
-    exit(0);
+    // a moment later, so that `hyprctl dispatch exit` gets its answer first
+    after(50, [this] { shutdown(); exit(0); });
 }
 
 // ------------------------------------------------------------------ Hyprland's red error bar and notifications
