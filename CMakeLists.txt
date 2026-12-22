@@ -64,6 +64,7 @@ target_compile_options(hyprctl PRIVATE -Wall -Wextra)
 enable_testing()
 add_executable(hyprmac_tests tests/main.cpp)
 target_link_libraries(hyprmac_tests PRIVATE hyprmac_core)
+add_test(NAME readme_config COMMAND sh ${CMAKE_SOURCE_DIR}/tests/readme.sh ${CMAKE_SOURCE_DIR})
 add_test(NAME core WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests COMMAND hyprmac_tests $<TARGET_FILE:hyprctl>)
 
 # ---------------------------------------------------------------- macOS daemon + Dock payload
@@ -89,6 +90,12 @@ if(APPLE)
   endforeach()
 
   add_test(NAME linux_commands COMMAND sh ${CMAKE_SOURCE_DIR}/tests/linux.sh ${CMAKE_BINARY_DIR}/linux)
+
+  # cmake --install build --prefix DIR: one folder that can live anywhere
+  install(TARGETS hyprmac hyprctl RUNTIME DESTINATION .)
+  install(TARGETS hyprlang LIBRARY DESTINATION .)
+  install(DIRECTORY ${CMAKE_BINARY_DIR}/linux DESTINATION . USE_SOURCE_PERMISSIONS)
+  install(FILES LICENSE NOTICE.md DESTINATION .)
 
   # Injected into Dock (SIP partly off). Dock is arm64e on Apple Silicon.
   add_library(hyprmac-sa SHARED src/sa/payload.mm)

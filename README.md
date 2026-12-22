@@ -1,68 +1,628 @@
 # hyprmac
 
-Hyprland's tiling, config and IPC on macOS. Point it at your `hyprland.lua`
-(Hyprland 0.57+) or `hyprland.conf` (older Hyprland) and your Mac apps tile with dwindle or master, your binds work, `hyprctl` and
-`.socket2.sock` scripts work, and window moves animate along your own
-animations, curves and springs.
+[Hyprland](https://hypr.land)'s tiling, keybindings, config and `hyprctl` on macOS.
 
-This is **prototype M0** from the "Hyprland on macOS plan": tiling only, with
-the macOS menu bar, Dock and Spotlight standing in for Waybar, Rofi and the rest.
+Bring your `hyprland.lua` or `hyprland.conf` and your Mac windows tile the way
+your Linux ones do. No config yet? hyprmac writes Hyprland's default one and a
+guide walks you through the rest. It works with **System Integrity Protection on**.
 
-Works with SIP fully on. What still needs SIP partly off is listed under
-[Limits on macOS](#limits-on-macos).
+> hyprmac is an independent project. It isn't made or endorsed by the Hyprland developers.
 
-## What's in M0
+- [Features](#features)
+- [Installation](#installation)
+- [First launch](#first-launch)
+- [Default keybindings](#default-keybindings)
+- [Configuration](#configuration)
+- [Default hyprland.lua](#default-hyprlandlua)
+- [Stacking windows](#stacking-windows)
+- [Workspaces and macOS Desktops](#workspaces-and-macos-desktops)
+- [Scripting with hyprctl](#scripting-with-hyprctl)
+- [What carries over from Linux](#what-carries-over-from-linux)
+- [Limits on macOS](#limits-on-macos)
+- [Troubleshooting](#troubleshooting)
+- [Contributing](#contributing)
 
-| Area | State |
+## Features
+
+- **Tiling that never leaves a hole.** Dwindle, master, scrolling and monocle layouts, per workspace if you like.
+- **Your config, unchanged.** `hyprland.lua` with Hyprland's Lua API (objects, queries, events, timers), or
+  `hyprland.conf` read by Hyprland's own parser. It reloads when you save it, with the red error bar.
+- **Your keybindings.** All bind flags, submaps, mouse binds, key chords, long presses.
+- **Mouse.** Super + left drag rearranges windows, Super + right drag resizes them, and focus follows the pointer.
+- **Animations** with your curves and springs, that change course when you do.
+- **Coloured borders**, gradients included.
+- **Stacking.** Drop windows on one another by the title bar and switch between them like tabs. Optional.
+- **Window and workspace rules**, matched on Linux class names too: a rule for `firefox` finds Firefox.app.
+- **`hyprctl`, its JSON and the event socket**, so scripts keep working.
+- **Settings without code**, from the menu bar icon: Super key, gaps, borders, layouts, animations, keybindings, apps.
+
+## Installation
+
+You need:
+
+- macOS 26. Older versions back to 14 may work, but haven't been tested.
+- Xcode 16 or newer, or its command line tools (`xcode-select --install`)
+- CMake 3.24 or newer (`brew install cmake`)
+
+Clone this repository, then in its folder:
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure   # optional
+./build/hyprmac
+```
+
+To keep it somewhere permanent, install it into a folder of its own:
+
+```sh
+cmake --install build --prefix ~/.local/opt/hyprmac
+~/.local/opt/hyprmac/hyprmac
+```
+
+Keep that folder together: hyprmac uses the files next to it. For `hyprctl` in your
+own shell, add the folder to your `PATH`.
+
+**Updating:** pull, build and install again, then restart hyprmac. macOS ties the Accessibility
+permission to the exact build, so after an update remove hyprmac from the Accessibility list and allow it again.
+
+**Uninstalling:** quit hyprmac, turn off *Open hyprmac at login* in its settings first, then delete its folder.
+What it may have left behind: `~/Library/LaunchAgents/local.hyprmac.login.plist`, `~/Library/Logs/hyprmac.log`,
+`~/Library/Logs/hyprmac/`, and `hyprmac-settings.conf` and `.hyprmac-welcome-done` in `~/.config/hypr`.
+
+## First launch
+
+A guide opens and takes you through:
+
+1. **Accessibility.** macOS only lets an app move other apps' windows once you allow it in System Settings >
+   Privacy & Security > Accessibility. Started from a terminal, the permission belongs to that terminal app.
+2. **Your Super key.** Command, Control or Option. The guide shows which Mac shortcuts each one costs you with *your* config.
+3. **The shortcuts to know**, read from your config.
+4. **Choices:** open at login, stacking, focus follows the mouse, borders, animations.
+5. **macOS settings that get in the way**, such as Stage Manager. hyprmac tells you about them and doesn't change them.
+
+The guide is also in the menu bar icon's menu, along with Settings, Reload Config and Quit.
+Quitting leaves your windows where they are and brings back those on hidden workspaces.
+
+To try hyprmac on one app and leave the rest alone: `./build/hyprmac --only-pid PID`.
+
+## Default keybindings
+
+These are Hyprland's. Super is Command unless you choose another key.
+
+| Keys | What it does |
 |---|---|
-| `hyprland.lua` (Hyprland 0.57+) on Lua 5.5 | `hl.config`, `hl.bind` (any Lua function or `hl.dsp.*` dispatcher), `hl.define_submap`, `hl.curve` (beziers and springs), `hl.animation`, `hl.window_rule`, `hl.env`, `hl.exec_cmd`, `hl.on("hyprland.start")`, `hl.load`, `require`; `hyprctl dispatch 'hl.dsp...'`. Other `hl.*` calls load and do nothing yet, with a warning |
-| `hyprland.conf` through Hyprland's own parser (hyprlang 0.6.8) | All 406 Hyprland 0.56 and 0.57 options known; `source=`, variables, categories, `device{}`, `windowrule{}` blocks |
-| Binds | `bind` + all flags (`e l r n m t i d o`), `unbind`, submaps; SUPER = Cmd (or Option/Control) |
-| Layouts | dwindle (split ratio, preserve_split, force_split, togglesplit, swapsplit, resizeactive) and master (mfact, orientations, add/remove master, swap/cycle/roll) |
-| Workspaces | emulated like AeroSpace: numbered, named, `e+1`/`previous`, special workspaces. Each macOS Desktop has its own |
-| Window rules | 0.53+ `windowrule` syntax and `windowrulev2`; Linux class names (`kitty`, `firefox`, `code`...) match the Mac apps |
-| IPC | `.socket.sock` with Hyprland's request grammar and JSON, `.socket2.sock` events, a compatible `hyprctl` |
-| Feel at home | red config error bar, live reload on save, `exec, firefox` opens Firefox.app, Linux-only `exec-once` lines (waybar, rofi, hyprpaper...) skipped with a warning |
-| Animations | your curves and springs for moves, resizes, opening windows and workspace switches, through Accessibility (SIP on), retargeted mid-flight. With the Dock payload (SIP partly off) also `live` and `snapshot` |
-| Mouse | SUPER + left drag moves, SUPER + right drag resizes, tiled or floating (`hl.dsp.window.drag()/resize()`, `bindm`); wheel binds; `input:follow_mouse` |
-| Settings | menu bar icon > Settings…: Super key, gaps, layouts, animations, keybindings, app rules. Saved in `hyprmac-settings.conf` on top of your config, which is never edited |
-| First start | with no config, Hyprland's example `hyprland.lua` is written to `~/.config/hypr`, keybindings included |
+| Super + Q | Open a terminal (kitty, or the terminal app you have) |
+| Super + C | Close the window |
+| Super + E | Open Finder |
+| Super + R | Open the app launcher |
+| Super + V | Float the window, or tile it again |
+| Super + J | Turn the split |
+| Super + P | Pseudo-tile: keep the window's own size inside its tile |
+| Super + arrow keys | Move the focus |
+| Super + 1 … 0 | Go to workspace 1 … 10 |
+| Super + Shift + 1 … 0 | Take the window to workspace 1 … 10 |
+| Super + S | Show or hide the scratchpad |
+| Super + Shift + S | Put the window in the scratchpad |
+| Super + scroll | Next or previous workspace |
+| Super + left drag | Rearrange windows |
+| Super + right drag | Resize windows |
+| Super + M | Quit hyprmac |
 
-Not there yet: borders, rounding, dimming and shadows, groups, the scrolling layout, gestures,
-multi-monitor rules from `monitor=`, `hl.on` events other than start, `hl.get_*` queries, `hl.timer`.
-`hyprctl dispatch` accepts the group dispatchers and a few others without doing anything.
+With Command as Super, these win over the Mac's own Command + C, V, Q, M and so on while hyprmac runs.
+Choose Control or Option in Settings to keep those.
+
+## Configuration
+
+hyprmac reads the first of these it finds:
+
+1. `~/.config/hypr/hyprland.lua` (current Hyprland)
+2. `~/.config/hypr/hyprland.conf` (older Hyprland)
+
+or the file you name with `-c PATH`. The [Hyprland wiki](https://wiki.hypr.land) describes everything they can hold.
+
+**The settings window** never edits your config. Its changes go to `hyprmac-settings.conf` next to it and apply on top.
+*Undo All Changes* removes them.
+
+**Mac-only options** live under `hyprmac`, a category Hyprland doesn't have. Guard them so the same file still loads on Linux:
+
+```lua
+if tostring(hl.version()):find("hyprmac") then
+    hl.config({ hyprmac = {
+        super_key          = "cmd",   -- "cmd", "ctrl" or "option"
+        title_bar_stacking = false,   -- stack windows by dropping one on another by its title bar
+        borders            = true,    -- draw general.border_size and its colours
+    } })
+end
+```
+
+## Default hyprland.lua
+
+With no config, hyprmac writes this file to `~/.config/hypr/hyprland.lua`, with a few lines about the Super key above it.
+It is Hyprland's own example config (BSD-3-Clause), unchanged, and also in [`examples/hyprland.lua`](examples/hyprland.lua).
+
+<details>
+<summary>Show the whole file</summary>
+
+```lua
+-- This is an example Hyprland Lua config file.
+-- Refer to the wiki for more information.
+-- https://wiki.hypr.land/configuring/
+
+-- Please note not all available settings / options are set here.
+-- For a full list, see the wiki
+
+-- You can (and should!!) split this configuration into multiple files
+-- Create your files separately and then require them like this:
+-- require("myColors")
+
+
+------------------
+---- MONITORS ----
+------------------
+
+-- See https://wiki.hypr.land/configuring/core/monitors/
+hl.monitor({
+    output   = "",
+    mode     = "preferred",
+    position = "auto",
+    scale    = "auto",
+})
+
+
+---------------------
+---- MY PROGRAMS ----
+---------------------
+
+-- Set programs that you use
+local terminal    = "kitty"
+local fileManager = "dolphin"
+local menu        = "hyprlauncher"
+
+
+-------------------
+---- AUTOSTART ----
+-------------------
+
+-- See https://wiki.hypr.land/configuring/core/autostart/
+
+-- Autostart necessary processes (like notifications daemons, status bars, etc.)
+-- Or execute your favorite apps at launch like this:
+--
+-- hl.on("hyprland.start", function () 
+--   hl.exec_cmd(terminal)
+--   hl.exec_cmd("nm-applet")
+--   hl.exec_cmd("waybar & hyprpaper & firefox")
+-- end)
+
+
+-------------------------------
+---- ENVIRONMENT VARIABLES ----
+-------------------------------
+
+-- See https://wiki.hypr.land/configuring/core/environment-variables/
+
+hl.env("XCURSOR_SIZE", "24")
+hl.env("HYPRCURSOR_SIZE", "24")
+
+
+-----------------------
+----- PERMISSIONS -----
+-----------------------
+
+-- See https://wiki.hypr.land/configuring/core/advanced-configuration/permissions/
+-- Please note permission changes here require a Hyprland restart and are not applied on-the-fly
+-- for security reasons
+
+-- hl.config({
+--   ecosystem = {
+--     enforce_permissions = true,
+--   },
+-- })
+
+-- hl.permission("/usr/(bin|local/bin)/grim", "screencopy", "allow")
+-- hl.permission("/usr/(lib|libexec|lib64)/xdg-desktop-portal-hyprland", "screencopy", "allow")
+-- hl.permission("/usr/(bin|local/bin)/hyprpm", "plugin", "allow")
+
+
+-----------------------
+---- LOOK AND FEEL ----
+-----------------------
+
+-- Refer to https://wiki.hypr.land/configuring/core/config-options/
+hl.config({
+    general = {
+        gaps_in  = 5,
+        gaps_out = 20,
+
+        border_size = 2,
+
+        col = {
+            active_border   = { colors = {"rgba(33ccffee)", "rgba(00ff99ee)"}, angle = 45 },
+            inactive_border = "rgba(595959aa)",
+        },
+
+        -- Set to true to enable resizing windows by clicking and dragging on borders and gaps
+        resize_on_border = false,
+
+        -- Please see https://wiki.hypr.land/configuring/extra/tearing/ before you turn this on
+        allow_tearing = false,
+
+        layout = "dwindle",
+    },
+
+    decoration = {
+        rounding       = 10,
+        rounding_power = 2,
+
+        -- Change transparency of focused and unfocused windows
+        active_opacity   = 1.0,
+        inactive_opacity = 1.0,
+
+        shadow = {
+            enabled      = true,
+            range        = 4,
+            render_power = 3,
+            color        = 0xee1a1a1a,
+        },
+
+        blur = {
+            enabled   = true,
+            size      = 3,
+            passes    = 1,
+            vibrancy  = 0.1696,
+        },
+    },
+
+    animations = {
+        enabled = true,
+    },
+})
+
+-- Default curves and animations, see https://wiki.hypr.land/configuring/core/animations/
+hl.curve("easeOutQuint",   { type = "bezier", points = { {0.23, 1},    {0.32, 1}    } })
+hl.curve("easeInOutCubic", { type = "bezier", points = { {0.65, 0.05}, {0.36, 1}    } })
+hl.curve("linear",         { type = "bezier", points = { {0, 0},       {1, 1}       } })
+hl.curve("almostLinear",   { type = "bezier", points = { {0.5, 0.5},   {0.75, 1}    } })
+hl.curve("quick",          { type = "bezier", points = { {0.15, 0},    {0.1, 1}     } })
+
+-- Default springs
+hl.curve("easy",           { type = "spring", mass = 1, stiffness = 238.1191, damping = 24.21279333 })
+
+hl.animation({ leaf = "global",        enabled = true,  speed = 10,   bezier = "default" })
+hl.animation({ leaf = "border",        enabled = true,  speed = 5.39, bezier = "easeOutQuint" })
+hl.animation({ leaf = "windows",       enabled = true,  speed = 4.79, spring = "easy" })
+hl.animation({ leaf = "windowsIn",     enabled = true,  speed = 4.1,  spring = "easy",         style = "popin 87%" })
+hl.animation({ leaf = "windowsOut",    enabled = true,  speed = 1.49, bezier = "linear",       style = "popin 87%" })
+hl.animation({ leaf = "fadeIn",        enabled = true,  speed = 1.73, bezier = "almostLinear" })
+hl.animation({ leaf = "fadeOut",       enabled = true,  speed = 1.46, bezier = "almostLinear" })
+hl.animation({ leaf = "fade",          enabled = true,  speed = 3.03, bezier = "quick" })
+hl.animation({ leaf = "layers",        enabled = true,  speed = 3.81, bezier = "easeOutQuint" })
+hl.animation({ leaf = "layersIn",      enabled = true,  speed = 4,    bezier = "easeOutQuint", style = "fade" })
+hl.animation({ leaf = "layersOut",     enabled = true,  speed = 1.5,  bezier = "linear",       style = "fade" })
+hl.animation({ leaf = "fadeLayersIn",  enabled = true,  speed = 1.79, bezier = "almostLinear" })
+hl.animation({ leaf = "fadeLayersOut", enabled = true,  speed = 1.39, bezier = "almostLinear" })
+hl.animation({ leaf = "workspaces",    enabled = true,  speed = 1.94, bezier = "almostLinear", style = "fade" })
+hl.animation({ leaf = "workspacesIn",  enabled = true,  speed = 1.21, bezier = "almostLinear", style = "fade" })
+hl.animation({ leaf = "workspacesOut", enabled = true,  speed = 1.94, bezier = "almostLinear", style = "fade" })
+hl.animation({ leaf = "zoomFactor",    enabled = true,  speed = 7,    bezier = "quick" })
+
+-- Ref https://wiki.hypr.land/configuring/core/rules/workspace-rules/
+-- "Smart gaps" / "No gaps when only"
+-- uncomment all if you wish to use that.
+-- hl.workspace_rule({ workspace = "w[tv1]", gaps_out = 0, gaps_in = 0 })
+-- hl.workspace_rule({ workspace = "f[1]",   gaps_out = 0, gaps_in = 0 })
+-- hl.window_rule({
+--     name  = "no-gaps-wtv1",
+--     match = { float = false, workspace = "w[tv1]" },
+--     border_size = 0,
+--     rounding    = 0,
+-- })
+-- hl.window_rule({
+--     name  = "no-gaps-f1",
+--     match = { float = false, workspace = "f[1]" },
+--     border_size = 0,
+--     rounding    = 0,
+-- })
+
+-- See https://wiki.hypr.land/configuring/layouts/dwindle-layout/ for more
+hl.config({
+    dwindle = {
+        preserve_split = true, -- You probably want this
+    },
+})
+
+-- See https://wiki.hypr.land/configuring/layouts/master-layout/ for more
+hl.config({
+    master = {
+        new_status = "master",
+    },
+})
+
+-- See https://wiki.hypr.land/configuring/layouts/scrolling-layout/ for more
+hl.config({
+    scrolling = {
+        fullscreen_on_one_column = true,
+    },
+})
+
+----------------
+----  MISC  ----
+----------------
+
+hl.config({
+    misc = {
+        force_default_wallpaper = -1,    -- Set to 0 or 1 to disable the anime mascot wallpapers
+        disable_hyprland_logo   = false, -- If true disables the random hyprland logo / anime girl background. :(
+    },
+})
+
+
+----------------
+---- LAYERS ----
+----------------
+
+hl.config({
+    layers = {
+        allow_new_top_layers_over_existing_fullscreen = true, -- Set to false to make newly mapped top layers render below existing covering fullscreen window
+    },
+})
+
+
+---------------
+---- INPUT ----
+---------------
+
+hl.config({
+    input = {
+        kb_layout  = "us",
+        kb_variant = "",
+        kb_model   = "",
+        kb_options = "",
+        kb_rules   = "",
+
+        follow_mouse = 1,
+
+        sensitivity = 0, -- -1.0 - 1.0, 0 means no modification.
+
+        touchpad = {
+            natural_scroll = false,
+        },
+    },
+})
+
+hl.gesture({
+    fingers = 3,
+    direction = "horizontal",
+    action = "workspace"
+})
+
+-- Example per-device config
+-- See https://wiki.hypr.land/configuring/core/devices/ for more
+hl.device({
+    name        = "epic-mouse-v1",
+    sensitivity = -0.5,
+})
+
+
+---------------------
+---- KEYBINDINGS ----
+---------------------
+
+local mainMod = "SUPER" -- Sets "Windows" key as main modifier
+
+-- Example binds, see https://wiki.hypr.land/configuring/core/binds/ for more
+hl.bind(mainMod .. " + Q", hl.dsp.exec_cmd(terminal))
+local closeWindowBind = hl.bind(mainMod .. " + C", hl.dsp.window.close())
+-- closeWindowBind:set_enabled(false)
+hl.bind(mainMod .. " + M", hl.dsp.exec_cmd("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch 'hl.dsp.exit()'"))
+hl.bind(mainMod .. " + E", hl.dsp.exec_cmd(fileManager))
+hl.bind(mainMod .. " + V", hl.dsp.window.float({ action = "toggle" }))
+hl.bind(mainMod .. " + R", hl.dsp.exec_cmd(menu))
+hl.bind(mainMod .. " + P", hl.dsp.window.pseudo())
+hl.bind(mainMod .. " + J", hl.dsp.layout("togglesplit"))    -- dwindle only
+
+-- Move focus with mainMod + arrow keys
+hl.bind(mainMod .. " + left",  hl.dsp.focus({ direction = "left" }))
+hl.bind(mainMod .. " + right", hl.dsp.focus({ direction = "right" }))
+hl.bind(mainMod .. " + up",    hl.dsp.focus({ direction = "up" }))
+hl.bind(mainMod .. " + down",  hl.dsp.focus({ direction = "down" }))
+
+-- Switch workspaces with mainMod + [0-9]
+-- Move active window to a workspace with mainMod + SHIFT + [0-9]
+for i = 1, 10 do
+    local key = i % 10 -- 10 maps to key 0
+    hl.bind(mainMod .. " + " .. key,             hl.dsp.focus({ workspace = i}))
+    hl.bind(mainMod .. " + SHIFT + " .. key,     hl.dsp.window.move({ workspace = i }))
+end
+
+-- Example special workspace (scratchpad)
+hl.bind(mainMod .. " + S",         hl.dsp.workspace.toggle_special("magic"))
+hl.bind(mainMod .. " + SHIFT + S", hl.dsp.window.move({ workspace = "special:magic" }))
+
+-- Scroll through existing workspaces with mainMod + scroll
+hl.bind(mainMod .. " + mouse_down", hl.dsp.focus({ workspace = "e+1" }))
+hl.bind(mainMod .. " + mouse_up",   hl.dsp.focus({ workspace = "e-1" }))
+
+-- Move/resize windows with mainMod + LMB/RMB and dragging
+hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
+hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+
+-- Laptop multimedia keys for volume and LCD brightness
+hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"), { locked = true, repeating = true })
+hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"),      { locked = true, repeating = true })
+hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),     { locked = true, repeating = true })
+hl.bind("XF86AudioMicMute",     hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),   { locked = true, repeating = true })
+hl.bind("XF86MonBrightnessUp",  hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%+"),                  { locked = true, repeating = true })
+hl.bind("XF86MonBrightnessDown",hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%-"),                  { locked = true, repeating = true })
+
+-- Requires playerctl
+hl.bind("XF86AudioNext",  hl.dsp.exec_cmd("playerctl next"),       { locked = true })
+hl.bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
+hl.bind("XF86AudioPlay",  hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
+hl.bind("XF86AudioPrev",  hl.dsp.exec_cmd("playerctl previous"),   { locked = true })
+
+
+--------------------------------
+---- WINDOWS AND WORKSPACES ----
+--------------------------------
+
+-- See https://wiki.hypr.land/configuring/core/rules/
+
+-- Example window rules that are useful
+
+local suppressMaximizeRule = hl.window_rule({
+    -- Ignore maximize requests from all apps. You'll probably like this.
+    name  = "suppress-maximize-events",
+    match = { class = ".*" },
+
+    suppress_event = "maximize",
+})
+-- suppressMaximizeRule:set_enabled(false)
+
+hl.window_rule({
+    -- Fix some dragging issues with XWayland
+    name  = "fix-xwayland-drags",
+    match = {
+        class      = "^$",
+        title      = "^$",
+        xwayland   = true,
+        float      = true,
+        fullscreen = false,
+        pin        = false,
+    },
+
+    no_focus = true,
+})
+
+-- Layer rules also return a handle.
+-- local overlayLayerRule = hl.layer_rule({
+--     name  = "no-anim-overlay",
+--     match = { namespace = "^my-overlay$" },
+--     no_anim = true,
+-- })
+-- overlayLayerRule:set_enabled(false)
+
+-- Hyprland-run windowrule
+hl.window_rule({
+    name  = "move-hyprland-run",
+    match = { class = "hyprland-run" },
+
+    move  = "20 monitor_h-120",
+    float = true,
+})
+```
+
+</details>
+
+## Stacking windows
+
+Turn on *Stack windows by dragging their title bar* in Settings, or `hyprmac.title_bar_stacking`. Then, without holding Super:
+
+- Drop a window on the **middle** of another to stack them. They share the tile, with a tab each.
+- Drop it near an **edge** to put it beside that window instead.
+- **Click a tab** to switch, **pull it off** the bar to take the window out, **middle-click** it to close the window.
+
+Stacks are Hyprland's groups, so its dispatchers work on them as well, whether or not title bar stacking is on:
+
+```lua
+hl.bind("SUPER + G",   hl.dsp.group.toggle())
+hl.bind("SUPER + Tab", hl.dsp.group.next())
+```
+
+## Workspaces and macOS Desktops
+
+Workspaces are hyprmac's own, as on Linux: switching is instant and needs no Mission Control. Each macOS Desktop
+has its own workspaces and layout, and windows you open there fill that Desktop only.
+
+## Scripting with hyprctl
+
+```sh
+hyprctl clients -j
+hyprctl dispatch 'hl.dsp.focus({ workspace = 2 })'   # with hyprland.lua
+hyprctl dispatch workspace 2                         # works with either config
+hyprctl getoption general:gaps_in
+hyprctl rollinglog -f
+```
+
+It finds the running hyprmac by itself, and programs hyprmac starts have `HYPRLAND_INSTANCE_SIGNATURE` set. The event socket
+(`.socket2.sock`) is where Hyprland puts it, under `$XDG_RUNTIME_DIR/hypr/`; macOS doesn't set that variable, so hyprmac
+prints the values to export when it starts.
+
+`hyprctl version` reports the Hyprland version your kind of config belongs to, so scripts pick the right syntax.
+hyprmac adds `settings`, and `mac brightness`, `mac lock` and `mac media`.
+
+## What carries over from Linux
+
+| | |
+|---|---|
+| **Works** | Layouts, binds, dispatchers, window rules, workspace rules, special workspaces, groups, animations, borders, submaps, `exec` with `[rules]`, events, `hyprctl` |
+| **Finds the Mac app** | `exec, firefox` opens Firefox.app; `kitty`, `dolphin`, `rofi` open that app or the Mac's equivalent |
+| **Has a stand-in** | `grim`, `slurp`, `hyprshot`, `grimblast`, `swappy`, `hyprpicker`, `wl-copy`, `wl-paste`, `wpctl`, `pactl`, `pamixer`, `brightnessctl`, `playerctl`, `notify-send`, `xdg-open`, `hyprlock`, `rofi -dmenu` and a few more call what macOS has. If you install the real tool, that one is used |
+| **Skipped with a note in the log** | Starting `waybar`, `hyprpaper`, `mako`, `hypridle` and other Linux desktop programs: the menu bar, Dock and Notification Center are there already |
+| **Loads, but does nothing** | `hl.gesture`, `hl.device`, `hl.permission`, `hl.layer_rule`, plugins, layouts written in Lua, `input` settings such as `kb_layout` and `sensitivity`, and a monitor's mode, scale and position. macOS's own settings are in charge of those |
+
+A volume, brightness or play key whose bind does what macOS does with it anyway is left to macOS, so its on-screen display still appears.
 
 ## Limits on macOS
 
-- **Minimum window sizes.** Apps enforce their own minimum, and macOS refuses to go below it even through
-  Accessibility. hyprmac finds out each window's minimum and gives it that much room; if the tiles can't
-  all fit, windows overlap inside the screen, with every title bar reachable. SIP partly off would let a
-  window be *drawn* smaller, which hyprmac doesn't do; the app itself still wouldn't lay out any smaller.
-- **Animations.** Accessibility asks the app to lay itself out again at every size. Apps that keep up are
-  resized every frame. Browsers, terminals and other apps that don't get their new size at once and glide
-  into place. Resizing those smoothly, fading, and closing animations need SIP partly off.
-- **macOS Desktops.** `workspace N` goes to the Desktop that workspace is on, which macOS only does if
-  "When switching to an application, switch to a Space with open windows" is on (System Settings, Desktop
-  & Dock). Sending a window to a workspace on another Desktop needs SIP partly off: drag it over in
-  Mission Control and hyprmac tiles it there.
-- **Workspace slides** only run where no other display is in the way; otherwise workspaces glide up.
-- **SUPER = Cmd** takes over Cmd+C, Cmd+V, Cmd+Q and Cmd+M with Hyprland's default binds. Settings can
-  make Option the Super key instead.
+Some of Hyprland can't be done from outside the window server. hyprmac does the closest thing that works.
 
-## Layout
+**With SIP on**
+
+- **Smallest window sizes.** Apps set their own minimum and macOS won't go below it. hyprmac learns each window's minimum and
+  gives it that room. If the tiles can't all fit, windows overlap inside the screen with every title bar in reach.
+- **Resize animations.** An app has to redraw itself at every size. Those that keep up are resized frame by frame; slower ones
+  (many browsers and terminals) take their new size at once and glide into place.
+- **Opacity, blur, shadows, dimming and rounding** of other apps' windows aren't available, nor are fades and closing animations.
+- **Moving a window to a workspace on another Desktop.** Drag it there in Mission Control and hyprmac tiles it.
+- **Going to a workspace on another Desktop** needs *When switching to an application, switch to a Space with open windows*
+  in System Settings > Desktop & Dock.
+- **Workspace slides** need a free side. With a display next to this one, workspaces glide up instead.
+
+**With SIP partly off** there is an experimental payload for the Dock that animates windows without waiting for the app. It is optional,
+hyprmac never changes SIP, and turning SIP off lowers your Mac's protection. See [docs/TESTING.md](docs/TESTING.md).
+
+## Troubleshooting
+
+- **Nothing tiles, or keys do nothing.** Check Accessibility. If hyprmac is on in the list but was rebuilt since, remove it and allow it again.
+  Password fields and some password managers block shortcuts while they are active; that is macOS's secure input.
+- **A window won't tile.** Dialogs, palettes and windows that can't be resized float, as on Linux. `hyprctl clients` shows what hyprmac sees.
+- **Windows keep jumping.** Turn off Stage Manager and *Drag windows to screen edges to tile*, and quit other window managers.
+- **A window is out of reach.** Quit hyprmac from its menu or with Ctrl-C: every window comes back on screen.
+- **Something in the config has no effect.** `hyprctl configerrors` lists mistakes, `hyprctl rollinglog` what was skipped and why.
+
+## Contributing
+
+Contributions are welcome and issues are open.
+
+**Found a bug, or something that behaves differently from Hyprland?** Please open an issue with your macOS version, what you did, what
+you expected, the output of `hyprctl systeminfo` and `hyprctl rollinglog`, and the part of your config it is about. The log can name
+your apps, commands and folders, so read it before posting.
+
+**Want to change something?** Open a pull request. For anything big, open an issue first so we can agree on the approach.
+
+- Behaviour follows Hyprland. If you're unsure, its source and wiki decide.
+- Logic goes into `src/core`, which knows nothing about macOS and is tested with a fake backend in `tests/main.cpp`.
+  Please add a test for what you fix or add.
+- `ctest --test-dir build` has to pass. The tests move no windows and change no settings.
+- Keep to what works with SIP on. Anything that needs it off has to stay optional.
 
 ```
-src/core/       portable C++23: config, layouts, window manager, IPC, hyprctl handler
-src/macos/      Objective-C++ daemon: Accessibility, event tap, animators, settings window
-src/sa/         payload loaded into Dock (SIP partly off)
-src/hyprctl/    hyprctl-compatible client
-src/common/     frame-timing stats shared by daemon and payload
-third_party/    Lua 5.5 (MIT), hyprlang (LGPL-3.0), hyprutils strings (BSD-3), Hyprland option table (BSD-3)
-tests/          portable tests; examples/hyprland.lua (Hyprland's own) and examples/hyprland.conf are fixtures
-scripts/        load-sa.sh
+src/core/       config, Lua API, layouts, rules, groups, window manager, IPC, hyprctl (portable C++23)
+src/macos/      the app: Accessibility, event tap, animations, borders, settings, welcome guide
+src/linux/      stand-ins for Linux commands
+src/hyprctl/    the hyprctl client
+src/sa/         optional Dock payload (SIP partly off)
+examples/       Hyprland's default config, and an older hyprland.conf
+tests/          what ctest runs
+third_party/    Lua, hyprlang, hyprutils, Hyprland's option table
 ```
 
-## License
+## Licence and thanks
 
-MIT, except `third_party/` (see [NOTICE.md](NOTICE.md)). hyprlang is LGPL-3.0
-and is always built as a shared library.
+hyprmac is [MIT licensed](LICENSE). It includes hyprlang (LGPL-3.0, built as a replaceable shared library), Lua (MIT), and parts of
+hyprutils and Hyprland (BSD-3-Clause); see [NOTICE.md](NOTICE.md).
+
+Thanks to [Hyprland](https://github.com/hyprwm/Hyprland) and its contributors, whose design this follows, and to
+[yabai](https://github.com/koekeishiya/yabai) and [AeroSpace](https://github.com/nikitabobko/AeroSpace) for showing what is possible on macOS.

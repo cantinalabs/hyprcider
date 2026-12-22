@@ -2,8 +2,8 @@
 # Loads hyprmac-sa into Dock so animations, hiding and transforms work.
 #
 # Before this works you have to turn SIP partly off yourself. That is your
-# step, from Recovery; this script never changes SIP or boot settings. The
-# steps are in the plan's "Cost of SIP off" section (Apple Silicon):
+# step, from Recovery; this script never changes SIP or boot settings. On
+# Apple Silicon:
 #   csrutil enable --without fs --without debug --without nvram   (in Recovery)
 #   sudo nvram boot-args=-arm64e_preview_abi                       (then reboot)
 #
