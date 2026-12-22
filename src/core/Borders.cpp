@@ -56,8 +56,19 @@ static Gradient ruleColor(const std::string& in, bool active) {
     return all;
 }
 
-Gradient WindowManager::borderColorOf(const Window& w) const {
-    const bool active = w.id == m_focused;
+std::string to_string(const Gradient& g) {
+    std::string out;
+    for (uint32_t c : g.colors) out += std::format("{:x} ", c);
+    return out + std::format("{:.0f}deg", g.angle);
+}
+
+double WindowManager::borderSizeOf(const Window& w) const {
+    const auto rule = ruleFor(w.workspace).border;
+    return w.borderSize >= 0 ? w.borderSize : rule && !*rule ? 0 : borderOn(w.workspace);
+}
+
+Gradient WindowManager::borderColorOf(const Window& w) const { return borderColorOf(w, w.id == m_focused); }
+Gradient WindowManager::borderColorOf(const Window& w, bool active) const {
     if (!w.borderColor.empty()) if (auto g = ruleColor(w.borderColor, active); !g.colors.empty()) return g;
     std::string key = active ? "general:col.active_border" : "general:col.inactive_border";
     if (auto g = m_groups.find(w.group); g != m_groups.end()) key = std::string("group:col.border_") + (g->second.locked || m_groupsLocked ? "locked_" : "") + (active ? "active" : "inactive");
@@ -68,9 +79,8 @@ void WindowManager::updateBorders() {
     std::vector<Border> want;
     if (m_cfg.getInt("hyprmac:borders"))
         for (auto& [id, w] : m_windows) {
-            const double size = w.borderSize >= 0 ? w.borderSize : borderOn(w.workspace);
-            const auto   rule = ruleFor(w.workspace).border;
-            if (size <= 0 || (w.borderSize < 0 && rule && !*rule) || w.behind || w.away || w.hidden || w.fullscreen == 2 || !(w.pinned || laidOut(w.workspace))) continue;
+            const double size = borderSizeOf(w);
+            if (size <= 0 || w.behind || w.away || w.hidden || w.fullscreen == 2 || !(w.pinned || laidOut(w.workspace))) continue;
             if (Border b{.id = id, .size = size, .color = borderColorOf(w), .outOfSight = !visible(w)}; !b.color.colors.empty()) want.push_back(std::move(b));
         }
     if (want == m_borders) return;

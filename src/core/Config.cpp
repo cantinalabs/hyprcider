@@ -1,3 +1,5 @@
+#include "Backend.hpp"
+#include "Json.hpp"
 #include "Config.hpp"
 #include "WindowManager.hpp"
 #include "Settings.hpp"
@@ -361,7 +363,35 @@ std::array<double, 4> parseGaps(const std::string& in) {
 }
 std::array<double, 4> Config::getGaps(const char* name) const { return parseGaps(getStr(name)); }
 
-std::optional<std::string> Config::describeOption(const std::string& name, bool json) const {
+// Options that are text here and types of their own in Hyprland: gaps and gradients.
+static std::string special(const std::string& name) {
+    if (name == "general:gaps_in" || name == "general:gaps_out" || name == "general:float_gaps") return "css";
+    if (name.starts_with("general:col.") || name.starts_with("group:col.") || name.starts_with("group:groupbar:col.")) return "gradient";
+    return "";
+}
+
+std::string Config::descriptions() const {
+    std::string out;
+    auto one = [&](const char* name, int type, const std::string& standard, bool quoted) {
+        auto* v = m_cfg->getConfigValuePtr(name);
+        if (!v) return;
+        auto a = v->getValue();
+        std::string now = a.type() == typeid(INT) ? std::to_string(std::any_cast<INT>(a)) : a.type() == typeid(FLOAT) ? std::format("{:.2f}", std::any_cast<FLOAT>(a))
+                        : a.type() == typeid(SVector2D) ? std::format("\"{}, {}\"", std::any_cast<SVector2D>(a).x, std::any_cast<SVector2D>(a).y) : jstr(std::any_cast<const char*>(a));
+        out += std::format("{}{{\n    \"value\": \"{}\",\n    \"description\": \"\",\n    \"type\": {},\n    \"flags\": 0,\n    \"data\": {{\n        \"value\": {},\n        \"current\": {},\n        \"explicit\": {}\n    }}\n}}",
+                           out.empty() ? "" : ",\n", name, special(name) == "gradient" ? 7 : type, quoted ? jstr(standard) : standard, now, jbool(v->m_bSetByUser));
+    };
+#define HM_VALUE(kind, name, ...) one(name, kind##_D(__VA_ARGS__));
+#define INT_D(d) 1, std::to_string((INT)(d)), false
+#define FLOAT_D(d) 2, std::format("{:.2f}", (double)(d)), false
+#define STR_D(d) 3, std::string(d), true
+#define VEC2_D(...) 8, std::string(#__VA_ARGS__).substr(1, std::string(#__VA_ARGS__).size() - 2), true
+#include "config_values.inc"
+#undef HM_VALUE
+    return "[" + out + "]\n";
+}
+
+std::optional<std::string> Config::describeOption(const std::string& name, bool json, bool raw) const {
     auto* v = m_cfg ? m_cfg->getConfigValuePtr(name.c_str()) : nullptr;
     if (!v) return std::nullopt;
     auto a = v->getValue();
@@ -369,7 +399,15 @@ std::optional<std::string> Config::describeOption(const std::string& name, bool 
     if (a.type() == typeid(INT)) { kind = "int"; val = std::to_string(std::any_cast<INT>(a)); }
     else if (a.type() == typeid(FLOAT)) { kind = "float"; val = std::format("{:.6f}", std::any_cast<FLOAT>(a)); }
     else if (a.type() == typeid(SVector2D)) { auto x = std::any_cast<SVector2D>(a); kind = "vec2"; val = json ? std::format("[{}, {}]", x.x, x.y) : std::format("{} {}", x.x, x.y); }
-    else { kind = "str"; val = std::any_cast<const char*>(a); if (json) val = "\"" + val + "\""; }
+    else {
+        kind = "str"; val = std::any_cast<const char*>(a);
+        if (const std::string own = special(name); !raw && !own.empty()) { // named differently since hyprland.lua
+            kind = json ? (isLua() ? own : "custom") : isLua() ? (own == "css" ? "css gap data" : "gradient data") : "custom type";
+            if (own == "css") { auto g = parseGaps(val); val = std::format("{:.0f} {:.0f} {:.0f} {:.0f}", g[0], g[1], g[2], g[3]); }
+            else if (auto g = parseGradient(val); !g.colors.empty()) val = to_string(g);
+        }
+        if (json) val = jstr(val);
+    }
     if (json) return std::format("{{\"option\": \"{}\", \"{}\": {}, \"set\": {}}}", name, kind, val, v->m_bSetByUser ? "true" : "false");
     return std::format("{}: {}\nset: {}", kind, val, v->m_bSetByUser ? "true" : "false");
 }

@@ -978,13 +978,15 @@ static void testIPC(const char* hyprctlPath) {
     CHECK(clients.find("\"address\": \"0x1\"") != std::string::npos);
     CHECK(run(hc + " dispatch workspace 3").starts_with("ok"));
     CHECK(run(hc + " -j activeworkspace").find("\"id\": 3") != std::string::npos);
-    CHECK(run(hc + " -j getoption general:gaps_out").find("\"str\": \"20\"") != std::string::npos);
+    CHECK(run(hc + " -j getoption general:gaps_out").find("\"custom\": \"20 20 20 20\"") != std::string::npos);
     CHECK(run(hc + " keyword general:border_size 4").starts_with("ok"));
     CHECK(c.getInt("general:border_size") == 4);
     CHECK(run(hc + " -j --batch 'dispatch workspace 1 ; activeworkspace'").find("\"id\": 1") != std::string::npos);
     CHECK(run(hc + " -j monitors").find("\"name\": \"eDP-1\"") != std::string::npos);
     CHECK(run(hc + " binds").find("dispatcher: togglesplit") != std::string::npos);
-    CHECK(run(hc + " version").starts_with("hyprmac"));
+    CHECK(run(hc + " version").starts_with("Hyprland 0.54.0 "));
+    CHECK(run(hc + " -j instances").find(ipc.signature()) != std::string::npos);
+    CHECK(run(hc + " rollinglog").find("IPC at") != std::string::npos);
     CHECK(run(hc + " dispatch nonsense").starts_with("Invalid dispatcher"));
 
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -1813,7 +1815,47 @@ static void testExec() {
     CHECK(l.w(2).floating && l.wm.mediaKeyIsSystems(0, "xf86audiomute"));
 }
 
+static void testHyprctl() {
+    Rig r("workspace = 7, persistent:true, monitor:eDP-1, gapsin:3, on-created-empty:pad\nbindled = SUPER, code:24, Close it, killactive\n"
+          "windowrule = match:class calc, opacity 0.9 0.5, no_blur on, rounding 4\ngeneral:col.active_border = rgba(33ccffee) rgba(00ff99ee) 45deg\n", 2);
+    auto q = [&](const std::string& c) { return handleHyprCtl(r.wm, c, {}); };
+    auto has = [&](const std::string& c, const std::string& what) { const auto a = q(c); if (a.find(what) != std::string::npos) return true; std::printf("%s said: %s\n", c.c_str(), a.c_str()); return false; };
+    r.open(1, "calc");
+    r.open(2, "pad", "A \"b\"");
+    r.d("tagwindow", "+work");
+    CHECK(has("j/clients", "\"focusHistoryID\": 1") && has("j/clients", "\"tags\": [\"work\"]") && has("j/activewindow", "\"title\": \"A \\\"b\\\"\""));
+    CHECK(has("clients", "\tfocusHistoryID: 0\n") && has("clients", "Window 1 -> t:\n\tmapped: 1\n"));
+    CHECK(has("j/workspaces", "\"ispersistent\": true") && has("j/workspaces", "\"tiledLayout\": \"dwindle\"") && has("activeworkspace", "\twindows: 2\n"));
+    CHECK(has("j/workspacerules", "\"gapsIn\": [3, 3, 3, 3]") && has("j/workspacerules", "\"workspaceString\": \"7\"") && has("workspacerules", "Workspace rule 7:\n\tmonitor: eDP-1\n"));
+    CHECK(has("j/binds", "\"keycode\": 24") && has("j/binds", "\"description\": \"Close it\"") && has("binds", "bindled\n\tmodmask: 64\n"));
+    CHECK(has("monitors", "Monitor DP-1 (ID 1):\n\t1000x800@60.00000 at 1000x0\n") && has("j/monitors", "\"focused\": true"));
+    CHECK(q("getprop class:calc opacity_inactive") == "0.5" && q("j/getprop class:calc no_blur") == "{\"no_blur\": true}" && q("getprop class:calc rounding") == "4");
+    CHECK(q("getprop class:pad active_border_color") == "ee33ccff ee00ff99 45deg" && q("getprop class:pad no_blur") == "false" && q("getprop class:pad nonsense") == "prop not found");
+    CHECK(q("getprop class:none opacity") == "window not found" && q("j/getprop class:pad max_size") == "{\"max_size\": [null,null]}");
+    CHECK(q("setprop class:pad border_size 6") == "ok" && q("getprop class:pad border_size") == "6" && has("j/decorations class:pad", "\"Border\""));
+    CHECK(q("getoption general:col.active_border") == "custom type: ee33ccff ee00ff99 45deg\nset: true" && has("j/descriptions", "\"value\": \"general:border_size\""));
+    CHECK(q("submap") == "default\n" && q("status") == "configProvider: hyprlang\nbackend: macos\n" && q("locked") == "false" && q("eval 1").starts_with("eval is only"));
+    CHECK(has("j/layers", "{\"eDP-1\": {\"levels\"") && has("j/devices", "\"main\": true") && has("systeminfo", "Panel DP-1") && q("switchxkblayout all next") == "no device");
+    CHECK(r.d("togglegroup") == "ok" && r.saw("togglegroup>>1,2"));
+    r.d("focuswindow", "class:calc");
+    CHECK(r.d("moveintogroup", "r") == "ok" && r.saw("moveintogroup>>1"));
+    CHECK(r.d("togglegroup") == "ok" && (r.saw("togglegroup>>0,2,1") || r.saw("togglegroup>>0,1,2")));
+    r.wm.layoutSwitched("French");
+    CHECK(r.saw("activelayout>>macos-keyboard,French"));
+    CHECK(q("kill") == "ok");
+    const auto& f = r.w(1).frame;
+    CHECK(r.wm.handleButton(0, 272, true, r.w(1).target.cx(), r.w(1).target.cy()) && r.be.signals.size() == 1 && r.be.signals[0].first >= 1001 && f.w > 0);
+    r.wm.handleButton(0, 272, false, 0, 0);
+    CHECK(!r.wm.handleButton(0, 272, true, 10, 10) && r.be.signals.size() == 1); // just the one
+
+    Rig l("hl.config({ general = { gaps_in = 5 } })", 1, "hyprland.lua");
+    auto ql = [&](const std::string& c) { return handleHyprCtl(l.wm, c, {}); };
+    CHECK(ql("version").starts_with("Hyprland 0.57.2 ") && ql("repl 1 + 2") == "3" && ql("eval x = 4") == "ok" && ql("repl x") == "4");
+    CHECK(ql("j/getoption general:gaps_in") == "{\"option\": \"general:gaps_in\", \"css\": \"5 5 5 5\", \"set\": true}");
+}
+
 int main(int argc, char** argv) {
+    testHyprctl();
     testExec();
     testScrolling();
     testMonocle();

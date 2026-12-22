@@ -98,7 +98,7 @@ bool WindowManager::takesNew(const Window& front, const Window& w) const {
 }
 
 void WindowManager::toggleGroup(Window& w) {
-    if (!w.group) { makeGroup(w, true); return; }
+    if (!w.group) { makeGroup(w, true); emit("togglegroup", "1," + hexAddr(w.id)); return; }
     const int id = w.group;
     const Group g = m_groups[id];
     m_groups.erase(id);
@@ -112,6 +112,9 @@ void WindowManager::toggleGroup(Window& w) {
         if (o->floating) { offset += 30; o->floatBox = front->floatBox; o->floatBox.x += offset; o->floatBox.y += offset; o->hasFloatBox = true; }
         else layoutFor(o->workspace)->add(*this, *o, front);
     }
+    std::string all;
+    for (WindowID m : g.members) all += "," + hexAddr(m);
+    emit("togglegroup", "0" + all);
 }
 
 std::string WindowManager::groupDispatch(const std::string& name, const std::string& arg, Window* w) {
@@ -135,7 +138,7 @@ std::string WindowManager::groupDispatch(const std::string& name, const std::str
         const int old = w->workspace;
         detach(*w);
         w->floating = false;
-        addToGroup(*w, *n);
+        joinGroup(*w, *n);
         if (old != w->workspace) arrange(old);
     } else if (name == "moveoutofgroup") {
         if (!w->group) return "Window not in a group";
@@ -217,7 +220,7 @@ void WindowManager::titleDrop(WindowID id, const Box& now, double x, double y) {
     if (d.kind == Drop::Stack) {
         detach(*w);
         w->floating = false;
-        addToGroup(*w, *window(d.target));
+        joinGroup(*w, *window(d.target));
     } else if (d.kind == Drop::Beside) {
         Window* t = window(d.target);
         const int ws = t->workspace;
@@ -261,7 +264,7 @@ void WindowManager::tabDrop(WindowID id, double x, double y) {
     if (d.target && !same && y < window(d.target)->target.y + 36) { // onto another stack or title bar
         detach(*w);
         w->floating = false;
-        addToGroup(*w, *window(d.target));
+        joinGroup(*w, *window(d.target));
         arrange(w->workspace);
         focus(w);
         return;

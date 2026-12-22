@@ -92,6 +92,15 @@ void MacBackend::refreshMonitors() {
         m.description = [s.localizedName UTF8String] ?: "";
         m.full        = flip(s.frame);
         m.usable      = flip(s.visibleFrame);
+        const CGSize mm = CGDisplayScreenSize(did);
+        m.mmW = (int)std::lround(mm.width); m.mmH = (int)std::lround(mm.height);
+        m.make        = m.builtin ? "Apple" : "";
+        if (NSArray* modes = CFBridgingRelease(CGDisplayCopyAllDisplayModes(did, nullptr)))
+            for (id one in modes) {
+                auto mode = (__bridge CGDisplayModeRef)one;
+                const std::string t = std::format("{}x{}@{:.2f}Hz", CGDisplayModeGetPixelWidth(mode), CGDisplayModeGetPixelHeight(mode), CGDisplayModeGetRefreshRate(mode));
+                if (std::ranges::find(m.modes, t) == m.modes.end()) m.modes.push_back(t);
+            }
         m.scale       = s.backingScaleFactor;
         m.refreshRate = s.maximumFramesPerSecond > 0 ? s.maximumFramesPerSecond : 60;
         mons.push_back(m);
@@ -185,7 +194,7 @@ void MacBackend::start() {
         [nc addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) { this->reconcileSoon(); }];
     [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer*) { this->reconcile(); }];
     readLayout();
-    CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), this, [](CFNotificationCenterRef, void* me, CFNotificationName, const void*, CFDictionaryRef) { ((MacBackend*)me)->readLayout(); },
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), this, [](CFNotificationCenterRef, void* me, CFNotificationName, const void*, CFDictionaryRef) { ((MacBackend*)me)->layoutSwitched(); },
                                     kTISNotifySelectedKeyboardInputSourceChanged, nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
     startEventTap();
     watchConfig();
@@ -890,6 +899,39 @@ std::optional<WindowID> MacBackend::windowAt(double x, double y) {
     // full-screen overlays macOS keeps on top (Screenshot, Notification Center), which clicks pass through.
     const WindowID hit = (WindowID)[NSWindow windowNumberAtPoint:NSMakePoint(x, primaryHeight() - y) belowWindowWithWindowNumber:0];
     return m_windows.contains(hit) ? hit : 0;
+}
+
+static NSArray* inputSources() { // what the input menu offers
+    NSDictionary* want = @{(__bridge NSString*)kTISPropertyInputSourceCategory : (__bridge NSString*)kTISCategoryKeyboardInputSource,
+                           (__bridge NSString*)kTISPropertyInputSourceIsSelectCapable : @YES};
+    return CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)want, false));
+}
+
+IBackend::Layouts MacBackend::keyboardLayouts() {
+    Layouts out;
+    id now = CFBridgingRelease(TISCopyCurrentKeyboardInputSource());
+    for (id s in inputSources()) {
+        if (CFEqual((__bridge CFTypeRef)s, (__bridge CFTypeRef)now)) out.active = (int)out.names.size();
+        out.names.push_back(str((CFStringRef)TISGetInputSourceProperty((__bridge TISInputSourceRef)s, kTISPropertyLocalizedName)));
+    }
+    out.capsLock = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskAlphaShift;
+    return out;
+}
+
+void MacBackend::useLayout(int i) {
+    NSArray* all = inputSources();
+    if (i >= 0 && i < (int)all.count) TISSelectInputSource((__bridge TISInputSourceRef)all[(NSUInteger)i]);
+}
+
+void MacBackend::layoutSwitched() {
+    readLayout();
+    const Layouts l = keyboardLayouts();
+    if (m_wm && l.active < (int)l.names.size()) m_wm->layoutSwitched(l.names[(size_t)l.active]);
+}
+
+bool MacBackend::locked() {
+    NSDictionary* d = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    return [d[@"CGSSessionScreenIsLocked"] boolValue];
 }
 
 // Binds name the character a key types, so on a French keyboard Q is where a US one has A, as on Linux.

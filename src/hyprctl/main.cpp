@@ -2,6 +2,8 @@
 // the same socket path, so scripts and keybinds that call hyprctl keep working.
 //   hyprctl [-j] [-i N] [--batch "cmd1 ; cmd2"] COMMAND [ARGS...]
 #include <algorithm>
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -22,16 +24,24 @@ static std::string runtimeDir() {
     return "/tmp/hypr-runtime-" + std::to_string(getuid());
 }
 
+static int pidOf(const fs::path& dir) {
+    std::ifstream lock(dir / "hyprland.lock");
+    int pid = 0;
+    lock >> pid;
+    return pid;
+}
+
 static std::vector<fs::path> instances() {
     std::vector<fs::path> v;
     std::error_code       ec;
     for (auto& e : fs::directory_iterator(runtimeDir() + "/hypr", ec))
         if (e.is_directory() && fs::exists(e.path() / ".socket.sock")) v.push_back(e.path());
-    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return fs::last_write_time(a) > fs::last_write_time(b); });
+    std::erase_if(v, [](auto& d) { const int pid = pidOf(d); return pid <= 0 || (kill(pid, 0) != 0 && errno == ESRCH); }); // left behind by a crash
+    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return fs::last_write_time(a) < fs::last_write_time(b); }); // oldest first, as Hyprland numbers them
     return v;
 }
 
-static int request(const fs::path& dir, const std::string& req, bool quiet) {
+static int request(const fs::path& dir, const std::string& req, bool quiet, std::string* into = nullptr) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     sockaddr_un a{};
     a.sun_family = AF_UNIX;
@@ -47,6 +57,7 @@ static int request(const fs::path& dir, const std::string& req, bool quiet) {
     ssize_t     n;
     while ((n = read(fd, buf, sizeof(buf))) > 0) reply.append(buf, n);
     close(fd);
+    if (into) { *into = reply; return 0; }
     if (!quiet) {
         std::fwrite(reply.data(), 1, reply.size(), stdout);
         if (!reply.empty() && reply.back() != '\n') std::fputc('\n', stdout);
@@ -56,7 +67,7 @@ static int request(const fs::path& dir, const std::string& req, bool quiet) {
 
 int main(int argc, char** argv) {
     std::string flags, batch;
-    bool        quiet = false;
+    bool        quiet = false, follow = false;
     int         inst  = -1;
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) {
@@ -65,23 +76,30 @@ int main(int argc, char** argv) {
         else if (a == "-r" || a == "--refresh") flags += "r";
         else if (a == "-a" || a == "--all") flags += "a";
         else if (a == "-q" || a == "--quiet") quiet = true;
+        else if (a == "-f" || a == "--follow") follow = true;
         else if ((a == "-i" || a == "--instance") && i + 1 < argc) inst = std::atoi(argv[++i]);
         else if (a == "--batch" && i + 1 < argc) batch = argv[++i];
         else if (a == "-h" || a == "--help") {
             std::puts("usage: hyprctl [-j] [-i N] [--batch \"cmd ; cmd\"] COMMAND [ARGS]\n"
-                      "commands: version clients activewindow workspaces activeworkspace monitors binds dispatch keyword\n"
-                      "          reload getoption animations layouts submap configerrors cursorpos notify seterror instances\n"
-                      "hyprmac:  settings   animtest [ax|live|snapshot] [N]   animstats");
+                      "commands: activewindow activeworkspace animations binds clients configerrors cursorpos decorations descriptions\n"
+                      "          devices dismissnotify dispatch eval getoption getprop globalshortcuts instances keyword kill layers\n"
+                      "          layouts locked monitors notify plugin reload repl rollinglog [-f] setcursor seterror setprop splash\n"
+                      "          status submap switchxkblayout systeminfo version workspacerules workspaces\n"
+                      "hyprmac:  settings   mac brightness|lock|media   animtest [ax|live|snapshot] [N]   animstats");
             return 0;
         } else args.push_back(a);
     }
     if (!args.empty() && args[0] == "instances") {
+        const bool json = flags.find('j') != std::string::npos;
+        std::string out;
         for (auto& d : instances()) {
-            std::ifstream lock(d / "hyprland.lock");
-            std::string   pid;
-            std::getline(lock, pid);
-            std::printf("instance %s:\n\ttime: 0\n\tpid: %s\n\twl socket: none\n\n", d.filename().c_str(), pid.c_str());
+            struct stat st{};
+            stat((d / "hyprland.lock").c_str(), &st);
+            const std::string id = d.filename().string(), time = std::to_string((long long)st.st_mtime), pid = std::to_string(pidOf(d));
+            if (json) out += (out.empty() ? "\n{\n    \"instance\": \"" : ",\n{\n    \"instance\": \"") + id + "\",\n    \"time\": " + time + ",\n    \"pid\": " + pid + ",\n    \"wl_socket\": \"\"\n}";
+            else out += "instance " + id + ":\n\ttime: " + time + "\n\tpid: " + pid + "\n\twl socket: none\n\n";
         }
+        std::fputs((json ? "[" + out + "\n]\n" : out).c_str(), stdout);
         return 0;
     }
     fs::path dir;
@@ -89,7 +107,8 @@ int main(int argc, char** argv) {
     else {
         auto all = instances();
         if (all.empty()) { std::fputs("HYPRLAND_INSTANCE_SIGNATURE not set and no hyprmac instance found. Is hyprmac running?\n", stderr); return 2; }
-        dir = all[std::clamp(inst < 0 ? 0 : inst, 0, (int)all.size() - 1)];
+        if (inst >= (int)all.size()) { std::fputs("no such instance\n", stderr); return 1; }
+        dir = inst < 0 ? all.back() : all[(size_t)inst];
     }
     std::string req;
     if (!batch.empty()) {
@@ -107,6 +126,17 @@ int main(int argc, char** argv) {
         if (args.empty()) { std::fputs("usage: hyprctl COMMAND [ARGS] (hyprctl --help)\n", stderr); return 1; }
         req = flags + "/";
         for (size_t i = 0; i < args.size(); ++i) req += (i ? " " : "") + args[i];
+    }
+    if (follow && !args.empty() && args[0] == "rollinglog") { // new lines as they come
+        for (std::string last;; usleep(300000)) {
+            std::string log;
+            if (int r = request(dir, req, false, &log)) return r;
+            const size_t at = last.empty() ? std::string::npos : log.rfind(last);
+            std::fputs(log.c_str() + (at == std::string::npos ? 0 : at + last.size()), stdout);
+            std::fflush(stdout);
+            const size_t end = log.size() > 1 ? log.rfind('\n', log.size() - 2) : std::string::npos;
+            last = log.substr(end == std::string::npos ? 0 : end + 1);
+        }
     }
     return request(dir, req, quiet);
 }

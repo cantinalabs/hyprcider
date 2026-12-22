@@ -114,7 +114,7 @@ class Config {
     std::function<std::string(const std::string&, const std::string&, const std::string&)> dispatchHook;
     bool starting = false; // while hyprland.start runs: what it launches is what exec-once would
     std::string runLuaRef(int ref, bool* pass = nullptr); // a bind's function; pass: the app should get the key too
-    std::string evalLua(const std::string& expr);         // hyprctl dispatch 'hl.dsp.exit()'
+    std::string evalLua(const std::string& expr, bool show = false);         // hyprctl dispatch 'hl.dsp.exit()'
     WindowManager* wm = nullptr;                          // for hl.get_* and the objects they give
     void        attach(WindowManager* m);
     void        later(int ms, std::function<void()> fn);
@@ -152,7 +152,8 @@ class Config {
     // Hyprland's css-style gaps "5" or "5 10 5 10" (top right bottom left).
     std::array<double, 4>         getGaps(const char* name) const;
     // getoption-style text for hyprctl (int/float/str/custom/set).
-    std::optional<std::string>    describeOption(const std::string& name, bool json) const;
+    std::optional<std::string>    describeOption(const std::string& name, bool json, bool raw = false) const; // raw: gaps and colours as written
+    std::string                   descriptions() const; // hyprctl descriptions
 
     AnimationSpec                 animation(const std::string& name) const;
     const auto&                   animationNodes() const { return m_anims; }

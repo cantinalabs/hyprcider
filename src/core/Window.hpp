@@ -54,7 +54,9 @@ struct Window {
 
 struct Monitor {
     int         id = 0;
-    std::string name, description;
+    std::string name, description, make = "Apple", serial;
+    int         mmW = 0, mmH = 0;     // physical size
+    std::vector<std::string> modes;   // 3456x2234@120.00Hz
     Box         full;   // whole display, global points, top-left origin
     Box         usable; // minus menu bar, Dock and what `monitor = ..., addreserved` keeps free
     Box         work;   // the same without addreserved

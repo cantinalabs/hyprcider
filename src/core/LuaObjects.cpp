@@ -51,9 +51,6 @@ struct LuaApi { // WindowManager's friend
 
     // ---- windows
     static int window(lua_State* L, const Window* w) { return w ? push(L, WINDOW, (long long)w->id) : none(L); }
-    static int focusHistory(const WindowManager& m, const Window& w) {
-        return (int)std::ranges::count_if(m.m_windows, [&](auto& o) { return o.second.focusSerial > w.focusSerial; });
-    }
     static int windowIndex(lua_State* L) {
         const Obj&        o = arg(L, WINDOW);
         const std::string k = luaL_checkstring(L, 2);
@@ -89,7 +86,7 @@ struct LuaApi { // WindowManager's friend
             for (auto& t : w->tags) { put(L, t); append(L); }
             return 1;
         }
-        if (k == "focus_history_id") return put(L, focusHistory(*m, *w));
+        if (k == "focus_history_id") return put(L, m->focusHistory(*w));
         if (k == "active") return put(L, w->id == m->m_focused);
         if (k == "layout") { list(L); put(L, w->floating ? "floating" : m->layoutFor(w->workspace)->name()); lua_setfield(L, -2, "name"); return 1; }
         if (k == "content_type") return put(L, "none");
@@ -271,7 +268,7 @@ struct LuaApi { // WindowManager's friend
         const int was = w->workspace;
         Window*   on  = m->window(m->m_groups.at(id).front);
         if (!on) return put(L, false);
-        m->addToGroup(*w, *on);
+        m->joinGroup(*w, *on);
         if (was != on->workspace) m->arrange(was);
         m->arrange(on->workspace);
         return put(L, true);

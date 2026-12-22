@@ -45,6 +45,7 @@ struct Gradient {
 };
 std::optional<uint32_t> parseColor(const std::string& s);
 Gradient                parseGradient(const std::string& s);
+std::string             to_string(const Gradient& g); // ee33ccff ee00ff99 45deg
 
 // The coloured line around a window.
 struct Border {
@@ -88,6 +89,10 @@ class IBackend {
     // Type a key into one window's app (0: whatever has the keyboard). state: 1 down, 0 up, 2 both.
     virtual void sendKey(uint32_t mods, const std::string& key, WindowID to, int state) {}
     virtual void setDisplays(bool on) {} // dpms
+    virtual bool locked() { return false; } // the screen
+    struct Layouts { std::vector<std::string> names; int active = 0; bool capsLock = false; };
+    virtual Layouts keyboardLayouts() { return {}; }
+    virtual void    useLayout(int index) {}
 };
 
 } // namespace hm

@@ -2,6 +2,7 @@
 #include "Log.hpp"
 #include "Lua.hpp"
 #include "WindowManager.hpp"
+#include <csignal>
 #include <algorithm>
 #include <cmath>
 
@@ -48,6 +49,7 @@ int WindowManager::chordMatches(const Bind& b) const {
 }
 
 bool WindowManager::handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat, const std::string& phys) {
+    if (killMode && pressed && key == "escape") { killMode = false; return true; }
     const auto [x, y] = m_backend.cursorPos();
     return onInput(mods, key, phys, pressed, isRepeat, x, y);
 }
@@ -142,6 +144,15 @@ bool WindowManager::handleButton(uint32_t mods, int button, bool pressed, double
         if (m_drag.id && m_drag.button == button) { handleMotion(x, y); endDrag(); }
         onInput(mods, key, "", false, false, x, y); // release and click binds
         return m_heldButtons.erase(button) > 0;
+    }
+    if (killMode) {
+        killMode = false;
+        const auto hit = m_backend.windowAt(x, y);
+        Window* w = hit ? window(*hit) : nullptr;
+        if (!hit) for (auto& [id, o] : m_windows) if (visible(o) && !o.behind && x >= o.frame.x && x < o.frame.right() && y >= o.frame.y && y < o.frame.bottom() && (!w || o.floating > w->floating)) w = &o;
+        if (w) m_backend.signalProcess(w->pid, SIGKILL);
+        m_heldButtons.insert(button);
+        return true;
     }
     if (m_drag.id && m_drag.button == button) endDrag(); // pressed again, so its release never reached us
     if (m_drag.id) return true; // another button while dragging

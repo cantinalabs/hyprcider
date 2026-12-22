@@ -216,7 +216,7 @@ static int hConfig(lua_State* L) {
 static int hGetConfig(lua_State* L) {
     Config* c = self(L);
     std::string n = luaL_checkstring(L, 1);
-    auto d = c->describeOption(n, false);
+    auto d = c->describeOption(n, false, true);
     if (!d) { lua_pushnil(L); return 1; }
     auto colon = d->find(": "), nl = d->find('\n');
     std::string kind = d->substr(0, colon), val = d->substr(colon + 2, nl - colon - 2);
@@ -524,13 +524,18 @@ std::string Config::runLuaRef(int ref, bool* pass) {
     return r;
 }
 
-std::string Config::evalLua(const std::string& expr) {
+std::string Config::evalLua(const std::string& expr, bool show) {
     if (!m_lua) return "not a Lua config";
     if (luaL_loadstring(m_lua, ("return " + expr).c_str()) != LUA_OK) {
         lua_pop(m_lua, 1);
         if (luaL_loadstring(m_lua, expr.c_str()) != LUA_OK) { std::string e = lua_tostring(m_lua, -1); lua_pop(m_lua, 1); return e; }
     }
     if (auto e = luaCall(m_lua, 0, 1, 2000, "eval")) return *e;
+    if (show && !lua_isnil(m_lua, -1)) {
+        std::string said = luaL_tolstring(m_lua, -1, nullptr);
+        lua_pop(m_lua, 2);
+        return said;
+    }
     if (lua_isfunction(m_lua, -1)) // a dispatcher, as in hyprctl dispatch 'hl.dsp.exit()'
         if (auto e = luaCall(m_lua, 0, 1, 2000, "dispatch")) return *e;
     std::string reply = "ok";

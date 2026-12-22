@@ -1,4 +1,5 @@
 // Window rules, workspace rules and the monitor lines that make sense on a Mac.
+#include "Json.hpp"
 #include "Log.hpp"
 #include "WindowManager.hpp"
 #include <algorithm>
@@ -179,6 +180,48 @@ std::string WindowManager::setProp(Window& w, const std::string& prop, const std
     applyDynamicRules(w);
     if (laidOut(w.workspace)) arrange(w.workspace);
     return "ok";
+}
+
+int WindowManager::focusHistory(const Window& w) const {
+    return (int)std::ranges::count_if(m_windows, [&](auto& o) { return o.second.focusSerial > w.focusSerial; });
+}
+
+std::string WindowManager::getProp(const Window& w, const std::string& prop, bool json) const {
+    const std::string p = plainName(prop);
+    std::optional<std::string> set; // by a rule or setprop, the last one counting
+    for (auto& r : m_cfg.windowRules()) if (matchRule(r, w)) for (auto& [eff, val] : r.effects) if (plainName(eff) == p) set = val;
+    for (auto& [k, v] : w.props) if (k == p) set = v;
+    auto say = [&](const std::string& v, bool text = false) { return json ? std::format("{{\"{}\": {}}}", prop, text ? jstr(v) : v) : v; };
+    auto size = [&](std::pair<double, double> s, const char* none) {
+        auto one = [&](double v) { return v > 0 ? std::format("{:g}", v) : std::string(none); };
+        return json ? std::format("{{\"{}\": [{},{}]}}", prop, one(s.first), one(s.second)) : one(s.first) + " " + one(s.second);
+    };
+    if (p == "maxsize") return size(w.maxSize, json ? "null" : "inf");
+    if (p == "minsize") return size(w.minSize, "20");
+    if (p == "opacity") return say(std::format("{:g}", w.opacityActive));
+    if (p == "opacityinactive") return say(std::format("{:g}", w.opacityInactive));
+    if (p == "opacityfullscreen") return say("1");
+    if (p == "activebordercolor" || p == "inactivebordercolor") return say(to_string(borderColorOf(w, p[0] == 'a')), true);
+    if (p == "bordersize") return say(std::format("{:g}", borderSizeOf(w)));
+    if (p == "rounding") return say(std::to_string(w.rounding >= 0 ? w.rounding : m_cfg.getInt("decoration:rounding")));
+    if (p == "roundingpower") return say(set.value_or(std::format("{:g}", m_cfg.getFloat("decoration:rounding_power"))));
+    if (p == "animation") return say(set.value_or(json ? "" : "(unset)"), true);
+    if (p == "idleinhibit") return say(set.value_or("none"), true);
+    if (p == "scrollmouse" || p == "scrolltouchpad") return say(set.value_or("1"));
+    static const char* FLAGS[] = {"opacityoverride", "opacityinactiveoverride", "opacityfullscreenoverride", "allowsinput", "decorate", "focusonactivate", "keepaspectratio",
+                                  "nearestneighbor", "noanim", "noblur", "nodim", "nofocus", "nomaxsize", "noshadow", "noshortcutsinhibit", "opaque", "dimaround", "forcergbx",
+                                  "syncfullscreen", "immediate", "xray", "renderunfocused", "nofollowmouse", "noscreenshare", "novrr", "persistentsize", "stayfocused"};
+    if (std::ranges::any_of(FLAGS, [&](const char* f) { return p == f; })) return say(jbool(set ? on(*set) : p == "decorate"));
+    return "prop not found";
+}
+
+std::string WindowManager::decorations(const Window& w, bool json) const {
+    std::vector<std::pair<const char*, int>> all;
+    if (borderSizeOf(w) > 0) all.push_back({"Border", 10000});
+    if (w.group) all.push_back({"GroupBar", 1});
+    std::string out = json ? "[" : "Decoration\tPriority\n";
+    for (auto& [name, prio] : all) out += json ? std::format("{}{{\n\"decorationName\": \"{}\",\n\"priority\": {}\n}}", out.size() > 1 ? "," : "", name, prio) : std::format("{}\t{}\n", name, prio);
+    return json ? out + "]" : out;
 }
 
 // Once, when the window opens.

@@ -1,7 +1,10 @@
 #include "HyprCtl.hpp"
 #include "Json.hpp"
+#include "Log.hpp"
 #include "WindowManager.hpp"
 #include <algorithm>
+#include <cmath>
+#include <sys/utsname.h>
 
 namespace hm {
 
@@ -11,51 +14,67 @@ static std::string groupList(WindowManager& wm, const Window& w, const char* quo
     return out;
 }
 
-static std::string clientJson(WindowManager& wm, const Window& w) {
-    return std::format(R"({{
-    "address": "{}",
-    "mapped": true,
-    "hidden": {},
-    "at": [{:.0f}, {:.0f}],
-    "size": [{:.0f}, {:.0f}],
-    "workspace": {{"id": {}, "name": {}}},
-    "floating": {},
-    "pseudo": {},
-    "monitor": {},
-    "class": {},
-    "title": {},
-    "initialClass": {},
-    "initialTitle": {},
-    "pid": {},
-    "xwayland": false,
-    "pinned": {},
-    "fullscreen": {},
-    "fullscreenClient": {},
-    "grouped": [{}],
-    "tags": [],
-    "swallowing": "0x0",
-    "focusHistoryID": {},
-    "inhibitingIdle": false,
-    "xdgTag": "",
-    "xdgDescription": "",
-    "bundleID": {},
-    "appName": {}
-}})",
-                       w.address(), jbool(w.hidden), w.frame.x, w.frame.y, w.frame.w, w.frame.h, w.workspace, jstr(wm.workspaceName(w.workspace)),
-                       jbool(w.floating), jbool(w.pseudo), w.monitor, jstr(w.cls), jstr(w.title), jstr(w.initialClass), jstr(w.initialTitle),
-                       w.pid, jbool(w.pinned), w.fullscreen, w.fullscreen, groupList(wm, w, "\""), 0, jstr(w.bundleID), jstr(w.appName));
+// One "name: value" list for both shapes hyprctl writes: JSON, and tab-indented text.
+struct Fields {
+    struct Field { std::string name, json, text; };
+    std::vector<Field> all;
+    void add(const std::string& n, const std::string& j, const std::string& t) { all.push_back({n, j, t}); }
+    void text(const std::string& n, const std::string& v) { add(n, jstr(v), v); }
+    void flag(const std::string& n, bool v) { add(n, jbool(v), v ? "1" : "0"); }
+    void num(const std::string& n, long long v) { add(n, std::to_string(v), std::to_string(v)); }
+    std::string json() const {
+        std::string o = "{\n";
+        for (auto& f : all) o += std::format("{}    \"{}\": {}", &f == all.data() ? "" : ",\n", f.name, f.json);
+        return o + "\n}";
+    }
+    std::string plain(const std::string& head) const {
+        std::string o = head + ":\n";
+        for (auto& f : all) o += "\t" + f.name + ": " + f.text + "\n";
+        return o + "\n";
+    }
+};
+
+static std::string client(WindowManager& wm, const Window& w, bool json) {
+    Fields f;
+    auto pair = [](double a, double b) { return std::format("{:.0f},{:.0f}", a, b); };
+    if (json) f.text("address", w.address());
+    f.flag("mapped", true);
+    f.flag("hidden", w.hidden);
+    f.add("at", std::format("[{:.0f}, {:.0f}]", w.frame.x, w.frame.y), pair(w.frame.x, w.frame.y));
+    f.add("size", std::format("[{:.0f}, {:.0f}]", w.frame.w, w.frame.h), pair(w.frame.w, w.frame.h));
+    const std::string ws = wm.workspaceName(w.workspace);
+    f.add("workspace", std::format("{{\n        \"id\": {},\n        \"name\": {}\n    }}", w.workspace, jstr(ws)), std::format("{} ({})", w.workspace, ws));
+    f.flag("floating", w.floating);
+    f.flag("pseudo", w.pseudo);
+    f.num("monitor", w.monitor);
+    f.text("class", w.cls);
+    f.text("title", w.title);
+    f.text("initialClass", w.initialClass);
+    f.text("initialTitle", w.initialTitle);
+    f.num("pid", w.pid);
+    f.flag("xwayland", false);
+    f.flag("pinned", w.pinned);
+    f.num("fullscreen", w.fullscreen);
+    f.num("fullscreenClient", w.fullscreenClient);
+    f.flag("overFullscreen", false);
+    f.add("grouped", "[" + groupList(wm, w, "\"") + "]", w.group ? groupList(wm, w, "") : "0");
+    std::string tags, plainTags;
+    for (auto& t : w.tags) { tags += (tags.empty() ? "" : ", ") + jstr(t); plainTags += (plainTags.empty() ? "" : ", ") + t; }
+    f.add("tags", "[" + tags + "]", plainTags);
+    f.add("swallowing", "\"0x0\"", "0");
+    f.num("focusHistoryID", wm.focusHistory(w));
+    f.flag("inhibitingIdle", false);
+    f.text("xdgTag", "");
+    f.text("xdgDescription", "");
+    f.text("contentType", "none");
+    f.text(json ? "stableId" : "stableID", std::format("{:x}", w.id));
+    f.flag("visible", wm.visible(w) && !w.behind);
+    f.text("bundleID", w.bundleID); // only here: the app this is on a Mac
+    f.text("appName", w.appName);
+    return json ? f.json() : f.plain(std::format("Window {:x} -> {}", w.id, w.title));
 }
 
-static std::string clientText(WindowManager& wm, const Window& w) {
-    return std::format("Window {:x} -> {}:\n\tmapped: 1\n\thidden: {}\n\tat: {:.0f},{:.0f}\n\tsize: {:.0f},{:.0f}\n\tworkspace: {} ({})\n\tfloating: {}\n"
-                       "\tpseudo: {}\n\tmonitor: {}\n\tclass: {}\n\ttitle: {}\n\tinitialClass: {}\n\tinitialTitle: {}\n\tpid: {}\n\txwayland: 0\n"
-                       "\tpinned: {}\n\tfullscreen: {}\n\tfullscreenClient: {}\n\tgrouped: {}\n\ttags: \n\tswallowing: 0\n\tfocusHistoryID: 0\n\tbundleID: {}\n\n",
-                       w.id, w.title, (int)w.hidden, w.frame.x, w.frame.y, w.frame.w, w.frame.h, w.workspace, wm.workspaceName(w.workspace),
-                       (int)w.floating, (int)w.pseudo, w.monitor, w.cls, w.title, w.initialClass, w.initialTitle, w.pid, (int)w.pinned,
-                       w.fullscreen, w.fullscreen, w.group ? groupList(wm, w, "") : "0", w.bundleID);
-}
-
-static std::string workspaceJson(WindowManager& wm, const Workspace& ws) {
+static std::string workspace(WindowManager& wm, const Workspace& ws, bool json) {
     int count = 0;
     bool full = false;
     const Window* last = nullptr;
@@ -66,63 +85,107 @@ static std::string workspaceJson(WindowManager& wm, const Workspace& ws) {
             if (!last || w.focusSerial > last->focusSerial) last = &w;
         }
     auto* mon = wm.monitorById(ws.monitor);
-    return std::format(R"({{
-    "id": {},
-    "name": {},
-    "monitor": {},
-    "monitorID": {},
-    "windows": {},
-    "hasfullscreen": {},
-    "lastwindow": "{}",
-    "lastwindowtitle": {},
-    "ispersistent": false
-}})",
-                       ws.id, jstr(ws.name), jstr(mon ? mon->name : ""), ws.monitor, count, jbool(full), last ? last->address() : "0x0",
-                       jstr(last ? last->title : ""));
+    Fields f;
+    if (json) { f.num("id", ws.id); f.text("name", ws.name); f.text("monitor", mon ? mon->name : "?"); }
+    f.num("monitorID", ws.monitor);
+    f.num("windows", count);
+    f.flag("hasfullscreen", full);
+    f.text("lastwindow", last ? last->address() : "0x0");
+    f.text("lastwindowtitle", last ? last->title : "");
+    f.flag("ispersistent", wm.persistent(ws.id));
+    f.text("tiledLayout", wm.layoutNameOf(ws.id));
+    return json ? f.json() : f.plain(std::format("workspace ID {} ({}) on monitor {}", ws.id, ws.name, mon ? mon->name : "?"));
 }
 
-static std::string monitorJson(WindowManager& wm, const Monitor& m) {
-    auto* f = wm.focusedMonitor();
-    return std::format(R"({{
-    "id": {},
-    "name": {},
-    "description": {},
-    "make": "Apple",
-    "model": {},
-    "serial": "",
-    "width": {:.0f},
-    "height": {:.0f},
-    "physicalWidth": 0,
-    "physicalHeight": 0,
-    "refreshRate": {:.5f},
-    "x": {:.0f},
-    "y": {:.0f},
-    "activeWorkspace": {{"id": {}, "name": {}}},
-    "specialWorkspace": {{"id": {}, "name": {}}},
-    "reserved": [{:.0f}, {:.0f}, {:.0f}, {:.0f}],
-    "scale": {:.2f},
-    "transform": 0,
-    "focused": {},
-    "dpmsStatus": true,
-    "vrr": false,
-    "solitary": "0",
-    "activelyTearing": false,
-    "directScanoutTo": "0",
-    "disabled": false,
-    "currentFormat": "XRGB8888",
-    "mirrorOf": "none",
-    "availableModes": []
-}})",
-                       m.id, jstr(m.name), jstr(m.description), jstr(m.description), m.full.w * m.scale, m.full.h * m.scale, m.refreshRate, m.full.x,
-                       m.full.y, m.activeWorkspace, jstr(wm.workspaceName(m.activeWorkspace)), m.activeSpecial,
-                       jstr(m.activeSpecial ? wm.workspaceName(m.activeSpecial) : ""), m.usable.x - m.full.x, m.usable.y - m.full.y,
-                       m.full.right() - m.usable.right(), m.full.bottom() - m.usable.bottom(), m.scale, jbool(f && f->id == m.id));
+static std::string workspaceRule(const WorkspaceRule& r, bool json) {
+    Fields f;
+    auto gaps = [](const std::array<double, 4>& g) { return std::format("{:.0f}{{0}}{:.0f}{{0}}{:.0f}{{0}}{:.0f}", g[0], g[1], g[2], g[3]); };
+    auto put  = [&](const char* n, const std::array<double, 4>& g) {
+        std::string j = gaps(g), t = j;
+        auto with = [](std::string s, const std::string& sep) { for (size_t p; (p = s.find("{0}")) != std::string::npos;) s.replace(p, 3, sep); return s; };
+        f.add(n, "[" + with(j, ", ") + "]", with(t, " "));
+    };
+    auto flag = [&](const char* n, std::optional<bool> v) { if (v) f.add(n, jbool(*v), jbool(*v)); else if (!json) f.add(n, "", "<unset>"); };
+    if (json) f.text("workspaceString", r.selector);
+    if (!r.monitor.empty() || !json) f.text("monitor", r.monitor.empty() ? "<unset>" : r.monitor);
+    flag("default", r.isDefault);
+    flag("persistent", r.persistent);
+    if (r.gapsIn) put("gapsIn", *r.gapsIn);
+    if (r.gapsOut) put("gapsOut", *r.gapsOut);
+    if (r.borderSize) f.num("borderSize", (long long)*r.borderSize);
+    flag("border", r.border);
+    flag("rounding", r.rounding);
+    if (!r.defaultName.empty()) f.text("defaultName", r.defaultName);
+    if (!r.onCreatedEmpty.empty()) f.text("onCreatedEmpty", r.onCreatedEmpty);
+    if (!r.layout.empty()) f.text("layout", r.layout);
+    return json ? f.json() : f.plain("Workspace rule " + r.selector);
 }
 
-template <class T, class F> static std::string jsonArray(const std::vector<T>& v, F f) {
-    std::string o = "[";
-    for (size_t i = 0; i < v.size(); ++i) o += (i ? "," : "") + f(v[i]);
-    return o + "]";
+static std::string bind(const Config& cfg, const Bind& b, bool json) {
+    const std::string key = b.keycode ? "" : b.key, dispatcher = b.luaRef >= 0 ? "__lua" : b.dispatcher, arg = b.luaRef >= 0 ? std::to_string(b.luaRef) : b.arg;
+    Fields f;
+    if (json) {
+        f.flag("locked", b.locked); f.flag("mouse", b.mouse); f.flag("release", b.release); f.flag("repeat", b.repeat); f.flag("longPress", b.longPress);
+        f.flag("non_consuming", b.nonConsuming); f.flag("auto_consuming", b.autoConsuming); f.flag("has_description", !b.description.empty());
+    }
+    f.num("modmask", b.mods);
+    f.text("submap", b.submap);
+    if (json) f.text("submap_universal", jbool(b.submapUniversal));
+    f.text("key", key);
+    f.num("keycode", b.keycode);
+    f.add(json ? "catch_all" : "catchall", jbool(b.catchAll), jbool(b.catchAll));
+    f.text("description", b.description);
+    f.text("dispatcher", dispatcher);
+    f.text("arg", arg);
+    if (b.luaRef >= 0 && !b.shownArg.empty()) f.text("shown", b.shownDispatcher + " " + b.shownArg); // only here: what the Lua bind does
+    std::string head = "bind";
+    for (auto& [on, c] : std::initializer_list<std::pair<bool, char>>{{b.locked, 'l'}, {b.mouse, 'm'}, {b.release, 'r'}, {b.repeat, 'e'}, {b.nonConsuming, 'n'}, {!b.description.empty(), 'd'}}) if (on) head += c;
+    if (json) return f.json();
+    std::string o = f.plain(head);
+    o.erase(head.size(), 1); // Hyprland has no colon there
+    return o;
+}
+
+static std::string monitor(WindowManager& wm, const Monitor& m, bool json) {
+    auto* focused = wm.focusedMonitor();
+    const std::string special = m.activeSpecial ? wm.workspaceName(m.activeSpecial) : "", active = wm.workspaceName(m.activeWorkspace);
+    const int w = (int)std::lround(m.full.w * m.scale), h = (int)std::lround(m.full.h * m.scale);
+    const double r[] = {m.usable.x - m.full.x, m.usable.y - m.full.y, m.full.right() - m.usable.right(), m.full.bottom() - m.usable.bottom()};
+    std::string modes, plainModes;
+    for (auto& s : m.modes) { modes += (modes.empty() ? "" : ",") + jstr(s); plainModes += s + " "; }
+    auto place = [](int id, const std::string& n) { return std::format("{{\n        \"id\": {},\n        \"name\": {}\n    }}", id, jstr(n)); };
+    Fields f;
+    if (json) { f.num("id", m.id); f.text("name", m.name); }
+    f.text("description", m.description);
+    f.text("make", m.make);
+    f.text("model", m.description);
+    if (!json) f.add("physical size (mm)", "", std::format("{}x{}", m.mmW, m.mmH));
+    f.text("serial", m.serial);
+    if (json) {
+        f.num("width", w); f.num("height", h); f.num("physicalWidth", m.mmW); f.num("physicalHeight", m.mmH);
+        f.add("refreshRate", std::format("{:.5f}", m.refreshRate), ""); f.num("x", (int)m.full.x); f.num("y", (int)m.full.y);
+    }
+    f.add(json ? "activeWorkspace" : "active workspace", place(m.activeWorkspace, active), std::format("{} ({})", m.activeWorkspace, active));
+    f.add(json ? "specialWorkspace" : "special workspace", place(m.activeSpecial, special), std::format("{} ({})", m.activeSpecial, special));
+    f.add("reserved", std::format("[{:.0f}, {:.0f}, {:.0f}, {:.0f}]", r[0], r[1], r[2], r[3]), std::format("{:.0f} {:.0f} {:.0f} {:.0f}", r[0], r[1], r[2], r[3]));
+    f.add("scale", std::format("{:.2f}", m.scale), std::format("{:.2f}", m.scale));
+    f.num("transform", 0);
+    f.add("focused", jbool(focused && focused->id == m.id), focused && focused->id == m.id ? "yes" : "no");
+    f.flag("dpmsStatus", wm.displaysOn());
+    f.add("vrr", "false", "false");
+    f.add("solitary", "\"0\"", "0");
+    f.add("solitaryBlockedBy", "null", "");
+    f.add("activelyTearing", "false", "false");
+    f.add("tearingBlockedBy", "null", "");
+    f.add("directScanoutTo", "\"0\"", "0");
+    f.add("directScanoutBlockedBy", "null", "");
+    f.add("disabled", "false", "false");
+    f.text("currentFormat", "XRGB8888");
+    f.text("mirrorOf", "none");
+    f.add("availableModes", "[" + modes + "]", plainModes);
+    if (json) return f.json();
+    std::string o = f.plain(std::format("Monitor {} (ID {})", m.name, m.id));
+    return o.insert(o.find('\n') + 1, std::format("\t{}x{}@{:.5f} at {:.0f}x{:.0f}\n", w, h, m.refreshRate, m.full.x, m.full.y));
 }
 
 static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCtlExtras& ex) {
@@ -134,59 +197,36 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
     auto parts = splitArgs(req, ' ', 2);
     const std::string cmd = parts[0], rest = parts.size() > 1 ? parts[1] : "";
     Config& cfg = wm.config();
+    auto list = [&](const auto& all, auto one) {
+        std::string o;
+        for (auto& x : all) o += (json && !o.empty() ? "," : "") + one(x);
+        return json ? "[" + o + "]" : o;
+    };
+
+    // The Hyprland this config is written for: scripts choose their dispatch syntax by it.
+    const char* version = cfg.isLua() ? "0.57.2" : "0.54.0";
+    const std::string about = std::format("Hyprland {0} built from branch hyprmac at commit hyprmac  (hyprmac 0.1.0 for macOS).\nDate: \nTag: v{0}, commits: 0\n\nno flags were set\n", version);
 
     if (cmd == "version") {
         if (json)
-            return R"({"branch": "hyprmac", "commit": "hyprmac", "version": "0.56.0", "dirty": false, "commit_message": "hyprmac 0.1.0 prototype", "commit_date": "", "tag": "v0.56.0-hyprmac", "commits": "0", "buildAquamarine": "", "buildHyprlang": "0.6.8", "buildHyprutils": "0.14.5", "buildHyprcursor": "", "buildHyprgraphics": "", "flags": [], "hyprmac": "0.1.0"})";
-        return "hyprmac 0.1.0 (Hyprland 0.56 compatible config and IPC) built with hyprlang 0.6.8\n";
+            return std::format(R"({{"branch": "hyprmac", "commit": "hyprmac", "version": "{0}", "dirty": false, "commit_message": "hyprmac 0.1.0 for macOS", "commit_date": "", "tag": "v{0}", "commits": "0", "buildAquamarine": "", "buildHyprlang": "0.6.8", "buildHyprutils": "0.14.5", "buildHyprcursor": "", "buildHyprgraphics": "", "systemAquamarine": "", "systemHyprlang": "0.6.8", "systemHyprutils": "0.14.5", "systemHyprcursor": "", "systemHyprgraphics": "", "abiHash": "", "flags": [], "hyprmac": "0.1.0"}})", version);
+        return about;
     }
-    if (cmd == "clients") {
-        std::vector<const Window*> ws;
-        for (auto& [id, w] : wm.windows()) ws.push_back(&w);
-        if (json) return jsonArray(ws, [&](const Window* w) { return clientJson(wm, *w); });
-        std::string o;
-        for (auto* w : ws) o += clientText(wm, *w);
-        return o;
-    }
+    if (cmd == "clients") return list(wm.windows(), [&](auto& x) { return client(wm, x.second, json); });
     if (cmd == "activewindow") {
         auto* w = wm.focused();
         if (!w) return json ? "{}" : "Invalid";
-        return json ? clientJson(wm, *w) : clientText(wm, *w);
+        return client(wm, *w, json);
     }
-    if (cmd == "workspaces") {
-        auto ws = wm.workspaces();
-        if (json) return jsonArray(ws, [&](const Workspace& w) { return workspaceJson(wm, w); });
-        std::string o;
-        for (auto& w : ws) o += std::format("workspace ID {} ({}) on monitor {}:\n\twindows: {}\n\n", w.id, w.name, w.monitor, 0);
-        return o;
-    }
+    if (cmd == "workspaces") return list(wm.workspaces(), [&](auto& w) { return workspace(wm, w, json); });
     if (cmd == "activeworkspace") {
         auto* m = wm.focusedMonitor();
-        if (!m) return "Invalid";
-        Workspace w{.id = m->activeWorkspace, .name = wm.workspaceName(m->activeWorkspace), .monitor = m->id};
-        return json ? workspaceJson(wm, w) : std::format("workspace ID {} ({}) on monitor {}\n", w.id, w.name, m->name);
+        if (!m) return "unsafe state";
+        return workspace(wm, {.id = m->activeWorkspace, .name = wm.workspaceName(m->activeWorkspace), .monitor = m->id}, json);
     }
-    if (cmd == "monitors") {
-        if (json) return jsonArray(wm.monitors(), [&](const Monitor& m) { return monitorJson(wm, m); });
-        std::string o;
-        for (auto& m : wm.monitors())
-            o += std::format("Monitor {} (ID {}):\n\t{:.0f}x{:.0f}@{:.3f} at {:.0f}x{:.0f}\n\tdescription: {}\n\tactive workspace: {} ({})\n\tscale: {:.2f}\n\n",
-                             m.name, m.id, m.full.w * m.scale, m.full.h * m.scale, m.refreshRate, m.full.x, m.full.y, m.description, m.activeWorkspace,
-                             wm.workspaceName(m.activeWorkspace), m.scale);
-        return o;
-    }
-    if (cmd == "binds") {
-        auto& b = cfg.binds();
-        if (json)
-            return jsonArray(b, [](const Bind& x) {
-                return std::format(R"({{"locked": {}, "mouse": {}, "release": {}, "repeat": {}, "longPress": {}, "non_consuming": {}, "has_description": {}, "modmask": {}, "submap": {}, "key": {}, "keycode": 0, "catch_all": false, "description": {}, "dispatcher": {}, "arg": {}}})",
-                                   jbool(x.locked), jbool(x.mouse), jbool(x.release), jbool(x.repeat), jbool(x.longPress), jbool(x.nonConsuming),
-                                   jbool(!x.description.empty()), x.mods, jstr(x.submap), jstr(x.key), jstr(x.description), jstr(x.dispatcher), jstr(x.arg));
-            });
-        std::string o;
-        for (auto& x : b) o += std::format("bind\n\tmodmask: {}\n\tsubmap: {}\n\tkey: {}\n\tdispatcher: {}\n\targ: {}\n\n", x.mods, x.submap, x.key, x.dispatcher, x.arg);
-        return o;
-    }
+    if (cmd == "monitors") return list(wm.monitors(), [&](auto& m) { return monitor(wm, m, json); });
+    if (cmd == "binds") return list(cfg.binds(), [&](auto& b) { return bind(cfg, b, json); });
+    if (cmd == "workspacerules") return list(cfg.workspaceRules(), [&](auto& r) { return workspaceRule(r, json); });
     if (cmd == "dispatch") {
         std::string r;
         // Hyprland 0.57: hyprctl dispatch 'hl.dsp.focus({ workspace = 2 })'
@@ -210,13 +250,33 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         auto r = cfg.describeOption(rest, json);
         return r ? *r : "no such option";
     }
-    if (cmd == "submap") return wm.submap().empty() ? "default\n" : wm.submap() + "\n";
+    if (cmd == "submap") {
+        const std::string name = wm.submap().empty() ? "default" : wm.submap();
+        return json ? "{" + jstr(name) + "}\n" : name + "\n";
+    }
+    if (cmd == "eval" || cmd == "repl") return cfg.isLua() ? cfg.evalLua(rest, cmd == "repl") : "eval is only supported with the lua config manager";
+    if (cmd == "status") {
+        const char* kind = cfg.isLua() ? "lua" : "hyprlang";
+        return json ? std::format("{{\n    \"configProvider\": \"{}\",\n    \"backend\": \"macos\"\n}}\n", kind) : std::format("configProvider: {}\nbackend: macos\n", kind);
+    }
+    if (cmd == "descriptions") return cfg.descriptions();
+    if (cmd == "rollinglog") return json ? "[\n\"log\":" + jstr(rollingLog()) + "]" : rollingLog();
+    if (cmd == "locked") return json ? std::format("{{\n    \"locked\": {}\n}}\n", jbool(wm.backend().locked())) : jbool(wm.backend().locked());
+    if (cmd == "kill") { wm.killMode = true; return "ok"; }
+    if (cmd == "getprop") {
+        auto p = splitArgs(rest, ' ');
+        if (p.size() < 2) return "not enough args";
+        auto* w = wm.selectWindow(p[0]);
+        return w ? wm.getProp(*w, p[1], json) : "window not found";
+    }
+    if (cmd == "setprop") { std::string r = wm.dispatch("setprop", rest); wm.flushPending(); return r; } // before 0.53
+    if (cmd == "decorations") {
+        auto* w = wm.selectWindow(rest);
+        return w ? wm.decorations(*w, json) : "none";
+    }
     if (cmd == "configerrors") {
         auto& e = cfg.errors();
-        if (json) return jsonArray(e, [](const std::string& s) { return jstr(s); });
-        std::string o;
-        for (auto& s : e) o += s + "\n";
-        return o;
+        return list(e, [&](const std::string& s) { return json ? jstr(s) : s + "\n"; });
     }
     if (cmd == "layouts") return json ? R"(["dwindle","master","scrolling","monocle"])" : "dwindle\nmaster\nscrolling\nmonocle\n";
     if (cmd == "animations") {
@@ -240,9 +300,42 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         return json ? std::format("{{\"x\": {:.0f}, \"y\": {:.0f}}}", x, y) : std::format("{:.0f}, {:.0f}", x, y);
     }
     if (cmd == "splash") return "hyprmac: your hyprland.conf, on a Mac";
-    if (cmd == "devices") return json ? R"({"mice": [], "keyboards": [], "tablets": [], "touch": [], "switches": []})" : "";
-    if (cmd == "layers") return json ? "{}" : "";
-    if (cmd == "globalshortcuts" || cmd == "workspacerules") return json ? "[]" : "";
+    if (cmd == "devices") {
+        // macOS has one pointer and one keyboard, however many are plugged in.
+        const auto k = wm.backend().keyboardLayouts();
+        const std::string keymap = k.active >= 0 && k.active < (int)k.names.size() ? k.names[(size_t)k.active] : "";
+        if (json)
+            return std::format(R"({{
+"mice": [{{"address": "0x1", "name": "macos-pointer", "defaultSpeed": 0.00000, "scrollFactor": -1.00}}],
+"keyboards": [{{"address": "0x2", "name": "macos-keyboard", "rules": "", "model": "", "layout": {}, "variant": {}, "options": {}, "active_layout_index": {}, "active_keymap": {}, "capsLock": {}, "numLock": false, "main": true}}],
+"tablets": [],
+"touch": [],
+"switches": []
+}})", jstr(cfg.getStr("input:kb_layout")), jstr(cfg.getStr("input:kb_variant")), jstr(cfg.getStr("input:kb_options")), k.active, jstr(keymap), jbool(k.capsLock));
+        return std::format("mice:\n\tMouse at 1:\n\t\tmacos-pointer\n\t\t\tdefault speed: 0.00000\n\t\t\tscroll factor: -1.00\n\n\nKeyboards:\n\tKeyboard at 2:\n\t\tmacos-keyboard\n\t\t\tactive layout index: {}\n\t\t\tactive keymap: {}\n\t\t\tcapsLock: {}\n\t\t\tnumLock: no\n\t\t\tmain: yes\n\n\nTablets:\n\n\nTouch:\n\n\nSwitches:\n",
+                           k.active, keymap, k.capsLock ? "yes" : "no");
+    }
+    if (cmd == "switchxkblayout") { // DEVICE next|prev|N: whatever the keyboard is called, there is the one
+        auto p = splitArgs(rest, ' ');
+        const auto k = wm.backend().keyboardLayouts();
+        const int n = (int)k.names.size();
+        if (p.size() < 2) return "not enough args";
+        if (!n) return "no device";
+        int to = p[1] == "next" ? (k.active + 1) % n : p[1] == "prev" ? (k.active + n - 1) % n : -1;
+        if (to < 0) {
+            if (p[1].empty() || !std::ranges::all_of(p[1], [](unsigned char c) { return std::isdigit(c); })) return "invalid arg 2";
+            to = std::atoi(p[1].c_str());
+            if (to >= n) return "layout idx out of range of " + std::to_string(n);
+        }
+        wm.backend().useLayout(to);
+        return "ok";
+    }
+    if (cmd == "layers") { // the menu bar and the Dock are macOS's own, and it doesn't list them
+        std::string o = list(wm.monitors(), [&](auto& m) { return json ? jstr(m.name) + ": {\"levels\": {\"0\": [], \"1\": [], \"2\": [], \"3\": []}}" : "Monitor " + m.name + ":\n\n"; });
+        if (json) { o.front() = '{'; o.back() = '}'; }
+        return o;
+    }
+    if (cmd == "globalshortcuts") return json ? "[]" : "";
     if (cmd == "plugin") return "no plugins loaded";
     if (cmd == "notify") {
         // notify ICON TIME_MS COLOR MESSAGE
@@ -255,8 +348,14 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         wm.backend().showErrorBar(p.size() > 1 && p[0] != "disable" ? std::vector<std::string>{p[1]} : std::vector<std::string>{});
         return "ok";
     }
-    if (cmd == "dismissnotify" || cmd == "setcursor" || cmd == "switchxkblayout" || cmd == "output") return "ok";
-    if (cmd == "systeminfo") return "hyprmac 0.1.0 on macOS\n";
+    if (cmd == "dismissnotify" || cmd == "setcursor" || cmd == "reloadshaders" || cmd == "output") return "ok";
+    if (cmd == "systeminfo") {
+        struct utsname u{};
+        uname(&u);
+        std::string o = about + std::format("\n\nSystem Information:\nSystem name: {}\nRelease: {}\nVersion: {}\n\nMonitor info:", u.sysname, u.release, u.version); // not the node name: people paste this in issues
+        for (auto& m : wm.monitors()) o += std::format("\n\tPanel {}: {:.0f}x{:.0f}, {}", m.name, m.full.w * m.scale, m.full.h * m.scale, m.description);
+        return o + "\n";
+    }
     if ((cmd == "animtest" || cmd == "animstats" || cmd == "settings" || cmd == "mac") && ex.platformCommand) return ex.platformCommand(req);
     return "unknown request";
 }

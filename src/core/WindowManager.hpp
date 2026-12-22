@@ -54,8 +54,17 @@ class WindowManager {
     void forgetKeys() { m_held.clear(); m_downKeys.clear(); m_downMods.clear(); ++m_longPress; } // we may have missed some coming up
     // Mouse, in the same coordinates as window frames. button is a Linux code: 272 left, 273 right, 274 middle.
     // True when a bind took it, and then the app under the cursor shouldn't see it.
+    bool killMode = false; // hyprctl kill: the next click ends the app under it
     bool handleButton(uint32_t mods, int button, bool pressed, double x, double y);
     void handleMotion(double x, double y);  // while dragging
+    void layoutSwitched(const std::string& name) { emit("activelayout", "macos-keyboard," + name); }
+    bool visible(const Window& w) const;
+    int  focusHistory(const Window& w) const; // 0: has the focus, 1: had it before that, ...
+    bool displaysOn() const { return m_displaysOn; }
+    const char* layoutNameOf(int workspace) { return layoutFor(workspace)->name(); }
+    bool persistent(int workspace) const { return ruleFor(workspace).persistent.value_or(false); }
+    std::string getProp(const Window& w, const std::string& prop, bool json) const;
+    std::string decorations(const Window& w, bool json) const;
     void handleHover(double x, double y);   // otherwise: input:follow_mouse
     bool handleScroll(uint32_t mods, bool up);
     bool handleWheel(uint32_t mods, const std::string& key); // mouse_up, mouse_down, mouse_left, mouse_right
@@ -179,6 +188,7 @@ class WindowManager {
     bool   elsewhere(int workspace) const;            // has windows, on a Desktop that isn't showing
     bool   laidOut(int workspace) const;              // showing, or what a hidden Desktop will show
     WindowID admit(Window w, bool found);
+    void joinGroup(Window& w, Window& onto) { addToGroup(w, onto); emit("moveintogroup", hexAddr(w.id)); }
     std::string execute(const std::string& line); // a command, maybe with [rules] before it
     std::vector<std::pair<std::string, std::string>> takeExecRules(const Window& w);
     struct Starting { std::vector<std::pair<std::string, std::string>> rules; Started what; std::chrono::steady_clock::time_point until; };
@@ -189,12 +199,13 @@ class WindowManager {
     void   settleOnDesktop(int workspace);            // it belongs to the Desktop its monitor shows now
     int    resolveWorkspace(const std::string& arg, Monitor& m, bool* isSpecial = nullptr);
     int    specialIdFor(const std::string& name);
-    bool   visible(const Window& w) const;
     Window* neighbour(const Window& from, char dir);
     void   emit(const std::string& n, const std::string& d);
     void   windowEvent(const char* name, const Window& w); // one that only hyprland.lua hears of
     void   emitActive();
     void   updateBorders();
+    double borderSizeOf(const Window& w) const;
+    Gradient borderColorOf(const Window& w, bool active) const;
     Gradient borderColorOf(const Window& w) const;
     std::vector<Border> m_borders;
     Monitor& monitorFor(int workspace);

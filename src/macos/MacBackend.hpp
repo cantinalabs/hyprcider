@@ -38,6 +38,10 @@ class MacBackend final : public IBackend {
     Started exec(const std::string& cmd, const std::vector<std::pair<std::string, std::string>>& env) override;
     bool startedBy(const Started& what, const Window& w) override;
     bool onMediaKey(CGEventRef ev);
+    bool locked() override;
+    void layoutSwitched();
+    Layouts keyboardLayouts() override;
+    void useLayout(int index) override;
     void warpCursor(double x, double y) override;
     std::pair<double, double> cursorPos() override;
     std::optional<WindowID> windowAt(double x, double y) override;
