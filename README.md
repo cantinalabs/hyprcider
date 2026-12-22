@@ -94,7 +94,7 @@ These are Hyprland's. Super is Command unless you choose another key.
 |---|---|
 | Super + Q | Open a terminal (kitty, or the terminal app you have) |
 | Super + C | Close the window |
-| Super + E | Open Finder |
+| Super + E | Open a new Finder window on the current Desktop |
 | Super + R | Open the app launcher |
 | Super + V | Float the window, or tile it again |
 | Super + J | Turn the split |

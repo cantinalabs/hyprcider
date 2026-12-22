@@ -670,6 +670,28 @@ void MacBackend::closeWindow(WindowID id) {
     }
 }
 
+// opening a folder can jump to a finder window on another desktop but the menu item never does
+static bool newFinderWindow() {
+    auto get = [](id el, CFStringRef attr) -> id {
+        CFTypeRef v = nullptr;
+        AXUIElementCopyAttributeValue((__bridge AXUIElementRef)el, attr, &v);
+        return CFBridgingRelease(v);
+    };
+    NSRunningApplication* finder = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.finder"].firstObject;
+    if (!finder) return false;
+    id app = CFBridgingRelease(AXUIElementCreateApplication(finder.processIdentifier));
+    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, 1);
+    id bar = get(app, kAXMenuBarAttribute);
+    if (!bar) return false;
+    for (id title in get(bar, kAXChildrenAttribute))
+        for (id menu in get(title, kAXChildrenAttribute))
+            for (id item in get(menu, kAXChildrenAttribute))
+                // cmd n so it works in any language
+                if ([get(item, kAXMenuItemCmdCharAttribute) isEqual:@"N"] && [get(item, kAXMenuItemCmdModifiersAttribute) isEqual:@0])
+                    return AXUIElementPerformAction((__bridge AXUIElementRef)item, kAXPressAction) == kAXErrorSuccess;
+    return false;
+}
+
 Started MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<std::string, std::string>>& env) {
     std::string cmd = trim(cmdIn);
     Started started{.pid = 0, .app = "", .at = [NSDate date].timeIntervalSince1970};
@@ -683,8 +705,9 @@ Started MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<s
     auto installed = [](const std::string& b) { return [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:[NSString stringWithUTF8String:b.c_str()]] != nil; };
     const std::string bundle = macAppFor(first.substr(first.rfind('/') + 1), installed);
     if (!bundle.empty() && installed(bundle)) started.app = bundle;
+    bool finder = false;
     if (!onPath && cmd.find("dmenu") == std::string::npos) { // pipes go to the stand in
-        if (bundle == "com.apple.finder") cmd = "open \"$HOME\""; // finder is always running so open a window
+        if (bundle == "com.apple.finder") finder = true;
         else if (!bundle.empty()) cmd = "open -b " + bundle + (cmd.size() > first.size() ? " --args" + cmd.substr(first.size()) : "");
     }
     if (first == "open") { // open -a and open -b
@@ -693,7 +716,15 @@ Started MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<s
             std::string name = std::regex_replace(m[2].str(), std::regex(R"(^["']|["']$|\\)"), "");
             if (m[1].str().back() == 'b') started.app = name;
             else if (NSString* p = [NSWorkspace.sharedWorkspace fullPathForApplication:[NSString stringWithUTF8String:name.c_str()]]) started.app = [[NSBundle bundleWithPath:p].bundleIdentifier UTF8String] ?: "";
+            finder = started.app == "com.apple.finder" && m.prefix() == "open" && trim(m.suffix()).empty(); // no folder given
         }
+    }
+    if (finder) {
+        log(LogLevel::Info, "exec: new finder window");
+        dispatch_async(m_axQueue, ^{
+            if (!newFinderWindow()) [NSWorkspace.sharedWorkspace openURL:NSFileManager.defaultManager.homeDirectoryForCurrentUser];
+        });
+        return started;
     }
     std::vector<std::string> envs;
     for (char** e = environ; *e; ++e) {
