@@ -3,6 +3,7 @@
 #include "core/Bezier.hpp"
 #include "core/Settings.hpp"
 #include <filesystem>
+#include <fstream>
 #include "core/WindowManager.hpp"
 #include "core/IPC.hpp"
 #include "core/HyprCtl.hpp"
@@ -815,6 +816,39 @@ static void testFollowMouse() {
     c.keyword("input:follow_mouse", "0");
     over(3);
     CHECK(wm.focused()->id == 1);
+}
+
+// everything from when this was called hyprmac
+static void testOldName() {
+    {
+        TempConfig f("hyprmac {\n super_key = option\n borders = false\n}\nhyprmac:title_bar_stacking = 0\nhyprcider:title_bar_stacking = 1\n");
+        Config     c(f.file);
+        CHECK(c.load().empty());
+        CHECK(c.getStr("hyprcider:super_key") == "option" && c.getInt("hyprcider:borders") == 0);
+        CHECK(c.getInt("hyprcider:title_bar_stacking") == 1); // new name wins
+        CHECK(!c.keyword("hyprmac:super_key", "ctrl") && c.getStr("hyprcider:super_key") == "ctrl");
+        CHECK(c.describeOption("hyprmac:super_key", false) == c.describeOption("hyprcider:super_key", false));
+    }
+    for (const char* name : {"hyprmac", "hyprcider"}) {
+        TempConfig f(std::format("if tostring(hl.version()):find(\"{0}\") then hl.config({{ {0} = {{ super_key = \"option\" }} }}) end\n", name), "hyprland.lua");
+        Config     c(f.file);
+        CHECK(c.load().empty() && c.getStr("hyprcider:super_key") == "option");
+    }
+    TempConfig f("bind = SUPER, c, killactive\nbind = SUPER, q, exec, x\n");
+    const auto old = f.dir / "hyprmac-settings.conf";
+    auto write = [](const std::filesystem::path& p, const char* text) { std::ofstream(p) << text; };
+    CHECK(!Settings::carryOver(f.file)); // nothing to do
+    write(old, "# old\nunbind = SUPER, q\nmovebind = SUPER, c, SUPER, q\nhyprmac:control_shortcuts = 1\nhyprmac:border_colors = wallpaper\n");
+    write(f.dir / ".hyprmac-welcome-done", "done\n");
+    CHECK(Settings::carryOver(f.file) && !std::filesystem::exists(old));
+    CHECK(std::filesystem::exists(f.dir / ".hyprcider-welcome-done") && !std::filesystem::exists(f.dir / ".hyprmac-welcome-done"));
+    Settings s(Settings::pathFor(f.file));
+    CHECK(s.lines().size() == 4 && s.lines()[2] == std::pair(std::string("hyprcider:control_shortcuts"), std::string("1")));
+    Config c(f.file);
+    CHECK(c.load().empty() && c.getInt("hyprcider:control_shortcuts") == 1 && c.getStr("hyprcider:border_colors") == "wallpaper");
+    CHECK(c.binds().size() == 1 && c.binds()[0].key == "q" && c.binds()[0].dispatcher == "killactive");
+    write(old, "hyprmac:control_shortcuts = 0\n"); // never over newer settings
+    CHECK(!Settings::carryOver(f.file) && std::filesystem::exists(old) && Settings(Settings::pathFor(f.file)).lines() == s.lines());
 }
 
 // settings file
@@ -1943,6 +1977,7 @@ int main(int argc, char** argv) {
     if (argc > 1) testLuaApi();
     testChangesWhileRunning();
     testControlShortcuts();
+    testOldName();
     testWallpaperColors();
     testBorders();
     testLua(argv[1]);

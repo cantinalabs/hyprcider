@@ -106,6 +106,7 @@ class Config {
     std::vector<std::string> load();
     // hyprctl keyword
     std::optional<std::string> keyword(const std::string& name, const std::string& value);
+    static std::string         currentName(const std::string& option); // hyprmac: is now hyprcider:
 
     // hyprland.lua
     bool        isLua() const { return m_path.ends_with(".lua"); }

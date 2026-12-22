@@ -13,6 +13,7 @@ class Settings {
   public:
     explicit Settings(std::string path) : m_path(std::move(path)) { load(); }
     static std::string pathFor(const std::string& configPath);
+    static bool        carryOver(const std::string& configPath); // take over the files hyprmac left
 
     void load();
     bool save() const; // deletes the file when its empty

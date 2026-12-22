@@ -1,10 +1,12 @@
 // hyprcider main
+#include "LoginItem.hpp"
 #include "MacBackend.hpp"
 #include "SettingsUI.hpp"
 #include "Welcome.hpp"
 #include "core/HyprCtl.hpp"
 #include "core/IPC.hpp"
 #include "core/Log.hpp"
+#include "core/Settings.hpp"
 #include "core/WindowManager.hpp"
 #import <AppKit/AppKit.h>
 #include <csignal>
@@ -36,8 +38,11 @@ static bool onlyInstance() {
     const std::string dir = IPCServer::runtimeDir() + "/hypr";
     std::error_code   ec;
     std::filesystem::create_directories(dir, ec);
-    const int fd = open((dir + "/hyprcider.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
-    return fd < 0 || flock(fd, LOCK_EX | LOCK_NB) == 0;
+    for (const char* name : {"/hyprcider.lock", "/hyprmac.lock"}) { // hyprmac is the old name
+        const int fd = open((dir + name).c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+        if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0) return false;
+    }
+    return true;
 }
 
 // needs accessibility by now
@@ -113,7 +118,7 @@ int main(int argc, char** argv) {
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
 
         if (o.onlyPids.empty() && !onlyInstance()) {
-            std::fprintf(stderr, "Hyprcider is already running. Quit it from its menu bar icon first.\n");
+            std::fprintf(stderr, "Hyprcider, or hyprmac as it was called, is already running. Quit it from its menu bar icon first.\n");
             return 1;
         }
         // guide on first launch
@@ -127,6 +132,10 @@ int main(int argc, char** argv) {
                                  "Allow it in System Settings > Privacy & Security > Accessibility (for your terminal, or for Hyprcider),\n"
                                  "then run Hyprcider again.\n");
             return 1;
+        }
+        if (!trying) {
+            if (Settings::carryOver(o.cfgPath)) log(LogLevel::Info, "moved your settings to {}", Settings::pathFor(o.cfgPath));
+            carryOverLogin(launchAgentsDir());
         }
         const bool guide = !trying && !std::filesystem::exists(marker);
         if (guide || !trusted) {

@@ -29,4 +29,9 @@ bool setOpensAtLogin(bool on, const std::string& dir) {
     return [agent writeToFile:fileIn(dir) atomically:YES];
 }
 
+void carryOverLogin(const std::string& dir) {
+    NSString* old = [@(dir.c_str()) stringByAppendingPathComponent:@"local.hyprmac.login.plist"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:old] && setOpensAtLogin(true, dir)) [NSFileManager.defaultManager removeItemAtPath:old error:nil];
+}
+
 } // namespace hm

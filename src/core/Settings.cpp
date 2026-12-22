@@ -11,6 +11,20 @@ std::string Settings::pathFor(const std::string& configPath) {
     return (std::filesystem::path(configPath).parent_path() / "hyprcider-settings.conf").string();
 }
 
+bool Settings::carryOver(const std::string& configPath) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path  dir = fs::path(configPath).parent_path(), old = dir / "hyprmac-settings.conf";
+    if (fs::exists(dir / ".hyprmac-welcome-done", ec) && !fs::exists(dir / ".hyprcider-welcome-done", ec)) fs::rename(dir / ".hyprmac-welcome-done", dir / ".hyprcider-welcome-done", ec);
+    if (!fs::exists(old, ec) || fs::exists(pathFor(configPath), ec)) return false;
+    Settings now(pathFor(configPath));
+    now.m_lines = parse(old.string());
+    for (auto& [k, v] : now.m_lines) k = Config::currentName(k);
+    if (!now.save()) return false; // the old file stays
+    fs::remove(old, ec);
+    return true;
+}
+
 std::vector<std::pair<std::string, std::string>> Settings::parse(const std::string& path) {
     std::vector<std::pair<std::string, std::string>> out;
     std::ifstream f(path);

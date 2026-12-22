@@ -128,6 +128,12 @@ static CParseResult hSource(const char*, const char* v) {
 static CConfig* g_parser = nullptr;
 CParseResult    hmParseFile(const std::string& f) { return g_parser->parseFile(f.c_str()); }
 
+// our options from when this was called hyprmac
+static const char* OLD_NAMES[] = {
+    "hyprmac:animation_method", "hyprmac:super_key", "hyprmac:title_bar_stacking", "hyprmac:control_shortcuts",
+    "hyprmac:borders", "hyprmac:border_colors", "hyprmac:frame_log",
+};
+
 // options hyprland removed but old configs still have
 static const char* LEGACY_OPTIONS[] = {
     "dwindle:pseudotile", "dwindle:no_gaps_when_only", "master:new_is_master", "master:no_gaps_when_only",
@@ -217,6 +223,7 @@ void Config::createParser() {
     m_cfg->addConfigValue("hyprcider:borders", CConfigValue{(INT)1});                   // draw the borders
     m_cfg->addConfigValue("hyprcider:border_colors", CConfigValue{(STRING) "config"}); // config or wallpaper
     m_cfg->addConfigValue("hyprcider:frame_log", CConfigValue{(INT)1});
+    for (auto* o : OLD_NAMES) m_cfg->addConfigValue(o, CConfigValue{(STRING) ""});
 
     m_cfg->addSpecialCategory("device", {.key = "name", .ignoreMissing = true});
     for (auto* v : {"sensitivity", "accel_profile", "kb_layout", "kb_variant", "kb_options", "natural_scroll", "enabled",
@@ -260,6 +267,11 @@ std::vector<std::string> Config::load() {
     createParser();
     auto res = m_cfg->parse();
     g_parsing = nullptr;
+    for (auto* o : OLD_NAMES) {
+        auto *old = m_cfg->getConfigValuePtr(o), *now = m_cfg->getConfigValuePtr(currentName(o).c_str());
+        if (!old->m_bSetByUser || now->m_bSetByUser) continue;
+        if (auto err = keyword(o, std::any_cast<const char*>(old->getValue()))) m_errors.push_back(*err);
+    }
     if (isLua()) loadLua();
     if (res.error) {
         for (auto& l : splitArgs(res.getError(), '\n'))
@@ -295,9 +307,11 @@ void Config::applySettings() {
     if (!lines.empty()) log(LogLevel::Info, "applied {} changes from {}", lines.size(), path);
 }
 
+std::string Config::currentName(const std::string& option) { return option.starts_with("hyprmac:") ? "hyprcider" + option.substr(7) : option; }
+
 std::optional<std::string> Config::keyword(const std::string& name, const std::string& value) {
     g_parsing = this;
-    auto r = m_cfg->parseDynamic(name.c_str(), value.c_str());
+    auto r = m_cfg->parseDynamic(currentName(name).c_str(), value.c_str());
     g_parsing = nullptr;
     if (r.error) return r.getError();
     return std::nullopt;
@@ -393,7 +407,7 @@ std::string Config::descriptions() const {
 }
 
 std::optional<std::string> Config::describeOption(const std::string& name, bool json, bool raw) const {
-    auto* v = m_cfg ? m_cfg->getConfigValuePtr(name.c_str()) : nullptr;
+    auto* v = m_cfg ? m_cfg->getConfigValuePtr(currentName(name).c_str()) : nullptr;
     if (!v) return std::nullopt;
     auto a = v->getValue();
     std::string kind, val;
