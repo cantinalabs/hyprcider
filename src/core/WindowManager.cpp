@@ -111,6 +111,44 @@ Box WindowManager::applyGaps(const Box& n, const Box& area) const {
     return n.inset(t, r, b, l).round();
 }
 
+std::pair<double, double> WindowManager::minTile(WindowID id, Edges e) {
+    auto* w = window(id);
+    if (!w || (w->minW <= 0 && w->minH <= 0)) return {0, 0};
+    auto gin  = m_cfg.getGaps("general:gaps_in"), gout = m_cfg.getGaps("general:gaps_out");
+    const double border = (double)m_cfg.getInt("general:border_size");
+    const double h = (e.t ? gout[0] : gin[0]) + (e.b ? gout[2] : gin[2]) + 2 * border;
+    const double v = (e.r ? gout[1] : gin[1]) + (e.l ? gout[3] : gin[3]) + 2 * border;
+    return {w->minW > 0 ? w->minW + v : 0, w->minH > 0 ? w->minH + h : 0};
+}
+
+std::vector<double> shareOut(double total, const std::vector<double>& weights, const std::vector<double>& mins) {
+    const size_t n = weights.size();
+    double sumMin = 0;
+    for (double m : mins) sumMin += m;
+    std::vector<double> out(n);
+    if (sumMin > total) {
+        for (size_t i = 0; i < n; ++i) out[i] = total * mins[i] / sumMin;
+        // a window that never refused a size still needs to be seen
+        const double floor = total * 0.1;
+        double fixed = 0, rest = 0;
+        for (size_t i = 0; i < n; ++i) (out[i] < floor ? fixed : rest) += out[i] < floor ? floor : out[i];
+        if (fixed < total && rest > 0) for (auto& o : out) o = o < floor ? floor : o * (total - fixed) / rest;
+        else for (auto& o : out) o = total / (double)n;
+        return out;
+    }
+    std::vector<bool> pinned(n, false);
+    while (true) {
+        double left = total, w = 0;
+        for (size_t i = 0; i < n; ++i) if (pinned[i]) left -= mins[i]; else w += weights[i];
+        bool again = false;
+        for (size_t i = 0; i < n; ++i) {
+            out[i] = pinned[i] ? mins[i] : left * weights[i] / w;
+            if (!pinned[i] && out[i] < mins[i] - 1e-6) { pinned[i] = true; again = true; }
+        }
+        if (!again) return out;
+    }
+}
+
 // ------------------------------------------------------------------ monitors
 void WindowManager::setMonitors(std::vector<Monitor> mons) {
     std::set<int> used;
@@ -222,6 +260,38 @@ void WindowManager::arrangeMonitor(Monitor& m, bool animate) {
     if (m.activeSpecial) arrange(m.activeSpecial, animate);
 }
 
+// An app that refuses to be smaller than its minimum keeps it. Without SIP partly off nobody can
+// force it, so when a tile is too small the window overlaps its neighbours, but it never hangs off
+// the screen, and windows that would cover each other completely are cascaded to stay reachable.
+void WindowManager::growToMinimum(int ws, const Monitor& m) {
+    constexpr double STEP = 32; // a title bar
+    const Box&       room = m.usable;
+    std::vector<Box>     taken;
+    std::vector<Window*> grown;
+    for (auto& [id, w] : m_windows) {
+        if (w.workspace != ws || w.floating || w.fullscreen) continue;
+        (w.minW > w.target.w || w.minH > w.target.h ? (void)grown.push_back(&w) : (void)taken.push_back(w.target));
+    }
+    for (Window* w : grown) {
+        Box&         t  = w->target;
+        const double tw = std::max(t.w, w->minW), th = std::max(t.h, w->minH);
+        const double maxX = std::max(room.x, room.right() - tw), maxY = std::max(room.y, room.bottom() - th);
+        t = {std::clamp(t.x, room.x, maxX), std::clamp(t.y, room.y, maxY), tw, th};
+        auto place = [&](double x, double y) {
+            if (x < room.x || y < room.y || x > maxX || y > maxY) return false;
+            if (std::ranges::any_of(taken, [&](const Box& o) { return std::abs(o.x - x) < STEP - 1 && std::abs(o.y - y) < STEP - 1; })) return false;
+            t.x = x; t.y = y;
+            return true;
+        };
+        const double x0 = t.x, y0 = t.y;
+        bool done = false;
+        for (int i = 0; !done && i < 200; ++i) done = place(x0 - STEP * i, y0 - STEP * i); // up and to the left, like a cascade
+        for (double y = maxY; !done && y >= room.y; y -= STEP)                              // else anywhere free
+            for (double x = maxX; !done && x >= room.x; x -= STEP) done = place(x, y);
+        taken.push_back(t);
+    }
+}
+
 void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
     Monitor& m = monitorFor(ws);
     const bool shown = ws == m.activeWorkspace || ws == m.activeSpecial;
@@ -233,6 +303,7 @@ void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
     }
     layoutFor(ws)->arrange(*this, ws, area);
 
+    growToMinimum(ws, m);
     std::vector<FrameChange> moves, opens;
     for (auto& [id, w] : m_windows) {
         if (w.workspace != ws) continue;
@@ -353,10 +424,40 @@ void WindowManager::windowFrameChanged(WindowID id, const Box& b, bool byUser) {
     if (!w) return;
     if (w->floating) { w->frame = b; w->floatBox = b; w->hasFloatBox = true; return; }
     if (byUser && !b.near(w->target, 2)) {
-        // Tiled windows snap back, like Hyprland, until mouse moves/resizes are bound in M1.
+        // Tiled windows snap back, like Hyprland. If this one can be smaller than we thought, note it.
+        if (b.w < w->minW - 2) w->minW = 0;
+        if (b.h < w->minH - 2) w->minH = 0;
         w->frame = b;
         arrange(w->workspace);
     }
+}
+
+void WindowManager::windowRefused(WindowID id, double minW, double minH) {
+    auto* w = window(id);
+    if (!w || (minW <= w->minW && minH <= w->minH)) return;
+    w->minW = std::max(w->minW, minW);
+    w->minH = std::max(w->minH, minH);
+    log(LogLevel::Info, "{} won't go below {:.0f}x{:.0f}; making room", w->cls, w->minW, w->minH);
+    if (!w->floating && visible(*w)) arrange(w->workspace);
+}
+
+void WindowManager::windowSettled(WindowID id, const Box& got) {
+    auto* w = window(id);
+    if (!w || got.empty() || !visible(*w)) return;
+    if (w->floating) {
+        // keep what we remember equal to what is there, or a resize from the left edge would creep
+        if (got.w > w->floatBox.w + 2) w->minW = w->floatBox.w = got.w;
+        if (got.h > w->floatBox.h + 2) w->minH = w->floatBox.h = got.h;
+        w->frame = w->target = w->floatBox;
+        return;
+    }
+    bool learned = false;
+    if (got.w > w->target.w + 2 && got.w > w->minW) { w->minW = got.w; learned = true; }
+    if (got.h > w->target.h + 2 && got.h > w->minH) { w->minH = got.h; learned = true; }
+    if (!learned) return;
+    log(LogLevel::Info, "{} won't go below {:.0f}x{:.0f}; making room", w->cls, w->minW, w->minH);
+    w->frame = got;
+    arrange(w->workspace);
 }
 
 // ------------------------------------------------------------------ focus and events
@@ -581,6 +682,7 @@ bool WindowManager::handleKey(uint32_t mods, const std::string& key, bool presse
 // ------------------------------------------------------------------ config
 void WindowManager::reloadConfig() {
     m_heldReleaseBinds.clear(); // their Lua functions belong to the old config
+    for (auto& [id, w] : m_windows) w.minW = w.minH = 0; // apps change their minds; learn afresh
     auto errs = m_cfg.load();
     m_backend.showErrorBar(errs);
     emit("configreloaded", "");
@@ -657,6 +759,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         if (!w) return "no window";
         bool want = name == "togglefloating" ? !w->floating : name == "setfloating";
         if (want == w->floating) return "ok";
+        w->minW = w->minH = 0;
         if (want) {
             layoutFor(w->workspace)->remove(*this, *w);
             w->floating = true;

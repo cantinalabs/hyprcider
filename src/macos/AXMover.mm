@@ -125,6 +125,7 @@ void AXMover::start(const Target& t, const AnimationSpec& spec) {
     it.bounds     = t.bounds;
     it.report     = t.report;
     it.active     = true;
+    it.probe      = animated && !t.park && (t.to.w < it.okW - 1 || t.to.h < it.okH - 1);
     it.hasSent    = it.hasSent && carryOn;
     w->hz         = std::clamp(t.hz, 30.0, 240.0);
     if (w->running) return;
@@ -142,6 +143,14 @@ void AXMover::run(std::shared_ptr<Worker> w) {
     while (true) {
         struct Step { WindowID id; uint64_t gen; AXUIElementRef win; Box box, old, bounds; bool final, known, report; std::optional<Box> park; };
         std::vector<Step> steps;
+        struct Ask { WindowID id; AXUIElementRef win; Box to, bounds; };
+        std::vector<Ask> asks;
+        {
+            std::lock_guard lock(m_mutex);
+            for (auto& [id, it] : w->items)
+                if (it.active && it.probe) { it.probe = false; asks.push_back({id, (AXUIElementRef)CFRetain(it.win), it.to, it.bounds}); }
+        }
+        for (auto& a : asks) { probe(w, a.id, a.win, a.to, a.bounds); CFRelease(a.win); }
         const uint64_t    now = mach_absolute_time();
         double            hz  = 60;
         {
@@ -192,10 +201,45 @@ void AXMover::run(std::shared_ptr<Worker> w) {
     if (enhanced) enhancedOn(w->app);
 }
 
+// Before a window shrinks further than it ever has, ask for the final size in place, see what the
+// app allows, and put the size back. It is over within a frame, and the layout can plan around
+// the app's minimum right away instead of after a whole animation into a tile that is too small.
+void AXMover::probe(std::shared_ptr<Worker> w, WindowID id, AXUIElementRef win, const Box& to, const Box& bounds) {
+    Box old = read(win);
+    if (old.empty() || (to.w >= old.w - 1 && to.h >= old.h - 1)) return;
+    const Box home = old;
+    if (!inside(old, bounds)) { // resizes aren't honoured out there
+        old.x = bounds.x; old.y = bounds.y;
+        setPos(win, old);
+    }
+    // The other side is asked to shrink a little too, as a sign of life.
+    const Box want{old.x, old.y, std::max(1.0, to.w < old.w - 1 ? to.w : old.w - 8), std::max(1.0, to.h < old.h - 1 ? to.h : old.h - 8)};
+    setSize(win, want);
+    const Box got = read(win);
+    bool answers = got.w < old.w - 1 || got.h < old.h - 1;
+    if (!answers) { // at its minimum already, or just slow to answer? Then it wouldn't grow at once either.
+        setSize(win, Box{old.x, old.y, old.w + 8, old.h + 8});
+        const Box grown = read(win);
+        answers = grown.w > old.w + 1 || grown.h > old.h + 1;
+    }
+    setSize(win, old);
+    if (home.x != old.x || home.y != old.y) setPos(win, home);
+    if (got.empty() || !answers) return; // no telling: the check after the move deals with it
+    const double minW = to.w < old.w - 1 && got.w > to.w + 2 ? got.w : 0, minH = to.h < old.h - 1 && got.h > to.h + 2 ? got.h : 0;
+    {
+        std::lock_guard lock(m_mutex);
+        if (auto it = w->items.find(id); it != w->items.end()) {
+            it->second.okW = std::min(it->second.okW, got.w);
+            it->second.okH = std::min(it->second.okH, got.h);
+        }
+    }
+    if (minW > 0 || minH > 0) dispatch_async(dispatch_get_main_queue(), ^{ if (m_refused) m_refused(id, minW, minH); });
+}
+
 // Apps may resize a moment after we ask, so a size that is still wrong gets two more looks
 // before we believe the app refuses it.
 void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIElementRef win, Box asked, Box bounds, int attempt) {
-    static constexpr int WAIT_MS[] = {40, 120};
+    static constexpr int WAIT_MS[] = {30, 60};
     Box got = read(win);
     if (got.empty()) return; // closed
     if (attempt == 1 && !got.near(asked, 2)) { // it may have hung over the edge on the way: ask once more from a safe spot

@@ -218,6 +218,92 @@ static void testMaster() {
     CHECK(std::abs(wm.windows().at(4).target.w - (1920 * 0.7 - 22 - 7)) < 1.01);
 }
 
+// Apps that refuse to go below a size: every window stays on screen, and none overlap while they fit.
+struct StubbornBackend : FakeBackend {
+    WindowManager* wm = nullptr;
+    std::map<WindowID, std::pair<double, double>> mins;
+    std::map<WindowID, Box> late; // the newest report only: MacBackend drops reports about older targets
+    void applyFrames(const std::vector<FrameChange>& c, const AnimationSpec& s) override {
+        FakeBackend::applyFrames(c, s);
+        for (auto& x : c) {
+            Box b = x.to;
+            if (auto m = mins.find(x.id); m != mins.end()) { b.w = std::max(b.w, m->second.first); b.h = std::max(b.h, m->second.second); }
+            late[x.id] = b;
+        }
+    }
+    int settle() { // deliver what the apps did, as the Mac backend does once they stop; returns the rounds it took
+        int rounds = 0;
+        for (; !late.empty() && rounds < 50; ++rounds) {
+            auto now = std::move(late);
+            late.clear();
+            for (auto& [id, b] : now) wm->windowSettled(id, b);
+        }
+        return rounds;
+    }
+};
+static bool onScreen(const Box& b, const Box& a) { return b.x >= a.x && b.y >= a.y && b.right() <= a.right() && b.bottom() <= a.bottom(); }
+static int overlaps(WindowManager& wm) {
+    int n = 0;
+    for (auto& [i, a] : wm.windows()) for (auto& [j, b] : wm.windows())
+        if (i < j && std::min(a.target.right(), b.target.right()) - std::max(a.target.x, b.target.x) > 1 &&
+            std::min(a.target.bottom(), b.target.bottom()) - std::max(a.target.y, b.target.y) > 1) ++n;
+    return n;
+}
+
+static void testMinimumSizes() {
+    auto sum = [](const std::vector<double>& v) { double s = 0; for (double x : v) s += x; return s; };
+    CHECK((shareOut(1000, {1, 1}, {0, 0}) == std::vector<double>{500, 500}));
+    CHECK((shareOut(1000, {1, 1}, {700, 0}) == std::vector<double>{700, 300}));
+    NEAR(sum(shareOut(1000, {1, 1, 1}, {900, 800, 0})), 1000);
+    CHECK(shareOut(1000, {1, 1, 1}, {900, 800, 0})[2] >= 100);
+
+    for (const char* layout : {"dwindle", "master"}) for (const char* preserve : {"0", "1"}) {
+        for (int count = 2; count <= 8; ++count) {
+            Config c("../examples/hyprland.conf");
+            c.load();
+            c.keyword("general:layout", layout);
+            c.keyword("dwindle:preserve_split", preserve);
+            StubbornBackend be;
+            WindowManager wm(c, be);
+            be.wm = &wm;
+            wm.setMonitors({testMonitor()});
+            for (int i = 1; i <= count; ++i) {
+                be.mins[i] = {500, 300};
+                wm.windowOpened(mk(i, "app"));
+                CHECK(be.settle() < 50); // comes to rest
+            }
+            for (auto& [id, w] : wm.windows()) {
+                CHECK(onScreen(w.target, testMonitor().usable));
+                CHECK(w.target.w >= 500 && w.target.h >= 300);
+            }
+            if (count <= 4) CHECK(overlaps(wm) == 0); // four fit easily (3 x 3 is the most that could)
+            for (auto& [i, a] : wm.windows()) for (auto& [j, b] : wm.windows()) // nobody is completely hidden
+                if (i < j) CHECK(std::abs(a.target.x - b.target.x) >= 31 || std::abs(a.target.y - b.target.y) >= 31);
+        }
+    }
+    // the split line moves instead of the window hanging out: 1200 wide on the right half of 1920
+    Config c("../examples/hyprland.conf");
+    c.load();
+    StubbornBackend be;
+    WindowManager wm(c, be);
+    be.wm = &wm;
+    wm.setMonitors({testMonitor()});
+    be.mins[2] = {1200, 200};
+    wm.windowOpened(mk(1, "a"));
+    wm.windowOpened(mk(2, "b"));
+    be.settle();
+    CHECK(wm.windows().at(2).target.w >= 1200 && wm.windows().at(2).target.right() == 1898);
+    CHECK(overlaps(wm) == 0 && wm.windows().at(1).target.y == wm.windows().at(2).target.y);
+    // an app that wants more than the whole screen still starts at its top left corner
+    be.mins[2] = {2500, 2000};
+    wm.dispatch("togglesplit", "");
+    wm.windowSettled(2, Box{0, 0, 2500, 2000});
+    CHECK(wm.windows().at(2).target.x == 0 && wm.windows().at(2).target.y == 25);
+    // closing it gives the room back
+    wm.windowClosed(2);
+    CHECK(wm.windows().at(1).target == (Box{22, 47, 1876, 1011}));
+}
+
 static void testWorkspaceAnimation() {
     Config c("../examples/hyprland.conf");
     c.load();
@@ -417,6 +503,7 @@ int main(int argc, char** argv) {
     testFrameStats();
     testDwindle();
     testMaster();
+    testMinimumSizes();
     testWorkspaceAnimation();
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
     if (argc > 1) testLua(argv[1]);

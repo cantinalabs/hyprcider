@@ -23,6 +23,7 @@ struct Window {
     Box         target;          // where the layout wants it
     Box         arriving;        // set while its workspace slides in: the offset it starts from
     Box         floatBox;        // remembered floating geometry
+    double      minW = 0, minH = 0; // smallest size the app has accepted when asked for less; 0 = never refused
     bool        hasFloatBox = false;
     bool        isNew = true;    // not laid out yet: drives windowsIn
     uint64_t    focusSerial = 0; // bigger = more recently focused

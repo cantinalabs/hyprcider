@@ -31,6 +31,8 @@ class WindowManager {
     void windowFocused(WindowID id);              // the user or macOS focused it
     void windowTitleChanged(WindowID id, const std::string& title);
     void windowFrameChanged(WindowID id, const Box& b, bool byUser);
+    void windowRefused(WindowID id, double minW, double minH); // sizes an app won't go below (0 = no news)
+    void windowSettled(WindowID id, const Box& got); // the size an app really took after we placed it
     // Returns true when a bind consumed the key. key uses Hyprland names.
     bool handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat);
     void reloadConfig();
@@ -59,12 +61,16 @@ class WindowManager {
     Window*      window(WindowID id);
     std::vector<Window*> tiledOn(int workspace);
     Box          applyGaps(const Box& nodeBox, const Box& area) const;
+    // Smallest tile (gaps included) this window fits in. The flags say which edges of the area it touches.
+    struct Edges { bool t = false, r = false, b = false, l = false; };
+    std::pair<double, double> minTile(WindowID id, Edges e);
 
     // events: name, data  (written as name>>data on socket2)
     std::function<void(const std::string&, const std::string&)> onEvent;
 
   private:
     void   arrange(int workspace, bool animate = true, const char* moveAnim = "windowsMove");
+    void   growToMinimum(int workspace, const Monitor& m);
     void   arrangeMonitor(Monitor& m, bool animate = true);
     void   applyRules(Window& w);
     bool   matchRule(const WindowRule& r, const Window& w) const;

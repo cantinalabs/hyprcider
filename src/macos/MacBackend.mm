@@ -54,7 +54,8 @@ static CGEventRef tapCallback(CGEventTapProxy, CGEventType type, CGEventRef ev, 
 
 // ------------------------------------------------------------------ setup
 MacBackend::MacBackend(Config& cfg)
-    : m_cfg(cfg), m_mover([this](WindowID id, const Box& asked, const Box& got) { settled(id, asked, got); }), m_anim(m_sa, [this](WindowID id, const Box& b) { setFrame(id, b); }) {
+    : m_cfg(cfg), m_mover([this](WindowID id, const Box& asked, const Box& got) { settled(id, asked, got); },
+                              [this](WindowID id, double w, double h) { if (m_wm && !m_parked.contains(id)) m_wm->windowRefused(id, w, h); }), m_anim(m_sa, [this](WindowID id, const Box& b) { setFrame(id, b); }) {
     g_backend = this;
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0);
 }
@@ -298,6 +299,7 @@ void MacBackend::settled(WindowID id, const Box& asked, const Box& got) {
     auto e = m_expected.find(id);
     if (e == m_expected.end() || !e->second.near(asked, 2)) return; // it has somewhere new to be
     e->second = got;
+    if (m_wm && !m_parked.contains(id)) m_wm->windowSettled(id, got);
 }
 
 void MacBackend::hideWindow(WindowID id, const Monitor& m) {

@@ -48,29 +48,45 @@ class Master final : public Layout {
         if (orient == "center" && slaves < (size_t)std::max<int64_t>(1, wm.config().getInt("master:slave_count_for_center_master")))
             orient = wm.config().getStr("master:center_master_fallback");
 
+        // Room each window needs if its app refuses to go smaller (0 when it never has).
+        auto needs = [&](size_t i, bool h) { auto [mw, mh] = wm.minTile(s.order[i], {true, true, true, true}); return h ? mh : mw; };
+        auto widest = [&](size_t from, size_t count, bool h) {
+            double m = 0;
+            for (size_t i = 0; i < count; ++i) m = std::max(m, needs(from + i, h));
+            return m;
+        };
         auto stack = [&](size_t from, size_t count, Box b, bool vertical) {
+            std::vector<double> mins;
+            for (size_t i = 0; i < count; ++i) mins.push_back(needs(from + i, vertical));
+            const auto sizes = shareOut(vertical ? b.h : b.w, std::vector<double>(count, 1.0), mins);
+            double at = vertical ? b.y : b.x;
             for (size_t i = 0; i < count; ++i) {
                 Box c = b;
-                if (vertical) { c.h = b.h / count; c.y = b.y + c.h * i; }
-                else { c.w = b.w / count; c.x = b.x + c.w * i; }
+                if (vertical) { c.h = sizes[i]; c.y = at; }
+                else { c.w = sizes[i]; c.x = at; }
+                at += sizes[i];
                 if (auto* w = wm.window(s.order[from + i])) w->target = wm.applyGaps(c, area);
             }
         };
 
         if (!slaves) { stack(0, masters, area, orient == "left" || orient == "right" || orient == "center"); return; }
+        // The master's share, moved off mfact only as far as minimum sizes force it.
+        auto masterSize = [&](double total, bool h) { return shareOut(total, {mfact, 1 - mfact}, {widest(0, masters, h), widest(masters, slaves, h)})[0]; };
         Box m = area, r = area;
-        if (orient == "right") { m.w = area.w * mfact; m.x = area.right() - m.w; r.w = area.w - m.w; }
-        else if (orient == "top") { m.h = area.h * mfact; r.y = area.y + m.h; r.h = area.h - m.h; }
-        else if (orient == "bottom") { m.h = area.h * mfact; m.y = area.bottom() - m.h; r.h = area.h - m.h; }
+        if (orient == "right") { m.w = masterSize(area.w, false); m.x = area.right() - m.w; r.w = area.w - m.w; }
+        else if (orient == "top") { m.h = masterSize(area.h, true); r.y = area.y + m.h; r.h = area.h - m.h; }
+        else if (orient == "bottom") { m.h = masterSize(area.h, true); m.y = area.bottom() - m.h; r.h = area.h - m.h; }
         else if (orient == "center") {
-            m.w = area.w * mfact; m.x = area.x + (area.w - m.w) / 2;
+            const double sideNeed = widest(masters, slaves, false);
+            m.w = shareOut(area.w, {(1 - mfact) / 2, mfact, (1 - mfact) / 2}, {sideNeed, widest(0, masters, false), sideNeed})[1];
+            m.x = area.x + (area.w - m.w) / 2;
             const double side = (area.w - m.w) / 2;
             size_t right = (slaves + 1) / 2, left = slaves - right;
             stack(0, masters, m, true);
             stack(masters, right, Box{m.right(), area.y, side, area.h}, true);
             if (left) stack(masters + right, left, Box{area.x, area.y, side, area.h}, true);
             return;
-        } else { m.w = area.w * mfact; r.x = area.x + m.w; r.w = area.w - m.w; } // left
+        } else { m.w = masterSize(area.w, false); r.x = area.x + m.w; r.w = area.w - m.w; } // left
         const bool vertical = orient == "left" || orient == "right";
         stack(0, masters, m, vertical);
         stack(masters, slaves, r, vertical);

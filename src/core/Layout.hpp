@@ -3,10 +3,15 @@
 #include "Window.hpp"
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace hm {
 
 class WindowManager;
+
+// Divides `total` by weight, but gives nobody less than their minimum while it all fits.
+// When it can't fit, sizes are in proportion to the minimums (the windows then overlap).
+std::vector<double> shareOut(double total, const std::vector<double>& weights, const std::vector<double>& mins);
 
 // Hyprland's two built-in tiled layouts. A layout only computes w.target for
 // the tiled windows of one workspace; the WindowManager turns targets into

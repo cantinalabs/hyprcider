@@ -17,6 +17,8 @@ struct Node {
     bool                  splitTop = false; // children stacked top/bottom
     bool                  locked   = false; // togglesplit pinned the direction
     double                ratio    = 1.0;   // Hyprland's split ratio, 0.1 .. 1.9; child 0 gets ratio/2
+    bool                  top      = false; // the direction in use: splitTop unless only the other one fits
+    double                used     = 1.0;   // the ratio in use after minimum sizes
     Box                   box;
     bool                  leaf() const { return wid != 0; }
 };
@@ -77,7 +79,7 @@ class Dwindle final : public Layout {
         const bool preserve = wm.config().getInt("dwindle:preserve_split");
         const double mult   = std::max(0.01, wm.config().getFloat("dwindle:split_width_multiplier"));
         it->second->box = area;
-        layout(wm, it->second.get(), area, preserve, mult);
+        layout(wm, it->second.get(), area, preserve, mult, {true, true, true, true});
     }
 
     void swap(WindowManager& wm, Window& a, Window& b) override {
@@ -98,11 +100,11 @@ class Dwindle final : public Layout {
             if (delta == 0) return;
             for (Node* c = n; c->parent; c = c->parent) {
                 Node* p = c->parent;
-                if (p->splitTop != vertical) continue;
+                if (p->top != vertical) continue;
                 const double size = vertical ? p->box.h : p->box.w;
                 if (size <= 0) return;
                 const bool first = p->child[0].get() == c;
-                p->ratio = std::clamp(p->ratio + (first ? 2 : -2) * delta / size, 0.1, 1.9);
+                p->ratio = std::clamp(p->used + (first ? 2 : -2) * delta / size, 0.1, 1.9);
                 return;
             }
         };
@@ -113,7 +115,7 @@ class Dwindle final : public Layout {
     std::string toggleSplit(WindowManager& wm, Window& w) override {
         Node* n = findOn(w);
         if (!n || !n->parent) return "ok";
-        n->parent->splitTop = !n->parent->splitTop;
+        n->parent->splitTop = !n->parent->top;
         n->parent->locked   = true;
         return "ok";
     }
@@ -148,20 +150,54 @@ class Dwindle final : public Layout {
         while (n && !n->leaf()) n = n->child[1].get();
         return n;
     }
-    void layout(WindowManager& wm, Node* n, const Box& area, bool preserve, double mult) {
+    using Edges = WindowManager::Edges;
+    struct Need { double w = 0, h = 0; };
+    static Edges sideOf(Edges e, bool top, int child) {
+        if (top) (child ? e.t : e.b) = false;
+        else (child ? e.l : e.r) = false;
+        return e;
+    }
+    // Room a subtree needs. flexible: the least it could need if its splits may still turn.
+    static Need need(WindowManager& wm, Node* n, Edges e, bool flexible) {
+        if (n->leaf()) { auto [w, h] = wm.minTile(n->wid, e); return {w, h}; }
+        auto in = [&](bool top) {
+            const Need a = need(wm, n->child[0].get(), sideOf(e, top, 0), flexible), b = need(wm, n->child[1].get(), sideOf(e, top, 1), flexible);
+            return top ? Need{std::max(a.w, b.w), a.h + b.h} : Need{a.w + b.w, std::max(a.h, b.h)};
+        };
+        const Need straight = in(n->splitTop);
+        if (!flexible || n->locked) return straight;
+        const Need turned = in(!n->splitTop);
+        return {std::min(straight.w, turned.w), std::min(straight.h, turned.h)};
+    }
+    void layout(WindowManager& wm, Node* n, const Box& area, bool preserve, double mult, Edges e) {
         if (n->leaf()) {
             if (auto* w = wm.window(n->wid)) w->target = wm.applyGaps(n->box, area);
             return;
         }
         if (!preserve && !n->locked) n->splitTop = n->box.h * mult > n->box.w;
-        const double r = n->ratio / 2.0;
+        // Apps with a minimum size: keep Hyprland's split if everything fits after moving the split
+        // line, even if that means turning a deeper split; else turn this one, unless the user chose it.
+        Need na, nb;
+        auto fits = [&](bool top, bool flexible) {
+            na = need(wm, n->child[0].get(), sideOf(e, top, 0), flexible);
+            nb = need(wm, n->child[1].get(), sideOf(e, top, 1), flexible);
+            return top ? na.h + nb.h <= n->box.h && std::max(na.w, nb.w) <= n->box.w : na.w + nb.w <= n->box.w && std::max(na.h, nb.h) <= n->box.h;
+        };
+        n->top = n->splitTop;
+        if (!fits(n->splitTop, false) && !fits(n->splitTop, true)) {
+            if (!n->locked && (fits(!n->splitTop, false) || fits(!n->splitTop, true))) n->top = !n->splitTop;
+            else fits(n->splitTop, true); // nothing fits: share by need, and let them overlap
+        }
+        const double size = n->top ? n->box.h : n->box.w, r = n->ratio / 2.0;
+        const double first = shareOut(size, {r, 1 - r}, n->top ? std::vector{na.h, nb.h} : std::vector{na.w, nb.w})[0];
+        n->used = size > 0 ? 2 * first / size : n->ratio;
         Box a = n->box, b = n->box;
-        if (n->splitTop) { a.h = n->box.h * r; b.y = a.y + a.h; b.h = n->box.h - a.h; }
-        else { a.w = n->box.w * r; b.x = a.x + a.w; b.w = n->box.w - a.w; }
+        if (n->top) { a.h = first; b.y = a.y + a.h; b.h = n->box.h - a.h; }
+        else { a.w = first; b.x = a.x + a.w; b.w = n->box.w - a.w; }
         n->child[0]->box = a;
         n->child[1]->box = b;
-        layout(wm, n->child[0].get(), area, preserve, mult);
-        layout(wm, n->child[1].get(), area, preserve, mult);
+        layout(wm, n->child[0].get(), area, preserve, mult, sideOf(e, n->top, 0));
+        layout(wm, n->child[1].get(), area, preserve, mult, sideOf(e, n->top, 1));
     }
 
     std::map<int, std::unique_ptr<Node>> m_roots;

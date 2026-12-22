@@ -18,7 +18,9 @@ class AXMover {
   public:
     // Runs on the main queue once a window has stopped: what we asked for and what the app did.
     using Settled = std::function<void(WindowID, const Box& asked, const Box& got)>;
-    explicit AXMover(Settled s) : m_settled(std::move(s)) {}
+    // Also on the main queue: a window that is about to shrink can't get below these (0 = it can).
+    using Refused = std::function<void(WindowID, double minW, double minH)>;
+    AXMover(Settled s, Refused r) : m_settled(std::move(s)), m_refused(std::move(r)) {}
 
     struct Target {
         WindowID           id  = 0;
@@ -53,6 +55,8 @@ class AXMover {
         bool               active = false, report = true;
         Box                sent; // last frame given to the app
         bool               hasSent = false;
+        bool               probe = false;            // find out first whether the app allows `to`
+        double             okW = 1e9, okH = 1e9;     // smallest size it is known to accept
     };
     struct Worker {
         dispatch_queue_t         queue = nil;
@@ -62,10 +66,12 @@ class AXMover {
         double                   hz = 60;
     };
     void run(std::shared_ptr<Worker> w);
+    void probe(std::shared_ptr<Worker> w, WindowID id, AXUIElementRef win, const Box& to, const Box& bounds);
     void check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIElementRef win, Box asked, Box bounds, int attempt);
     std::shared_ptr<Worker> worker(pid_t pid);
 
     Settled                                 m_settled;
+    Refused                                 m_refused;
     std::mutex                              m_mutex;
     std::map<pid_t, std::shared_ptr<Worker>> m_workers;
     std::map<WindowID, pid_t>               m_owner;
