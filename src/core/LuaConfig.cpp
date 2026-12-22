@@ -1,54 +1,70 @@
-// hyprland.lua support: the part of Hyprland 0.57's `hl` Lua API that a tiling
-// setup uses. Options go into the same hyprlang store as hyprland.conf, so the
-// rest of hyprmac doesn't care which file it came from. Binds keep a reference to
-// their Lua function; hl.dsp.* returns closures that call back into the window
-// manager through Config::dispatchHook. Anything else under hl.* is accepted and
-// does nothing yet, with a warning, so a full config still loads.
-#include "Config.hpp"
+// hyprland.lua support: Hyprland 0.57's `hl` Lua API. Options go into the same hyprlang store as
+// hyprland.conf, so the rest of hyprmac doesn't care which file it came from. hl.dsp is in
+// LuaDispatch.cpp; queries, objects, events and timers are in LuaObjects.cpp. What a Mac has no
+// use for (hl.device, hl.gesture, ...) is accepted and does nothing, with a warning, so a full
+// config still loads.
 #include "Log.hpp"
+#include "Lua.hpp"
+#include "WindowManager.hpp"
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <hyprlang.hpp>
 #include <set>
 
-extern "C" {
-#include "lauxlib.h"
-#include "lua.h"
-#include "lualib.h"
-}
-
 namespace hm {
 
-static Config* self(lua_State* L) { return (Config*)lua_touserdata(L, lua_upvalueindex(1)); }
-
-static std::string toStr(lua_State* L, int idx) {
+std::string luaText(lua_State* L, int idx) {
     size_t n = 0;
     const char* s = luaL_tolstring(L, idx, &n);
     std::string r(s, n);
     lua_pop(L, 1);
     return r;
 }
-
-static std::optional<std::string> optStr(lua_State* L, int t, const char* k) {
+std::optional<std::string> optStr(lua_State* L, int t, const char* k) {
     lua_getfield(L, t, k);
     std::optional<std::string> r;
-    if (!lua_isnil(L, -1)) r = toStr(L, -1);
+    if (!lua_isnil(L, -1)) r = luaText(L, -1);
     lua_pop(L, 1);
     return r;
 }
-static std::optional<double> optNum(lua_State* L, int t, const char* k) {
+std::optional<double> optNum(lua_State* L, int t, const char* k) {
     lua_getfield(L, t, k);
     std::optional<double> r;
     if (lua_isnumber(L, -1)) r = lua_tonumber(L, -1);
     lua_pop(L, 1);
     return r;
 }
-static std::optional<bool> optBool(lua_State* L, int t, const char* k) {
+std::optional<bool> optBool(lua_State* L, int t, const char* k) {
     lua_getfield(L, t, k);
     std::optional<bool> r;
     if (!lua_isnil(L, -1)) r = lua_toboolean(L, -1);
     lua_pop(L, 1);
     return r;
+}
+
+int luaMistake(lua_State* L, const std::string& what) {
+    luaL_where(L, 1);
+    self(L)->luaError(lua_tostring(L, -1) + what);
+    lua_pop(L, 1);
+    return 0;
+}
+
+// A function that never ends would take the keyboard with it.
+static std::chrono::steady_clock::time_point g_deadline = std::chrono::steady_clock::time_point::max();
+static void watchdog(lua_State* L, lua_Debug*) {
+    if (std::chrono::steady_clock::now() > g_deadline) luaL_error(L, "[Lua] execution timed out");
+}
+std::optional<std::string> luaCall(lua_State* L, int args, int results, int ms, const char* what) {
+    const auto before = g_deadline;
+    g_deadline = std::min(before, std::chrono::steady_clock::now() + std::chrono::milliseconds(ms));
+    const int rc = lua_pcall(L, args, results, 0);
+    g_deadline = before;
+    if (rc == LUA_OK) return std::nullopt;
+    std::string e = luaText(L, -1);
+    lua_pop(L, 1);
+    self(L)->luaError(std::format("{}: {}", what, e));
+    return e;
 }
 
 // A Lua value as the text hyprlang would read in hyprland.conf.
@@ -81,7 +97,7 @@ static std::string confText(lua_State* L, int idx) {
             }
             return out;
         }
-        default: return toStr(L, idx);
+        default: return luaText(L, idx);
     }
 }
 
@@ -107,167 +123,86 @@ static void flatten(lua_State* L, Config* c, int idx, const std::string& prefix,
     }
 }
 
-// ------------------------------------------------------------------ dispatchers
-static int dspCall(lua_State* L) {
-    Config* c = self(L);
-    std::string name = lua_tostring(L, lua_upvalueindex(2)), arg = lua_tostring(L, lua_upvalueindex(3));
-    std::string reply = c->dispatchHook ? c->dispatchHook(name, arg, "") : "no window manager";
-    lua_pushboolean(L, reply == "ok");
-    return 1;
-}
-static void pushDsp(lua_State* L, Config* c, const std::string& name, const std::string& arg) {
-    lua_pushlightuserdata(L, c);
-    lua_pushstring(L, name.c_str());
-    lua_pushstring(L, arg.c_str());
-    lua_pushcclosure(L, dspCall, 3);
-}
-static std::string dirLetter(const std::string& d) {
-    if (d.empty()) return "r";
-    return std::string(1, d[0] == 'l' || d[0] == 'r' || d[0] == 'u' || d[0] == 'd' ? d[0] : (d == "top" ? 'u' : d == "bottom" ? 'd' : 'r'));
-}
-static std::string wsText(lua_State* L, int t) {
-    lua_getfield(L, t, "workspace");
-    std::string s = lua_isnil(L, -1) ? "" : confText(L, -1);
-    lua_pop(L, 1);
-    return s;
-}
-
-#define DSP(fn) static int fn(lua_State* L)
-DSP(dExec) { pushDsp(L, self(L), "exec", luaL_checkstring(L, 1)); return 1; }
-DSP(dExit) { pushDsp(L, self(L), "exit", ""); return 1; }
-DSP(dReload) { pushDsp(L, self(L), "reload", ""); return 1; }
-DSP(dSubmap) { pushDsp(L, self(L), "submap", luaL_checkstring(L, 1)); return 1; }
-DSP(dLayout) { pushDsp(L, self(L), "layoutmsg", luaL_checkstring(L, 1)); return 1; }
-DSP(dClose) { pushDsp(L, self(L), "killactive", ""); return 1; }
-DSP(dPseudo) { pushDsp(L, self(L), "pseudo", ""); return 1; }
-DSP(dCenter) { pushDsp(L, self(L), "centerwindow", ""); return 1; }
-DSP(dPin) { pushDsp(L, self(L), "pin", ""); return 1; }
-DSP(dDrag) { pushDsp(L, self(L), "mouse", "movewindow"); return 1; }
-DSP(dNoop) { pushDsp(L, self(L), "pass", ""); return 1; }
-DSP(dToggleSpecial) { pushDsp(L, self(L), "togglespecialworkspace", lua_isstring(L, 1) ? lua_tostring(L, 1) : ""); return 1; }
-DSP(dFloat) {
-    std::string action = lua_istable(L, 1) ? optStr(L, 1, "action").value_or("toggle") : "toggle";
-    const char* d = (action == "enable" || action == "on" || action == "set") ? "setfloating" : (action == "disable" || action == "off" || action == "unset") ? "settiled" : "togglefloating";
-    pushDsp(L, self(L), d, "");
-    return 1;
-}
-DSP(dFullscreen) {
-    std::string mode = lua_istable(L, 1) ? optStr(L, 1, "mode").value_or("fullscreen") : "fullscreen";
-    pushDsp(L, self(L), "fullscreen", mode == "maximized" || mode == "1" ? "1" : "0");
-    return 1;
-}
-DSP(dFocus) {
-    if (!lua_istable(L, 1)) return luaL_error(L, "hl.dsp.focus: expected a table");
-    Config* c = self(L);
-    if (auto d = optStr(L, 1, "direction")) pushDsp(L, c, "movefocus", dirLetter(*d));
-    else if (auto w = wsText(L, 1); !w.empty()) pushDsp(L, c, "workspace", w);
-    else if (auto win = optStr(L, 1, "window")) pushDsp(L, c, "focuswindow", *win);
-    else if (auto m = optStr(L, 1, "monitor")) pushDsp(L, c, "focusmonitor", *m);
-    else if (optBool(L, 1, "last").value_or(false) || optBool(L, 1, "urgent_or_last").value_or(false)) pushDsp(L, c, "focuscurrentorlast", "");
-    else return luaL_error(L, "hl.dsp.focus: needs direction, workspace, window or monitor");
-    return 1;
-}
-DSP(dMove) {
-    if (!lua_istable(L, 1)) return luaL_error(L, "hl.dsp.window.move: expected a table");
-    Config* c = self(L);
-    if (auto w = wsText(L, 1); !w.empty()) pushDsp(L, c, optBool(L, 1, "follow").value_or(true) ? "movetoworkspace" : "movetoworkspacesilent", w);
-    else if (auto d = optStr(L, 1, "direction")) pushDsp(L, c, optBool(L, 1, "group_aware").value_or(false) ? "movewindoworgroup" : "movewindow", dirLetter(*d));
-    else if (auto x = optNum(L, 1, "x"); x) pushDsp(L, c, "moveactive", std::format("{} {}", *x, optNum(L, 1, "y").value_or(0)));
-    else if (auto g = optStr(L, 1, "into_group")) pushDsp(L, c, "moveintogroup", dirLetter(*g));
-    else if (auto n = optStr(L, 1, "into_or_create_group")) pushDsp(L, c, "moveintoorcreategroup", dirLetter(*n));
-    else if (optStr(L, 1, "out_of_group") || optBool(L, 1, "out_of_group").value_or(false)) pushDsp(L, c, "moveoutofgroup", "");
-    else pushDsp(L, c, "pass", ""); // moves to a monitor arrive later
-    return 1;
-}
-DSP(dGroupToggle) { pushDsp(L, self(L), "togglegroup", ""); return 1; }
-DSP(dGroupNext) { pushDsp(L, self(L), "changegroupactive", "f"); return 1; }
-DSP(dGroupPrev) { pushDsp(L, self(L), "changegroupactive", "b"); return 1; }
-DSP(dGroupActive) {
-    if (!lua_istable(L, 1)) return luaL_error(L, "hl.dsp.group.active: expected a table { index }");
-    pushDsp(L, self(L), "changegroupactive", std::format("{}", (int)optNum(L, 1, "index").value_or(1)));
-    return 1;
-}
-DSP(dGroupMove) { pushDsp(L, self(L), "movegroupwindow", lua_istable(L, 1) && !optBool(L, 1, "forward").value_or(true) ? "b" : "f"); return 1; }
-DSP(dSwap) {
-    if (!lua_istable(L, 1)) return luaL_error(L, "hl.dsp.window.swap: expected a table");
-    if (auto d = optStr(L, 1, "direction")) pushDsp(L, self(L), "swapwindow", dirLetter(*d));
-    else pushDsp(L, self(L), "layoutmsg", optBool(L, 1, "prev").value_or(false) ? "swapprev" : "swapnext");
-    return 1;
-}
-DSP(dResize) {
-    if (!lua_istable(L, 1)) { pushDsp(L, self(L), "mouse", "resizewindow"); return 1; } // hl.bind(..., { mouse = true })
-    auto x = optNum(L, 1, "x"), y = optNum(L, 1, "y");
-    bool rel = optBool(L, 1, "relative").value_or(false);
-    pushDsp(L, self(L), "resizeactive", std::format("{}{} {}", rel ? "" : "exact ", x.value_or(0), y.value_or(0)));
-    return 1;
-}
-DSP(dCycle) {
-    bool prev = lua_istable(L, 1) && optBool(L, 1, "next") == std::optional<bool>(false);
-    pushDsp(L, self(L), "cyclenext", prev ? "prev" : "");
-    return 1;
-}
-
-
 // ------------------------------------------------------------------ top-level hl.*
-static std::pair<uint32_t, std::string> parseKeys(const std::string& s) {
+// "SUPER + SHIFT + Q"; more keys than one ("SUPER + A + Z") have to be down together
+struct Keys { uint32_t mods = 0; std::string key; std::vector<std::string> chord; };
+static Keys parseKeys(const std::string& s) {
+    static const std::set<std::string> MODS = {"SUPER", "SHIFT", "CTRL", "CONTROL", "ALT", "CAPS", "META", "WIN", "LOGO", "MOD1", "MOD2", "MOD3", "MOD4", "MOD5"};
     auto parts = splitArgs(s, '+');
-    std::string key = parts.back(), mods;
-    for (size_t i = 0; i + 1 < parts.size(); ++i) mods += parts[i] + " ";
-    return {parseMods(mods), bindKey(key)};
+    Keys k;
+    std::string mods;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        std::string up = parts[i];
+        std::ranges::transform(up, up.begin(), [](unsigned char c) { return std::toupper(c); });
+        if (i + 1 < parts.size() && MODS.contains(up)) mods += parts[i] + " ";
+        else if (!parts[i].empty() || i + 1 == parts.size()) k.chord.push_back(parts[i]);
+    }
+    k.mods = parseMods(mods);
+    k.key  = bindKey(k.chord.back());
+    if (k.chord.size() > 1) {
+        k.key.clear();
+        for (auto& c : k.chord) k.key += (k.key.empty() ? "" : "&") + normalizeKey(c);
+    }
+    return k;
 }
 
 static int hBind(lua_State* L) {
     Config* c = self(L);
     const std::string keys = luaL_checkstring(L, 1);
-    if (!lua_isfunction(L, 2)) return luaL_error(L, "hl.bind(\"%s\"): the second argument must be a dispatcher or function", keys.c_str());
-    auto [mods, key] = parseKeys(keys);
+    if (!lua_isfunction(L, 2)) return luaMistake(L, std::format("hl.bind(\"{}\"): the second argument must be a dispatcher or function", keys));
+    const Keys k = parseKeys(keys);
     Bind b;
-    b.mods = mods;
-    b.modsText = modsToString(mods);
-    b.key = key;
+    b.mods = k.mods;
+    b.modsText = modsToString(k.mods);
+    b.shownKeys = keys;
     b.dispatcher = "lua";
     b.shownDispatcher = "lua";
-    if (lua_tocfunction(L, 2) == dspCall) { // hl.dsp.*: its upvalues say what it does
-        if (lua_getupvalue(L, 2, 2)) { b.shownDispatcher = lua_tostring(L, -1); lua_pop(L, 1); }
-        if (lua_getupvalue(L, 2, 3)) { b.shownArg = lua_tostring(L, -1); lua_pop(L, 1); }
-    }
-    lua_pushvalue(L, 2);
-    b.luaRef = luaL_ref(L, LUA_REGISTRYINDEX);
+    if (isDispatcher(L, 2, b.shownDispatcher, b.shownArg) && b.shownDispatcher.empty()) b.shownDispatcher = "lua";
     if (lua_istable(L, 3)) {
-        b.repeat       = optBool(L, 3, "repeating").value_or(false);
-        b.locked       = optBool(L, 3, "locked").value_or(false);
-        b.release      = optBool(L, 3, "release").value_or(false) || optBool(L, 3, "click").value_or(false);
-        b.nonConsuming = optBool(L, 3, "non_consuming").value_or(false);
-        b.transparent  = optBool(L, 3, "transparent").value_or(false);
-        b.ignoreMods   = optBool(L, 3, "ignore_mods").value_or(false);
-        b.longPress    = optBool(L, 3, "long_press").value_or(false);
-        b.mouse        = optBool(L, 3, "mouse").value_or(false);
-        b.description  = optStr(L, 3, "description").value_or(optStr(L, 3, "desc").value_or(""));
+        auto flag = [&](const char* name) { return optBool(L, 3, name).value_or(false); };
+        b.click         = flag("click");
+        b.drag          = flag("drag");
+        b.release       = flag("release") || b.click || b.drag;
+        b.repeat        = flag("repeating");
+        b.locked        = flag("locked");
+        b.nonConsuming  = flag("non_consuming");
+        b.autoConsuming = flag("auto_consuming");
+        b.transparent   = flag("transparent");
+        b.ignoreMods    = flag("ignore_mods");
+        b.longPress     = flag("long_press");
+        b.mouse         = flag("mouse");
+        b.submapUniversal = flag("submap_universal");
+        b.description   = optStr(L, 3, "description").value_or(optStr(L, 3, "desc").value_or(""));
+        const char* wrong = b.click && b.drag ? "click and drag are exclusive" : (b.longPress || b.release) && b.repeat ? "long_press / release is incompatible with repeat"
+                          : b.mouse && (b.repeat || b.release || b.locked) ? "mouse is exclusive" : nullptr;
+        if (wrong) return luaMistake(L, std::format("hl.bind(\"{}\"): {}", keys, wrong));
     }
     b.arg = b.description.empty() ? keys : b.description;
-    if (auto err = c->addBind(b, key)) return luaL_error(L, "hl.bind(\"%s\"): %s", keys.c_str(), err->c_str());
-    lua_newtable(L); // a keybind object; its methods are not supported yet
+    b.multiKey = k.chord.size() > 1;
+    lua_pushvalue(L, 2);
+    b.luaRef = luaL_ref(L, LUA_REGISTRYINDEX);
+    if (auto err = c->addBind(b, k.key)) return luaMistake(L, std::format("hl.bind(\"{}\"): {}", keys, *err));
+    pushKeybind(L, c->lastBind());
     return 1;
 }
 
 static int hUnbind(lua_State* L) {
-    auto [mods, key] = parseKeys(luaL_checkstring(L, 1));
-    self(L)->removeBinds(mods, key);
+    const std::string keys = luaL_checkstring(L, 1);
+    if (keys == "all") { self(L)->removeAllBinds(); return 0; }
+    const Keys k = parseKeys(keys);
+    self(L)->removeBinds(k.mods, k.key);
     return 0;
 }
 
 static int hDefineSubmap(lua_State* L) {
     Config* c = self(L);
     std::string name = luaL_checkstring(L, 1);
-    int fn = lua_isfunction(L, 2) ? 2 : 3;
+    const int fn = lua_isfunction(L, 2) ? 2 : 3; // hl.define_submap(name, where to go after any bind, function)
     luaL_checktype(L, fn, LUA_TFUNCTION);
     std::string prev = c->submapContext();
-    c->setSubmapContext(name == "reset" ? "" : name);
+    c->setSubmapContext(name == "reset" ? "" : name, fn == 3 && lua_isstring(L, 2) ? lua_tostring(L, 2) : "");
     lua_pushvalue(L, fn);
-    if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
-        c->error(std::format("hl.define_submap(\"{}\"): {}", name, lua_tostring(L, -1)));
-        lua_pop(L, 1);
-    }
+    luaCall(L, 0, 0, 2000, std::format("hl.define_submap(\"{}\")", name).c_str());
     c->setSubmapContext(prev);
     return 0;
 }
@@ -359,8 +294,7 @@ static int hWindowRule(lua_State* L) {
         }
         lua_pop(L, 1);
     }
-    c->addRule(r);
-    lua_newtable(L);
+    pushRule(L, c->addRule(r), false);
     return 1;
 }
 
@@ -376,28 +310,16 @@ static int hExecCmd(lua_State* L) {
     return 0;
 }
 
-static int hOn(lua_State* L) {
-    Config* c = self(L);
-    std::string ev = luaL_checkstring(L, 1);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-    if (ev == "hyprland.start") {
-        lua_pushvalue(L, 2);
-        c->addStartHook(luaL_ref(L, LUA_REGISTRYINDEX));
-    } else c->warn(std::format("hl.on(\"{}\") is not supported on macOS yet", ev));
-    lua_newtable(L);
-    return 1;
-}
-
 static int hDispatch(lua_State* L) {
-    luaL_checktype(L, 1, LUA_TFUNCTION);
-    lua_pushvalue(L, 1);
+    if (!lua_isfunction(L, 1)) return luaMistake(L, "hl.dispatch: expected a dispatcher, e.g. hl.dsp.window.close()");
+    lua_settop(L, 1);
     lua_call(L, 0, 1);
-    return 1;
+    return lua_isnil(L, -1) ? pushResult(L, "ok") : 1;
 }
 
 static int hStore(lua_State* L) { // hl.monitor / hl.workspace_rule
     Config* c = self(L);
-    std::string what = lua_tostring(L, lua_upvalueindex(2));
+    std::string what = lua_tostring(L, lua_upvalueindex(1));
     if (lua_istable(L, 1) && what == "monitor") {
         for (const char* k : {"reserved", "reserved_area"}) {
             lua_getfield(L, 1, k);
@@ -431,7 +353,8 @@ static int hStore(lua_State* L) { // hl.monitor / hl.workspace_rule
             }
             lua_pop(L, 1);
         }
-        c->addWorkspaceRule(std::move(r));
+        pushRule(L, c->addWorkspaceRule(std::move(r)), true);
+        return 1;
     }
     lua_newtable(L);
     return 1;
@@ -443,7 +366,8 @@ static int hLoad(lua_State* L) { // hl.load("other.lua"): Hyprland's way of spli
     if (p.string().starts_with("~/")) if (const char* h = std::getenv("HOME")) p = std::string(h) + p.string().substr(1);
     if (p.is_relative()) p = std::filesystem::path(c->path()).parent_path() / p;
     c->onSource(p.string());
-    if (luaL_dofile(L, p.c_str()) != LUA_OK) {
+    if (luaL_loadfile(L, p.c_str()) == LUA_OK) luaCall(L, 0, 0, 5000, std::format("hl.load(\"{}\")", p.string()).c_str());
+    else {
         c->error(std::format("hl.load(\"{}\"): {}", p.string(), lua_tostring(L, -1)));
         lua_pop(L, 1);
     }
@@ -453,134 +377,97 @@ static int hLoad(lua_State* L) { // hl.load("other.lua"): Hyprland's way of spli
 static int hVersion(lua_State* L) { lua_pushstring(L, "0.57.2-hyprmac"); return 1; }
 static int hPrint(lua_State* L) {
     std::string out;
-    for (int i = 1; i <= lua_gettop(L); ++i) out += (i > 1 ? "\t" : "") + toStr(L, i);
+    for (int i = 1; i <= lua_gettop(L); ++i) out += (i > 1 ? "\t" : "") + luaText(L, i);
     log(LogLevel::Info, "[lua] {}", out);
     return 0;
 }
 
-// Anything under hl.* we don't implement yet (hl.device, hl.gesture, hl.notification.create,
-// hl.dsp.group.lock, ...): a named stub that can be indexed and called. Called, it warns once;
-// under hl.dsp it gives back a dispatcher that does nothing, elsewhere another stub.
-static void pushNamedStub(lua_State* L, Config* c, const std::string& name);
+static int hNothing(lua_State*) { return 0; } // of use on Linux only
+
+// Anything under hl.* without a counterpart here (hl.device, hl.gesture, ...): a named stub that can
+// be indexed and called. Called, it warns once; under hl.dsp it gives back a dispatcher that does
+// nothing, elsewhere another stub.
 static int stubIndex(lua_State* L) {
-    std::string name = lua_tostring(L, lua_upvalueindex(2));
-    pushNamedStub(L, self(L), name + "." + luaL_checkstring(L, 2));
+    std::string name = lua_tostring(L, lua_upvalueindex(1));
+    pushNamedStub(L, name + "." + luaL_checkstring(L, 2));
     return 1;
 }
 static int stubCall(lua_State* L) {
     Config* c = self(L);
-    std::string name = lua_tostring(L, lua_upvalueindex(2));
+    std::string name = lua_tostring(L, lua_upvalueindex(1));
     static std::set<std::string> warned;
-    if (warned.insert(name).second) c->warn(std::format("hl.{} is not supported on macOS yet and does nothing", name));
-    if (name.starts_with("dsp.")) pushDsp(L, c, "pass", "");
-    else pushNamedStub(L, c, name + "()");
+    if (warned.insert(name).second) c->warn(std::format("hl.{} is not supported on macOS and does nothing", name));
+    if (name.starts_with("dsp.")) lua_pushcfunction(L, hNothing);
+    else pushNamedStub(L, name + "()");
     return 1;
 }
-static void pushNamedStub(lua_State* L, Config* c, const std::string& name) {
+void pushNamedStub(lua_State* L, const std::string& name) {
     lua_newtable(L);
     lua_newtable(L);
-    lua_pushlightuserdata(L, c);
     lua_pushstring(L, name.c_str());
-    lua_pushcclosure(L, stubIndex, 2);
+    lua_pushcclosure(L, stubIndex, 1);
     lua_setfield(L, -2, "__index");
-    lua_pushlightuserdata(L, c);
     lua_pushstring(L, name.c_str());
-    lua_pushcclosure(L, stubCall, 2);
+    lua_pushcclosure(L, stubCall, 1);
     lua_setfield(L, -2, "__call");
     lua_setmetatable(L, -2);
 }
 static int hlIndex(lua_State* L) { // __index on the hl, hl.dsp, hl.dsp.window... tables
-    std::string prefix = lua_tostring(L, lua_upvalueindex(2));
-    pushNamedStub(L, self(L), prefix + luaL_checkstring(L, 2));
+    if (lua_type(L, 2) != LUA_TSTRING) return 0;
+    pushNamedStub(L, std::string(lua_tostring(L, lua_upvalueindex(1))) + lua_tostring(L, 2));
     return 1;
 }
-
-static void setFn(lua_State* L, Config* c, const char* name, lua_CFunction fn) {
-    lua_pushlightuserdata(L, c);
-    lua_pushcclosure(L, fn, 1);
-    lua_setfield(L, -2, name);
-}
-static void setFn2(lua_State* L, Config* c, const char* name, lua_CFunction fn, const char* tag) {
-    lua_pushlightuserdata(L, c);
-    lua_pushstring(L, tag);
-    lua_pushcclosure(L, fn, 2);
-    lua_setfield(L, -2, name);
-}
-static void setUnknownHandler(lua_State* L, Config* c, const char* prefix) {
+void setUnknownHandler(lua_State* L, const char* prefix) {
     lua_newtable(L);
-    lua_pushlightuserdata(L, c);
     lua_pushstring(L, prefix);
-    lua_pushcclosure(L, hlIndex, 2);
+    lua_pushcclosure(L, hlIndex, 1);
     lua_setfield(L, -2, "__index");
     lua_setmetatable(L, -2);
 }
 
 void Config::closeLua() {
+    m_luaLife.reset(); // first: nothing may run in a state that is going
     if (m_lua) lua_close(m_lua);
     m_lua = nullptr;
+}
+
+void Config::luaError(const std::string& e) {
+    if (m_luaLoading) m_errors.push_back(e);
+    else log(LogLevel::Warn, "{}", e);
+}
+
+void Config::attach(WindowManager* m) {
+    wm = m;
+    if (wm) for (auto& [ms, fn] : std::exchange(m_waiting, {})) wm->backend().after(ms, std::move(fn));
+}
+
+void Config::later(int ms, std::function<void()> fn) { // timers of a config that is read before there is anything to run them
+    if (wm) wm->backend().after(ms, std::move(fn));
+    else m_waiting.emplace_back(ms, std::move(fn));
 }
 
 void Config::loadLua() {
     lua_State* L = luaL_newstate();
     m_lua = L;
+    *(Config**)lua_getextraspace(L) = this;
+    m_luaLife = std::make_shared<LuaState>();
+    m_luaLife->cfg = this;
+    lua_sethook(L, watchdog, LUA_MASKCOUNT, 10000);
     luaL_openlibs(L);
     lua_newtable(L); // hl
-    setFn(L, this, "config", hConfig);
-    setFn(L, this, "get_config", hGetConfig);
-    setFn(L, this, "bind", hBind);
-    setFn(L, this, "unbind", hUnbind);
-    setFn(L, this, "define_submap", hDefineSubmap);
-    setFn(L, this, "curve", hCurve);
-    setFn(L, this, "animation", hAnimation);
-    setFn(L, this, "window_rule", hWindowRule);
-    setFn(L, this, "env", hEnv);
-    setFn(L, this, "exec_cmd", hExecCmd);
-    setFn(L, this, "on", hOn);
-    setFn(L, this, "dispatch", hDispatch);
-    setFn(L, this, "load", hLoad);
-    setFn(L, this, "version", hVersion);
-    setFn2(L, this, "monitor", hStore, "monitor");
-    setFn2(L, this, "workspace_rule", hStore, "workspace");
-    setUnknownHandler(L, this, ""); // device, gesture, permission, layer_rule, timer, notification, get_* ...
-
-    lua_newtable(L); // hl.dsp
-    setFn(L, this, "exec_cmd", dExec);
-    setFn(L, this, "exec_raw", dExec);
-    setFn(L, this, "exit", dExit);
-    setFn(L, this, "reload_config", dReload);
-    setFn(L, this, "submap", dSubmap);
-    setFn(L, this, "layout", dLayout);
-    setFn(L, this, "focus", dFocus);
-    setFn(L, this, "no_op", dNoop);
-    lua_newtable(L); // hl.dsp.window
-    setFn(L, this, "close", dClose);
-    setFn(L, this, "kill", dClose);
-    setFn(L, this, "float", dFloat);
-    setFn(L, this, "fullscreen", dFullscreen);
-    setFn(L, this, "pseudo", dPseudo);
-    setFn(L, this, "move", dMove);
-    setFn(L, this, "swap", dSwap);
-    setFn(L, this, "center", dCenter);
-    setFn(L, this, "pin", dPin);
-    setFn(L, this, "cycle_next", dCycle);
-    setFn(L, this, "resize", dResize);
-    setFn(L, this, "drag", dDrag);
-    setUnknownHandler(L, this, "dsp.window.");
-    lua_setfield(L, -2, "window");
-    lua_newtable(L); // hl.dsp.workspace
-    setFn(L, this, "toggle_special", dToggleSpecial);
-    setUnknownHandler(L, this, "dsp.workspace.");
-    lua_setfield(L, -2, "workspace");
-    lua_newtable(L); // hl.dsp.group
-    setFn(L, this, "toggle", dGroupToggle);
-    setFn(L, this, "next", dGroupNext);
-    setFn(L, this, "prev", dGroupPrev);
-    setFn(L, this, "active", dGroupActive);
-    setFn(L, this, "move_window", dGroupMove);
-    setUnknownHandler(L, this, "dsp.group.");
-    lua_setfield(L, -2, "group");
-    setUnknownHandler(L, this, "dsp.");
-    lua_setfield(L, -2, "dsp");
+    for (luaL_Reg f : std::initializer_list<luaL_Reg>{
+             {"config", hConfig}, {"get_config", hGetConfig}, {"bind", hBind}, {"unbind", hUnbind}, {"define_submap", hDefineSubmap}, {"curve", hCurve}, {"animation", hAnimation},
+             {"window_rule", hWindowRule}, {"env", hEnv}, {"exec_cmd", hExecCmd}, {"dispatch", hDispatch}, {"load", hLoad}, {"version", hVersion},
+             {"clear_crashed_lockscreen", hNothing}, {"exec_scheduled_prop_refresh_immediately", hNothing}})
+        setFn(L, f.name, f.func);
+    for (const char* what : {"monitor", "workspace_rule"}) {
+        lua_pushstring(L, what);
+        lua_pushcclosure(L, hStore, 1);
+        lua_setfield(L, -2, what);
+    }
+    registerObjects(L);
+    registerDispatchers(L);
+    setUnknownHandler(L, ""); // device, gesture, permission, layer_rule, plugin ...
     lua_setglobal(L, "hl");
     lua_pushcfunction(L, hPrint);
     lua_setglobal(L, "print");
@@ -596,43 +483,44 @@ void Config::loadLua() {
     lua_pop(L, 1);
 
     if (!std::filesystem::exists(m_path)) return;
-    if (luaL_loadfile(L, m_path.c_str()) != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK) {
+    m_luaLoading = true;
+    if (luaL_loadfile(L, m_path.c_str()) != LUA_OK) {
         m_errors.push_back(lua_tostring(L, -1));
         lua_pop(L, 1);
+    } else {
+        const size_t n = m_errors.size();
+        if (auto e = luaCall(L, 0, 0, 5000, "")) { m_errors.resize(n); m_errors.push_back(*e); }
     }
+    m_luaLoading = false;
 }
 
-std::string Config::runLuaRef(int ref) {
+// A bind's function. It may say in a table that the key should go to the app after all.
+std::string Config::runLuaRef(int ref, bool* pass) {
     if (!m_lua || ref < 0) return "no Lua state";
     lua_rawgeti(m_lua, LUA_REGISTRYINDEX, ref);
-    if (lua_pcall(m_lua, 0, 0, 0) != LUA_OK) {
-        std::string e = lua_tostring(m_lua, -1);
-        lua_pop(m_lua, 1);
-        log(LogLevel::Warn, "bind: {}", e);
-        return e;
+    if (auto e = luaCall(m_lua, 0, 1, 1000, "bind")) return *e;
+    std::string r = "ok";
+    if (lua_istable(m_lua, -1)) {
+        if (pass) *pass = optBool(m_lua, -1, "pass_event").value_or(false);
+        if (!optBool(m_lua, -1, "ok").value_or(true)) r = optStr(m_lua, -1, "error").value_or("failed");
     }
-    return "ok";
+    lua_pop(m_lua, 1);
+    return r;
 }
 
 std::string Config::evalLua(const std::string& expr) {
     if (!m_lua) return "not a Lua config";
-    std::string code = "return " + expr;
-    if (luaL_loadstring(m_lua, code.c_str()) != LUA_OK) {
+    if (luaL_loadstring(m_lua, ("return " + expr).c_str()) != LUA_OK) {
         lua_pop(m_lua, 1);
         if (luaL_loadstring(m_lua, expr.c_str()) != LUA_OK) { std::string e = lua_tostring(m_lua, -1); lua_pop(m_lua, 1); return e; }
     }
-    if (lua_pcall(m_lua, 0, 1, 0) != LUA_OK) { std::string e = lua_tostring(m_lua, -1); lua_pop(m_lua, 1); return e; }
+    if (auto e = luaCall(m_lua, 0, 1, 2000, "eval")) return *e;
+    if (lua_isfunction(m_lua, -1)) // a dispatcher, as in hyprctl dispatch 'hl.dsp.exit()'
+        if (auto e = luaCall(m_lua, 0, 1, 2000, "dispatch")) return *e;
     std::string reply = "ok";
-    if (lua_isfunction(m_lua, -1)) { // a dispatcher, as in hyprctl dispatch 'hl.dsp.exit()'
-        if (lua_pcall(m_lua, 0, 1, 0) != LUA_OK) reply = lua_tostring(m_lua, -1);
-        else if (lua_isboolean(m_lua, -1) && !lua_toboolean(m_lua, -1)) reply = "dispatcher failed";
-    }
+    if (lua_istable(m_lua, -1) && !optBool(m_lua, -1, "ok").value_or(true)) reply = optStr(m_lua, -1, "error").value_or("failed");
     lua_pop(m_lua, 1);
     return reply;
-}
-
-void Config::runStartHooks() {
-    for (int ref : m_startHooks) runLuaRef(ref);
 }
 
 } // namespace hm

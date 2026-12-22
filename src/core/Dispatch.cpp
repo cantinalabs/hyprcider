@@ -19,6 +19,8 @@ static bool toggled(const std::string& how, bool now) {
     return !now;
 }
 
+static bool isAction(const std::string& a) { return a == "on" || a == "off" || a == "toggle"; } // from hyprland.lua
+
 std::string WindowManager::dispatchOn(const std::string& sel, const std::string& name, const std::string& arg) {
     if (sel.empty()) return dispatch(name, arg);
     Window* w = selectWindow(sel);
@@ -76,6 +78,7 @@ void WindowManager::setFullscreen(Window& w, int mode, int client) {
     if (mode) for (auto& [id, o] : m_windows) if (id != w.id && o.workspace == w.workspace) o.fullscreen = 0; // one per workspace
     w.fullscreen = mode;
     emit("fullscreen", mode ? "1" : "0");
+    windowEvent("window.fullscreen", w);
     arrange(w.workspace);
     if (mode) m_backend.raiseWindow(w.id);
 }
@@ -321,13 +324,33 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
     if (name == "togglespecialworkspace") { toggleSpecial(*mon, specialIdFor(arg.empty() ? "special" : arg)); return "ok"; }
     if (name == "renameworkspace") {
         const auto a  = splitArgs(arg, ' ', 2);
-        const int  id = isInt(a[0]) ? std::atoi(a[0].c_str()) : 0;
         const auto known = workspaces();
+        int id = isInt(a[0]) ? std::atoi(a[0].c_str()) : 0;
+        if (!id) for (auto& w : known) if (w.name == (a[0].starts_with("name:") ? a[0].substr(5) : a[0])) id = w.id;
         if (std::ranges::none_of(known, [&](auto& w) { return w.id == id; })) return "No such workspace";
         if (id < 0) m_specialNames[id] = a.size() > 1 ? a[1] : "";
         else if (a.size() > 1 && !a[1].empty()) m_names[id] = a[1];
         else m_names.erase(id);
         emit("renameworkspace", std::format("{},{}", id, a.size() > 1 ? a[1] : ""));
+        return "ok";
+    }
+    if (name == "changeworkspaceid") { // ID WORKSPACE, from hyprland.lua
+        const auto a  = splitArgs(arg, ' ', 2);
+        const int  to = std::atoi(a[0].c_str()), from = a.size() > 1 ? resolveWorkspace(a[1], *mon) : 0;
+        const auto known = workspaces();
+        auto has = [&](int id) { return std::ranges::any_of(known, [&](auto& w) { return w.id == id; }); };
+        if (to < 1 || !from || isSpecialId(from) || !has(from)) return "Workspace not found";
+        if (to == from) return "ok";
+        if (has(to)) return "There already is a workspace with that id";
+        Monitor&  m      = monitorFor(from);
+        const bool shown = m.activeWorkspace == from;
+        m_workspaceMonitor[to] = m.id;
+        if (auto it = m_names.find(from); it != m_names.end()) { m_names[to] = it->second; m_names.erase(from); }
+        std::vector<WindowID> moving;
+        for (WindowID id : layoutFor(from)->order(from)) moving.push_back(id);
+        for (auto& [id, w] : m_windows) if (w.workspace == from && std::ranges::find(moving, id) == moving.end()) moving.push_back(id);
+        for (WindowID id : moving) if (Window* w = window(id); w && w->workspace == from && !w->behind) moveToWorkspace(*w, to, false);
+        if (shown) switchWorkspace(m, to);
         return "ok";
     }
     if (name == "movecurrentworkspacetomonitor" || name == "moveworkspacetomonitor") {
@@ -375,23 +398,35 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
             if (in >= 0) wantIn = 0;
             if (cl >= 0) wantCl = 0;
         }
+        if (words.size() > 2 && words[2] == "unset") {
+            if (wantIn != f->fullscreen || wantCl != f->fullscreenClient) return "ok"; // it isn't like that
+            wantIn = wantCl = 0;
+        }
         setFullscreen(*f, wantIn, wantCl);
         return "ok";
     }
     if (name == "pin") {
-        Window* w = pick(arg == "active" ? "" : arg);
+        Window* w = pick(arg == "active" || isAction(arg) ? "" : arg);
         if (!w) return noWindow;
         if (!w->floating || w->fullscreen) return "Window does not qualify to be pinned";
+        if (isAction(arg) && toggled(arg, w->pinned) == w->pinned) return "ok";
         w->pinned    = !w->pinned;
         w->workspace = monitorFor(w->workspace).activeWorkspace;
         emit("pin", std::format("{},{}", hexAddr(w->id), w->pinned ? 1 : 0));
         return "ok";
     }
     if (name == "pseudo") {
-        Window* w = pick(arg);
+        Window* w = pick(isAction(arg) ? "" : arg);
         if (!w) return noWindow;
-        w->pseudo = !w->pseudo;
+        w->pseudo = toggled(isAction(arg) ? arg : "toggle", w->pseudo);
         arrange(w->workspace);
+        return "ok";
+    }
+    if (name == "cleartags") {
+        if (!f) return noWindow;
+        f->tags.clear();
+        applyDynamicRules(*f);
+        arrange(f->workspace);
         return "ok";
     }
     if (name == "tagwindow") { // [+|-]TAG [WINDOW]
@@ -504,7 +539,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
     if (name == "swapwindow") { // a direction or a window
         if (!f) return noWindow;
         const char d = arg.find(':') == std::string::npos && arg.size() <= 5 ? dirOf(arg) : 0;
-        Window* o = d ? neighbour(*f, d) : selectWindow(arg);
+        Window* o = d ? neighbour(*f, d) : selectWindow(arg.starts_with("window:") ? arg.substr(7) : arg);
         if (!o || o == f || o->floating || f->floating) return d ? "ok" : "Window not found";
         swapWindows(*f, *o);
         focus(f, true);
@@ -641,7 +676,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
     }
     if (name == "setprop") { // WINDOW PROP VALUE [lock]
         const auto a = splitArgs(arg, ' ', 3);
-        Window* w = a.size() < 3 ? nullptr : selectWindow(a[0]);
+        Window* w = a.size() < 3 ? nullptr : m_actOn ? f : selectWindow(a[0]);
         if (!w) return a.size() < 3 ? "setprop needs WINDOW PROP VALUE" : noWindow;
         return setProp(*w, a[1], a[2].ends_with(" lock") ? trim(a[2].substr(0, a[2].size() - 5)) : a[2]);
     }

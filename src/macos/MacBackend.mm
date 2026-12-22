@@ -740,11 +740,13 @@ void MacBackend::notify(const std::string& text, int ms) {
     NSScreen* s = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
     NSRect r = NSMakeRect(NSMaxX(s.visibleFrame) - 440, NSMaxY(s.visibleFrame) - 66, 420, 50);
     NSPanel* p = (__bridge NSPanel*)m_notifyPanel;
+    const uint64_t shown = ++m_notifySerial;
+    if (text.empty()) { [p orderOut:nil]; return; }
     if (!p) { p = makeBar(r, [NSColor colorWithWhite:0.12 alpha:0.92]); m_notifyPanel = (__bridge_retained void*)p; }
     [p setFrame:r display:YES];
     ((NSTextField*)p.contentView.subviews.firstObject).stringValue = [NSString stringWithUTF8String:text.c_str()];
     [p orderFrontRegardless];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)std::max(500, ms) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [p orderOut:nil]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)std::max(500, ms) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (shown == m_notifySerial) [p orderOut:nil]; }); // unless a newer one took its place
 }
 
 // ------------------------------------------------------------------ keybinds

@@ -137,6 +137,7 @@ class MacBackend final : public IBackend {
     CFAbsoluteTime                    m_mouseHandled = 0;
     void*                             m_errorPanel = nullptr; // NSPanel*, bridged
     void*                             m_notifyPanel = nullptr;
+    uint64_t                          m_notifySerial = 0;
     void*                             m_configSource = nullptr;
 };
 } // namespace hm

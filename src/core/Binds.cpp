@@ -1,5 +1,6 @@
 // Keys, mouse buttons and the wheel, matched against the binds the way Hyprland does it.
 #include "Log.hpp"
+#include "Lua.hpp"
 #include "WindowManager.hpp"
 #include <algorithm>
 #include <cmath>
@@ -17,17 +18,20 @@ static uint32_t modOf(const std::string& key) { // the modifier a key is itself
 // These act on the release of the key too, whatever the modifiers have become.
 static bool actsOnRelease(const std::string& d) { return d == "pass" || d == "sendshortcut" || d == "global"; }
 
-void WindowManager::runBind(const Bind& b) {
-    if (b.luaRef >= 0) m_cfg.runLuaRef(b.luaRef);
-    else if (b.mouse && (b.dispatcher.starts_with("movewindow") || b.dispatcher.starts_with("resizewindow"))) dispatch("mouse", b.dispatcher); // bindm
-    else if (auto r = dispatch(b.dispatcher, b.arg); r != "ok") log(LogLevel::Info, "bind {} {}: {}", b.dispatcher, b.arg, r);
+WindowManager::Ran WindowManager::runBind(const Bind& b) {
+    Ran ran;
+    if (b.luaRef >= 0) {
+        if (auto r = m_cfg.runLuaRef(b.luaRef, &ran.pass); r != "ok") { ran.ok = false; log(LogLevel::Info, "bind {}: {}", b.shownKeys, r); }
+    } else if (b.mouse && (b.dispatcher.starts_with("movewindow") || b.dispatcher.starts_with("resizewindow"))) dispatch("mouse", b.dispatcher); // bindm
+    else if (auto r = dispatch(b.dispatcher, b.arg); r != "ok") { ran.ok = false; log(LogLevel::Info, "bind {} {}: {}", b.dispatcher, b.arg, r); }
+    return ran;
 }
 
 bool WindowManager::keyMatches(const Bind& b, const std::string& key, const std::string& phys) const {
     return b.physKey.empty() ? b.key == key : b.physKey == (phys.empty() ? key : phys);
 }
 
-bool WindowManager::submapMatches(const Bind& b) const { return b.submapUniversal || b.submap == m_submap; }
+bool WindowManager::submapMatches(const Bind& b) const { return b.enabled && (b.submapUniversal || b.submap == m_submap); }
 
 bool WindowManager::bindMatches(const Bind& b, uint32_t mods, const std::string& key) const {
     return submapMatches(b) && b.key == key && (b.ignoreMods || b.mods == (mods & ~(uint32_t)MOD_CAPS & ~(uint32_t)MOD_MOD2));
@@ -39,7 +43,8 @@ int WindowManager::chordMatches(const Bind& b) const {
         for (auto& k : down) if (std::ranges::find(want, k) == want.end()) return 0;
         return down.size() == want.size() ? 2 : 1;
     };
-    return std::min(compare(b.chordMods, m_downMods), compare(b.chordKeys, m_downKeys));
+    const int keys = compare(b.chordKeys, m_downKeys);
+    return b.chordMods.empty() ? keys : std::min(compare(b.chordMods, m_downMods), keys); // Lua gives the modifiers as such
 }
 
 bool WindowManager::handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat, const std::string& phys) {
@@ -65,6 +70,13 @@ bool WindowManager::onInput(uint32_t mods, const std::string& key, const std::st
         return !again.empty() || (held != m_held.end() && held->taken);
     }
 
+    if (m_cfg.luaListens("input.keyboard.key") && !wheel && !key.starts_with("mouse:")) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        m_cfg.luaEvent("input.keyboard.key", [code = codeForKey(phys.empty() ? key : phys), ms, pressed](lua_State* L) {
+            lua_pushinteger(L, code); lua_pushinteger(L, ms); lua_pushinteger(L, pressed);
+            return 3;
+        });
+    }
     auto& down = own ? m_downMods : m_downKeys;
     if (!wheel) { if (pressed) down.insert(key); else down.erase(key); }
 
@@ -112,8 +124,8 @@ bool WindowManager::onInput(uint32_t mods, const std::string& key, const std::st
         }
         if (special && pressed) now.special.push_back(b.serial);
         const std::string before = m_submap;
-        runBind(b);
-        found |= !b.nonConsuming;
+        const Ran ran = runBind(b);
+        found |= !b.nonConsuming && !ran.pass && (ran.ok || !b.autoConsuming);
         if (d == "submap" || (b.luaRef >= 0 && m_submap != before)) break; // what follows was written for the submap we left
         if (!b.submapReset.empty() && !b.submap.empty()) setSubmap(b.submapReset);
     }
@@ -137,7 +149,7 @@ bool WindowManager::handleButton(uint32_t mods, int button, bool pressed, double
     bool consumed = false;
     std::vector<Bind> hits;
     for (auto& b : m_cfg.binds()) if (b.mouse && bindMatches(b, mods, key)) hits.push_back(b);
-    for (auto& b : hits) { consumed |= !b.nonConsuming; runBind(b); }
+    for (auto& b : hits) { const Ran ran = runBind(b); consumed |= !b.nonConsuming && !ran.pass && (ran.ok || !b.autoConsuming); }
     consumed |= onInput(mods, key, "", true, false, x, y);
     m_press = {};
     if (consumed) m_heldButtons.insert(button);

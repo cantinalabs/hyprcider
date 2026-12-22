@@ -26,6 +26,8 @@ Box parkedFrame(const Monitor& m, const std::vector<Monitor>& all, const Box& si
 class WindowManager {
   public:
     WindowManager(Config& cfg, IBackend& backend);
+    ~WindowManager();
+    WindowManager(const WindowManager&) = delete;
 
     // ---- platform -> core
     void setMonitors(std::vector<Monitor> mons);
@@ -115,6 +117,8 @@ class WindowManager {
     std::function<void(const std::string&, const std::string&)> onEvent;
 
   private:
+    friend struct LuaApi; // hyprland.lua's objects
+    Window               m_gone; // the last one that closed
     struct Group { std::vector<WindowID> members; WindowID front = 0; bool keep = false, locked = false, denied = false; }; // keep: stays with one window left
     std::map<int, Group> m_groups;
     int                  m_groupSerial = 0;
@@ -181,7 +185,8 @@ class WindowManager {
     int    specialIdFor(const std::string& name);
     bool   visible(const Window& w) const;
     Window* neighbour(const Window& from, char dir);
-    void   emit(const std::string& n, const std::string& d) { if (onEvent) onEvent(n, d); }
+    void   emit(const std::string& n, const std::string& d);
+    void   windowEvent(const char* name, const Window& w); // one that only hyprland.lua hears of
     void   emitActive();
     Monitor& monitorFor(int workspace);
     Box    areaFor(const Monitor& m) const;
@@ -228,7 +233,8 @@ class WindowManager {
     bool                       submapMatches(const Bind& b) const;
     int                        chordMatches(const Bind& b) const;
     bool                       m_reloadPending = false;
-    void                       runBind(const Bind& b);
+    struct Ran { bool ok = true, pass = false; };
+    Ran                        runBind(const Bind& b);
     bool                       bindMatches(const Bind& b, uint32_t mods, const std::string& key) const;
 
     // SUPER+drag. A tiled window leaves the layout while it is carried and is tiled again where it is dropped.

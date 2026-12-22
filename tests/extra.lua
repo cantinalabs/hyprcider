@@ -19,8 +19,9 @@ end)
 counter = 0
 hl.bind("SUPER + F12", function() counter = counter + 1; hl.dispatch(hl.dsp.focus({ workspace = 4 })) end)
 hl.bind("SUPER + F11", hl.dsp.reload_config())
-hl.bind("SUPER + G", hl.dsp.group.toggle()) -- not supported yet: loads, does nothing
-hl.notification.create({ text = "hi" })    -- not supported yet: loads, does nothing
+hl.bind("SUPER + G", hl.dsp.group.toggle())
+hl.notification.create({ text = "hi", duration = 1000 })
+hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" }) -- nothing to do on a Mac: loads
 hl.bind("SUPER + H", function() helpers.mark() end)
 
 if tostring(hl.version()):find("hyprmac") then

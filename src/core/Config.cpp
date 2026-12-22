@@ -178,7 +178,6 @@ void Config::resetCollected() {
     m_warnings.clear();
     m_errors.clear();
     m_sourced.clear();
-    m_startHooks.clear();
     m_beziers.reset();
     m_anims.clear();
     static const std::pair<const char*, const char*> TREE[] = {
@@ -250,6 +249,7 @@ void Config::createParser() {
 }
 
 std::vector<std::string> Config::load() {
+    luaEventNow("config.unload");
     resetCollected();
     closeLua();
     g_parsing = this;
@@ -391,6 +391,11 @@ std::string keyForCode(int c) {
         {172, "xf86audioplay"}, {173, "xf86audioprev"}, {232, "xf86monbrightnessdown"}, {233, "xf86monbrightnessup"}};
     auto it = NAMES.find(c);
     return it == NAMES.end() ? "" : it->second;
+}
+
+int codeForKey(const std::string& key) {
+    for (int c = 9; c < 256; ++c) if (keyForCode(c) == key) return c;
+    return 0;
 }
 
 bool knownDispatcher(const std::string& name) {
@@ -615,12 +620,16 @@ WindowRule* Config::ruleNamed(const std::string& name) {
     return it == m_rules.end() ? nullptr : &*it;
 }
 
-void Config::addRule(WindowRule r) { // a second rule of the same name changes the first
+uint64_t Config::addRule(WindowRule r) { // a second rule of the same name changes the first
     if (WindowRule* old = ruleNamed(r.name)) {
         for (auto& [k, v] : r.matches) { std::erase_if(old->matches, [&](auto& m) { return m.first == k; }); old->matches.emplace_back(k, v); }
         for (auto& [k, v] : r.effects) { std::erase_if(old->effects, [&](auto& m) { return m.first == k; }); old->effects.emplace_back(k, v); }
         old->enabled = r.enabled;
-    } else m_rules.push_back(std::move(r));
+        return old->serial;
+    }
+    r.serial = ++m_ruleSerial;
+    m_rules.push_back(std::move(r));
+    return m_ruleSerial;
 }
 
 bool WorkspaceRule::set(const std::string& key, const std::string& v) {

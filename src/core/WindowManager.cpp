@@ -21,6 +21,13 @@ Box parkedFrame(const Monitor& m, const std::vector<Monitor>& all, const Box& si
 
 WindowManager::WindowManager(Config& cfg, IBackend& backend) : m_cfg(cfg), m_backend(backend) {
     m_cfg.dispatchHook = [this](const std::string& n, const std::string& a, const std::string& window) { return dispatchOn(window, n, a); };
+    m_cfg.attach(this);
+}
+
+WindowManager::~WindowManager() {
+    if (m_cfg.wm != this) return;
+    m_cfg.attach(nullptr);
+    m_cfg.dispatchHook = nullptr;
 }
 
 // ------------------------------------------------------------------ lookups
@@ -232,6 +239,12 @@ void WindowManager::setMonitors(std::vector<Monitor> mons) {
         else nm.activeWorkspace = 0;
     for (auto& nm : mons) if (nm.activeWorkspace) used.insert(nm.activeWorkspace);
     std::vector<int> fresh;
+    for (auto& old : m_monitors)
+        if (std::ranges::none_of(mons, [&](auto& nm) { return nm.id == old.id; })) {
+            emit("monitorremoved", old.name);
+            emit("monitorremovedv2", std::format("{},{},{}", old.id, old.name, old.description));
+        }
+    const bool changed = !std::ranges::equal(mons, m_monitors, [](auto& a, auto& b) { return a.id == b.id && a.full == b.full && a.scale == b.scale; });
     for (auto& nm : mons) if (!nm.activeWorkspace) fresh.push_back(nm.id);
     m_monitors = std::move(mons);
     if (!monitorById(m_focusedMonitor) && !m_monitors.empty()) m_focusedMonitor = m_monitors.front().id;
@@ -256,6 +269,7 @@ void WindowManager::setMonitors(std::vector<Monitor> mons) {
     for (auto& [id, w] : m_windows) w.monitor = monitorFor(w.workspace).id;
     for (auto& m : m_monitors) arrangeMonitor(m, false);
     for (auto& [where, what] : std::map(m_shownOn)) if (what.first && elsewhere(what.first)) arrange(what.first, false);
+    if (changed) m_cfg.luaEvent("monitor.layout_changed", nullptr);
 }
 
 // ------------------------------------------------------------------ rules
@@ -479,6 +493,7 @@ void WindowManager::windowClosed(WindowID id) {
     const bool floated = w->floating;
     if (w->persistentSize && w->floating) m_sizes[w->cls] = {w->floatBox.w, w->floatBox.h};
     detach(*w);
+    m_gone = *w;
     m_windows.erase(id);
     emit("closewindow", hexAddr(id));
     if (m_focused == id) {
@@ -513,6 +528,7 @@ void WindowManager::windowClosed(WindowID id) {
 void WindowManager::windowReplaced(WindowID old, WindowID now, const std::string& title, const Box& frame) {
     if (!m_windows.contains(old) || m_windows.contains(now)) return;
     if (m_drag.id == old) m_drag = {};
+    m_gone = m_windows.at(old);
     auto node  = m_windows.extract(old);
     node.key() = now;
     Window& w  = m_windows.insert(std::move(node)).position->second;
@@ -1045,6 +1061,8 @@ void WindowManager::endDrag() {
 
 // ------------------------------------------------------------------ config
 void WindowManager::quitting() {
+    m_cfg.luaEventNow("config.unload");
+    m_cfg.luaEventNow("hyprland.shutdown");
     for (auto& c : m_cfg.shutdownExecs()) m_backend.exec(c, m_cfg.env());
 }
 
@@ -1063,7 +1081,7 @@ void WindowManager::reloadConfig() {
 void WindowManager::startup() {
     for (auto& e : m_cfg.execs())
         if (e.skippedBecause.empty()) m_backend.exec(e.cmd, m_cfg.env());
-    m_cfg.runStartHooks(); // hyprland.lua: hl.on("hyprland.start", ...)
+    m_cfg.luaEventNow("hyprland.start");
     flushPending();
 }
 

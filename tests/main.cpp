@@ -115,7 +115,10 @@ struct FakeBackend : IBackend {
     std::vector<std::string> execs;
     void applyFrames(const std::vector<FrameChange>& c, const AnimationSpec& s) override { calls.push_back({c, s}); }
     void focusWindow(WindowID id) override { focused.push_back(id); }
-    void closeWindow(WindowID) override {}
+    std::vector<WindowID> closed;
+    std::vector<std::string> notes;
+    void closeWindow(WindowID id) override { closed.push_back(id); }
+    void notify(const std::string& t, int) override { notes.push_back(t); }
     void hideWindow(WindowID id, const Monitor&) override { hidden.push_back(id); }
     void exec(const std::string& c, const std::vector<std::pair<std::string, std::string>>&) override { execs.push_back(c); }
     std::vector<std::function<void()>> timers;
@@ -1561,6 +1564,171 @@ static void testLayoutMessages() {
     CHECK(m.f() && m.w(m.f()).target.x < 1);
 }
 
+// hyprland.lua's objects, queries, events, timers and dispatchers
+static void testLuaApi() {
+    const std::string head = "hl.config({ general = { gaps_in = 0, gaps_out = 0, border_size = 0 }, animations = { enabled = false }, dwindle = { force_split = 2 } })\n";
+    Rig r(head + R"(
+seen = {}
+local function note(...) local t = {} for _, v in ipairs({...}) do t[#t + 1] = tostring(v) end seen[#seen + 1] = table.concat(t, " ") end
+hl.on("window.open", function(w) note("open", w.class, w.workspace.id) end)
+hl.on("window.close", function(w) note("close", w.class, w.mapped) end)
+hl.on("window.active", function(w, why) note("active", w and w.address, why) end)
+hl.on("window.move_to_workspace", function(w, ws) note("moved", w.address, ws.name) end)
+hl.on("window.fullscreen", function(w) note("full", w.address, w.fullscreen) end)
+hl.on("window.update_state", function(w, c) note("state", c.float) end)
+hl.on("workspace.active", function(ws) note("ws", ws.name) end)
+hl.on("workspace.removed", function(ws) note("gone", ws.name) end)
+hl.on("keybinds.submap", function(s) note("submap", s) end)
+hl.on("config.unload", function() print("unload") end)
+hl.on("hyprland.start", function() note("start") end)
+hl.on("input.keyboard.key", function(c, t, s) if c == 24 then note("key", c, s) end end)
+once = hl.on("window.open", function() once:remove(); note("once") end)
+ticks, tocks = 0, 0
+tick = hl.timer(function() ticks = ticks + 1 end, { timeout = 100, type = "repeat" })
+hl.timer(function() tocks = tocks + 1 end, { timeout = 50, type = "oneshot" })
+hl.bind("SUPER + T", function() return { ok = true, pass_event = true } end)
+key = hl.bind("SUPER + Y", function() note("y") end, { description = "why" })
+hl.bind("SUPER + J + K", function() note("chord") end)
+hl.bind("SUPER + W", hl.dsp.window.close({ window = "class:beta" }))
+hl.bind("SUPER + U", function() while true do end end)
+rule = hl.window_rule({ match = { class = "gamma" }, float = true, enabled = false })
+)", 2, "hyprland.lua");
+    for (auto& e : r.c.errors()) std::fprintf(stderr, "  %s\n", e.c_str());
+    CHECK(r.c.errors().empty());
+    auto lua = [&](const std::string& code) { auto e = r.c.evalLua(code); if (e != "ok") std::fprintf(stderr, "  %s\n    -> %s\n", code.c_str(), e.c_str()); return e == "ok"; };
+    auto is = [&](const std::string& expr) { return lua("assert(" + expr + ")"); };
+    auto has = [&](const std::string& what) { return lua("(function() for _, v in ipairs(seen) do if v == '" + what + "' then return true end end error(table.concat(seen, ', ')) end)()"); };
+    r.wm.startup();
+    CHECK(has("start"));
+    r.be.runTimers();
+    CHECK(is("ticks == 1 and tocks == 1"));
+    r.be.runTimers();
+    CHECK(is("ticks == 2 and tocks == 1 and tick:is_enabled()"));
+    CHECK(lua("tick:set_enabled(false)"));
+    r.be.runTimers();
+    r.be.runTimers();
+    CHECK(is("ticks == 2 and not tick:is_enabled()"));
+
+    r.open(1, "alpha", "one");
+    r.open(2, "beta", "two");
+    r.open(3, "gamma", "three");
+    r.be.runTimers();
+    CHECK(has("open alpha 1") && has("once") && has("active 0x3 0"));
+    CHECK(is("select(2, table.concat(seen, ','):gsub('once', '')) == 1")); // removed itself
+    CHECK(is("#hl.get_windows() == 3 and #hl.get_windows({ class = 'beta' }) == 1 and #hl.get_windows({ floating = true }) == 0"));
+    CHECK(is("hl.get_window('class:beta').title == 'two' and hl.get_window('class:nope') == nil"));
+    CHECK(is("hl.get_active_window() == hl.get_window('address:0x3') and hl.get_active_window().active"));
+    CHECK(is("hl.get_last_window().class == 'beta' and hl.get_last_window().focus_history_id == 1"));
+    CHECK(is("hl.get_window('class:alpha').at.x == 0 and hl.get_window('class:alpha').size.y == 800"));
+    CHECK(is("hl.get_active_workspace().id == 1 and hl.get_active_workspace().windows == 3 and hl.get_active_workspace().tiled_layout == 'dwindle'"));
+    CHECK(is("#hl.get_workspaces() == 2 and #hl.get_workspace(1):get_windows() == 3 and hl.get_workspace(9) == nil"));
+    CHECK(is("#hl.get_monitors() == 2 and hl.get_monitor('DP-1').id == 1 and hl.get_active_monitor().focused and hl.get_monitor_at(1500, 5).name == 'DP-1'"));
+    CHECK(is("hl.get_monitor('DP-1').active_workspace.name == '2' and hl.get_monitor('DP-1').size.width == 1000"));
+    CHECK(is("tostring(hl.get_window('class:beta')):find('HL.Window') and tostring(hl.get_workspace(1)):find('HL.Workspace')"));
+    r.be.cursor = {1200, 40};
+    CHECK(is("hl.get_cursor_pos().x == 1200 and hl.get_monitor_at_cursor().name == 'DP-1'"));
+
+    // dispatchers, by selector and by object
+    CHECK(lua("hl.dispatch(hl.dsp.window.float({ window = hl.get_window('class:alpha'), action = 'on' }))"));
+    CHECK(r.w(1).floating && !r.w(3).floating && r.f() == 3);
+    CHECK(lua("hl.dispatch(hl.dsp.window.move({ window = 'class:alpha', x = 50, y = 60 }))"));
+    CHECK(r.w(1).floatBox.x == 50 && r.w(1).floatBox.y == 60);
+    CHECK(lua("hl.dispatch(hl.dsp.window.resize({ window = 'class:alpha', x = 300, y = 200 }))"));
+    CHECK(r.w(1).floatBox.w == 300 && r.w(1).floatBox.h == 200);
+    CHECK(lua("hl.dispatch(hl.dsp.window.pin({ window = 'class:alpha', action = 'on' }))") && r.w(1).pinned);
+    CHECK(lua("hl.dispatch(hl.dsp.window.pin({ window = 'class:alpha', action = 'on' }))") && r.w(1).pinned);
+    CHECK(lua("hl.dispatch(hl.dsp.window.pin({ window = 'class:alpha', action = 'off' }))") && !r.w(1).pinned);
+    CHECK(lua("hl.dispatch(hl.dsp.window.float({ window = 'class:alpha', action = 'off' }))") && !r.w(1).floating);
+    CHECK(lua("hl.dispatch(hl.dsp.window.fullscreen({ mode = 'maximized', action = 'set' }))") && r.w(3).fullscreen == 1);
+    r.be.runTimers();
+    CHECK(has("full 0x3 1"));
+    CHECK(lua("hl.dispatch(hl.dsp.window.fullscreen_state({ internal = 1, client = 1, action = 'unset' }))") && r.w(3).fullscreen == 0);
+    CHECK(lua("hl.dispatch(hl.dsp.window.tag({ tag = '+mine', window = 'class:beta' }))") && is("#hl.get_windows({ tag = 'mine' }) == 1"));
+    CHECK(lua("hl.dispatch(hl.dsp.window.clear_tags({ window = 'class:beta' }))") && is("#hl.get_windows({ tag = 'mine' }) == 0"));
+    const Box a = r.w(1).target, b = r.w(2).target;
+    CHECK(lua("hl.dispatch(hl.dsp.window.swap({ window = 'class:alpha', target = hl.get_window('class:beta') }))"));
+    CHECK(r.w(1).target == b && r.w(2).target == a);
+    CHECK(lua("hl.dispatch(hl.dsp.window.move({ window = 'class:beta', workspace = hl.get_monitor('DP-1').active_workspace, follow = false }))") && r.w(2).workspace == 2);
+    CHECK(lua("hl.dispatch(hl.dsp.window.move({ window = 'class:beta', monitor = 'eDP-1', follow = false }))") && r.w(2).workspace == 1);
+    CHECK(lua("hl.dispatch(hl.dsp.window.kill({ window = 'class:beta' }))") && r.be.signals.back().first == 1002 && r.be.signals.back().second == SIGKILL);
+    CHECK(is("hl.dispatch(hl.dsp.window.close({ window = 'class:nope' })).ok == false"));
+    CHECK(is("hl.dispatch(hl.dsp.no_op()).ok"));
+    CHECK(lua("hl.dispatch(hl.dsp.focus({ window = 'class:alpha' }))") && r.f() == 1);
+    r.be.runTimers();
+    CHECK(has("full 0x3 0") && has("state true") && has("moved 0x2 2"));
+    // groups
+    CHECK(lua("hl.dispatch(hl.dsp.group.toggle())") && is("hl.get_active_window().group.size == 1"));
+    CHECK(is("hl.get_active_window().group:add('class:beta') and hl.get_active_window().group.size == 2"));
+    CHECK(is("hl.get_workspace(1).groups == 1 and #hl.get_workspace(1):get_groups()[1].members == 2"));
+    CHECK(lua("hl.dispatch(hl.dsp.group.lock({ action = 'on' }))") && is("hl.get_active_window().group.locked"));
+    CHECK(lua("hl.dispatch(hl.dsp.group.lock({ action = 'off' }))") && is("hl.get_active_window().group:remove('class:beta')"));
+    CHECK(lua("hl.dispatch(hl.dsp.group.toggle())") && r.w(1).group == 0);
+    // workspaces
+    CHECK(lua("hl.dispatch(hl.dsp.workspace.rename({ workspace = 1, name = 'code' }))") && is("hl.get_workspace(1).name == 'code'"));
+    CHECK(lua("hl.dispatch(hl.dsp.workspace.change_id({ workspace = 1, id = 7 }))") && r.w(1).workspace == 7 && r.w(3).workspace == 7 && r.active() == 7);
+    CHECK(is("hl.get_workspace(7).name == 'code' and hl.get_workspace(1) == nil"));
+    CHECK(lua("hl.get_monitor(0):set_workspace(4)") && r.active() == 4);
+    CHECK(lua("hl.get_monitor(0):set_special_workspace('box')") && is("hl.get_active_special_workspace().name == 'special:box'"));
+    CHECK(lua("hl.get_monitor(0):set_special_workspace()") && is("hl.get_active_special_workspace() == nil"));
+    CHECK(is("hl.get_last_workspace().id == 7"));
+    CHECK(lua("hl.dispatch(hl.dsp.focus({ workspace = 7 }))"));
+    r.be.runTimers();
+    CHECK(has("ws 4") && has("gone 4"));
+
+    // rules and binds that can be switched
+    CHECK(is("not rule:is_enabled()"));
+    CHECK(lua("rule:set_enabled(true)") && is("rule:is_enabled()"));
+    r.open(4, "gamma");
+    CHECK(r.w(4).floating);
+    CHECK(!r.wm.handleKey(MOD_SUPER, "t", true, false)); // passed on
+    r.wm.handleKey(MOD_SUPER, "t", false, false);
+    CHECK(r.wm.handleKey(MOD_SUPER, "y", true, false) && has("y"));
+    r.wm.handleKey(MOD_SUPER, "y", false, false);
+    CHECK(is("key.description == 'why' and key.modmask == 64 and key.key == 'y' and key.enabled"));
+    CHECK(lua("key:set_enabled(false)") && !r.wm.handleKey(MOD_SUPER, "y", true, false));
+    r.wm.handleKey(MOD_SUPER, "y", false, false);
+    CHECK(lua("key:remove()") && is("key.description == nil"));
+    r.wm.handleKey(MOD_SUPER, "j", true, false);
+    CHECK(is("not table.concat(seen, ','):find('chord')") && is("hl.is_key_down('j') and not hl.is_key_down('k')"));
+    CHECK(r.wm.handleKey(MOD_SUPER, "k", true, false) && has("chord"));
+    r.wm.handleKey(MOD_SUPER, "k", false, false);
+    r.wm.handleKey(MOD_SUPER, "j", false, false);
+    CHECK(r.wm.handleKey(MOD_SUPER, "w", true, false) && r.be.closed.size() == 1 && r.be.closed[0] == 2);
+    r.wm.handleKey(MOD_SUPER, "w", false, false);
+    r.wm.handleKey(0, "q", true, false);
+    r.be.runTimers();
+    CHECK(has("key 24 1"));
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(r.wm.handleKey(MOD_SUPER, "u", true, false)); // an endless loop is cut short
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
+
+    // notifications
+    CHECK(lua("n = hl.notification.create({ text = 'hello', duration = 60000, icon = 'ok' })") && r.be.notes.back().ends_with("hello"));
+    CHECK(is("n:is_alive() and n:get_text() == 'hello' and #hl.notification.get() == 1"));
+    CHECK(lua("n:set_text('bye')") && r.be.notes.back().ends_with("bye"));
+    CHECK(lua("n:dismiss()") && r.be.notes.back().empty() && is("not n:is_alive() and n:get_text() == nil"));
+
+    // a window that went: handlers still see what it was, others see nothing
+    CHECK(lua("old = hl.get_window('class:gamma')"));
+    r.wm.windowClosed(3);
+    r.wm.windowClosed(4);
+    r.be.runTimers();
+    CHECK(has("close gamma false") && is("old.class == nil and tostring(old) == 'HL.Window(expired)'"));
+
+    // a reload starts afresh: old timers and handlers are dead, and it happens once Lua has returned
+    CHECK(lua("tick:set_enabled(true); marker = 1"));
+    CHECK(lua("hl.dispatch(hl.dsp.reload_config())"));
+    r.wm.flushPending();
+    CHECK(is("marker == nil and ticks == 0"));
+    r.be.runTimers();
+    CHECK(is("ticks == 1"));
+
+    // mistakes are noted with their line, and the rest of the file still counts
+    Rig bad("hl.bind('SUPER + A', nil)\nhl.on('window.nope', function() end)\nhl.dsp.window.move({ direction = 'sideways' })\nhl.bind('SUPER + B', hl.dsp.focus({ direction = 'left' }), { click = true, drag = true })\nhl.bind('SUPER + C', hl.dsp.no_op())\n", 1, "hyprland.lua");
+    CHECK(bad.c.errors().size() == 4 && bad.c.binds().size() == 1);
+    CHECK(bad.c.errors()[0].find(":1:") != std::string::npos && bad.c.errors()[2].find(":3:") != std::string::npos);
+}
+
 int main(int argc, char** argv) {
     testScrolling();
     testMonocle();
@@ -1587,7 +1755,8 @@ int main(int argc, char** argv) {
     testSettings();
     testWorkspaceAnimation();
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
-    if (argc > 1) testLua(argv[1]);
+    if (argc > 1) testLuaApi();
+    testLua(argv[1]);
     testBezier();
     testConfig();
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
