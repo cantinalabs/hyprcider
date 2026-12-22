@@ -1,4 +1,5 @@
 #include "SettingsUI.hpp"
+#include "Links.hpp"
 #include "LoginItem.hpp"
 #include "MacBackend.hpp"
 #include "UI.hpp"
@@ -66,6 +67,8 @@ static const ActionChoice ACTIONS[] = {
     {"Reload config", "reload", "", nullptr},
     {"Quit hyprmac", "exit", "", nullptr},
 };
+
+static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@HM_COFFEE_URL]]; }
 
 @interface HMSettings : NSObject <NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate>
 - (instancetype)initWithManager:(WindowManager*)wm backend:(MacBackend*)backend;
@@ -167,6 +170,11 @@ static const ActionChoice ACTIONS[] = {
     }];
     return p;
 }
+// Gaps are text (they can differ per side), a border's width is a plain number.
+- (int)points:(const std::string&)option {
+    const bool gap = option.find("gaps") != std::string::npos;
+    return gap ? (int)[self cfg].getGaps(option.c_str())[0] : (int)[self cfg].getInt(option.c_str());
+}
 - (NSView*)gap:(const char*)option label:(NSString*)label {
     NSTextField* f = [NSTextField textFieldWithString:@""];
     NSStepper*   s = [NSStepper new];
@@ -181,12 +189,12 @@ static const ActionChoice ACTIONS[] = {
     __weak HMSettings* me = self;
     void (^store)(id) = ^(NSControl* c) {
         const int v = c.intValue;
-        if (v == (int)[me cfg].getGaps(opt.c_str())[0]) return; // leaving the field unchanged isn't a change
+        if (v == [me points:opt]) return; // leaving the field unchanged isn't a change
         [me change:[&](Settings& x) { x.set(opt, std::to_string(v)); }];
     };
     onAction(f, store);
     onAction(s, store);
-    [_refreshers addObject:^{ f.intValue = s.intValue = (int)[me cfg].getGaps(opt.c_str())[0]; }];
+    [_refreshers addObject:^{ f.intValue = s.intValue = [me points:opt]; }];
     NSStackView* row = [NSStackView stackViewWithViews:@[f, s, [self label:@"points"]]];
     row.spacing = 6;
     return row;
@@ -362,7 +370,7 @@ static const ActionChoice ACTIONS[] = {
 }
 
 - (void)build {
-    NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 720, 560) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
+    NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 720, 620) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
     w.title              = @"hyprmac Settings";
     w.releasedWhenClosed = NO;
     w.delegate           = self;
@@ -384,14 +392,19 @@ static const ActionChoice ACTIONS[] = {
     }];
     NSButton* undo = [self button:@"Undo All Changes…" action:^(id) { [me undoAll]; }];
     [_refreshers addObject:^{ undo.enabled = !Settings(Settings::pathFor([me cfg].path())).empty(); }];
-    for (NSView* x in @[tabs, where, undo]) { x.translatesAutoresizingMaskIntoConstraints = NO; [w.contentView addSubview:x]; }
+    NSButton* coffee = [self button:@"Buy Me a Coffee" action:^(id) { openCoffee(); }];
+    coffee.image         = [NSImage imageWithSystemSymbolName:@"cup.and.saucer" accessibilityDescription:nil];
+    coffee.imagePosition = NSImageLeading;
+    coffee.toolTip       = @HM_COFFEE_URL;
+    NSStackView* right = [NSStackView stackViewWithViews:*HM_COFFEE_URL ? @[coffee, undo] : @[undo]];
+    for (NSView* x in @[tabs, where, right]) { x.translatesAutoresizingMaskIntoConstraints = NO; [w.contentView addSubview:x]; }
     NSView* c = w.contentView;
     [NSLayoutConstraint activateConstraints:@[
         [tabs.topAnchor constraintEqualToAnchor:c.topAnchor constant:12], [tabs.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:14],
-        [tabs.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-14], [undo.topAnchor constraintEqualToAnchor:tabs.bottomAnchor constant:12],
-        [undo.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-20], [undo.bottomAnchor constraintEqualToAnchor:c.bottomAnchor constant:-16],
-        [where.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:20], [where.centerYAnchor constraintEqualToAnchor:undo.centerYAnchor],
-        [where.trailingAnchor constraintLessThanOrEqualToAnchor:undo.leadingAnchor constant:-12]]];
+        [tabs.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-14], [right.topAnchor constraintEqualToAnchor:tabs.bottomAnchor constant:12],
+        [right.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-20], [right.bottomAnchor constraintEqualToAnchor:c.bottomAnchor constant:-16],
+        [where.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:20], [where.centerYAnchor constraintEqualToAnchor:right.centerYAnchor],
+        [where.trailingAnchor constraintLessThanOrEqualToAnchor:right.leadingAnchor constant:-12]]];
     self.window = w;
     [w center];
 }
@@ -649,6 +662,7 @@ void installMenuBarItem(WindowManager& wm, MacBackend& backend) {
     })];
     [m addItem:entry(@"Reload Config", ^(id) { w->reloadConfig(); })];
     [m addItem:NSMenuItem.separatorItem];
+    if (*HM_COFFEE_URL) { [m addItem:entry(@"Buy Me a Coffee", ^(id) { openCoffee(); })]; [m addItem:NSMenuItem.separatorItem]; }
     [m addItem:entry(@"Quit hyprmac", ^(id) { b->quit(); })];
     g_item.menu = m;
 }
