@@ -1,6 +1,7 @@
 #pragma once
 #include "AXMover.hpp"
 #include "Animator.hpp"
+#include "Borders.hpp"
 #include "GroupBar.hpp"
 #include "SAClient.hpp"
 #include "core/Backend.hpp"
@@ -43,6 +44,7 @@ class MacBackend final : public IBackend {
     void notify(const std::string& text, int ms) override;
     void quit() override;
     void showGroups(const std::vector<GroupBar>& bars, const AnimationSpec& spec) override { m_bars.show(bars, spec); }
+    void showBorders(const std::vector<Border>& b, const AnimationSpec& spec) override { m_borders.show(b, spec); }
     GroupBars& bars() { return m_bars; }
     void after(int ms, std::function<void()> fn) override;
     void signalProcess(pid_t pid, int sig) override;
@@ -108,6 +110,7 @@ class MacBackend final : public IBackend {
     AXMover                           m_mover;
     Animator                          m_anim;
     GroupBars                         m_bars;
+    Borders                           m_borders;
     // A window being dragged by its own title bar. macOS moves it; we watch where it is let go.
     struct TitleDrag { WindowID id = 0; CGPoint down{}; CGRect was{}; bool started = false; };
     TitleDrag                         m_title;

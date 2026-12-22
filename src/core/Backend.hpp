@@ -30,6 +30,23 @@ struct GroupBar {
     bool             focused = false, outOfSight = false; // outOfSight: on a Desktop that isn't showing
 };
 
+struct Gradient {
+    std::vector<uint32_t> colors; // 0xAARRGGBB
+    double                angle = 0; // degrees
+    bool operator==(const Gradient&) const = default;
+};
+std::optional<uint32_t> parseColor(const std::string& s);
+Gradient                parseGradient(const std::string& s);
+
+// The coloured line around a window.
+struct Border {
+    WindowID id = 0;
+    double   size = 0;
+    Gradient color;
+    bool     outOfSight = false; // on a Desktop that isn't showing
+    bool operator==(const Border&) const = default;
+};
+
 // What the portable core asks the platform to do. The macOS implementation
 // lives in src/macos; tests use a recording fake.
 class IBackend {
@@ -53,6 +70,8 @@ class IBackend {
     virtual void showErrorBar(const std::vector<std::string>& lines) {}
     // All bars there should be; any other goes.
     virtual void showGroups(const std::vector<GroupBar>& bars, const AnimationSpec& spec) {}
+    // All borders there should be, likewise; they follow their windows by themselves. spec is how colours change.
+    virtual void showBorders(const std::vector<Border>& borders, const AnimationSpec& spec) {}
     virtual void notify(const std::string& text, int ms) {}
     virtual void quit() {}
     virtual void after(int ms, std::function<void()> fn) {}

@@ -188,6 +188,9 @@ class WindowManager {
     void   emit(const std::string& n, const std::string& d);
     void   windowEvent(const char* name, const Window& w); // one that only hyprland.lua hears of
     void   emitActive();
+    void   updateBorders();
+    Gradient borderColorOf(const Window& w) const;
+    std::vector<Border> m_borders;
     Monitor& monitorFor(int workspace);
     Box    areaFor(const Monitor& m) const;
 

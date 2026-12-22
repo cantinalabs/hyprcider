@@ -63,6 +63,7 @@ static CGEventRef tapCallback(CGEventTapProxy, CGEventType type, CGEventRef ev, 
 MacBackend::MacBackend(Config& cfg)
     : m_cfg(cfg), m_mover([this](WindowID id, const Box& asked, const Box& got, bool refused) { settled(id, asked, got, refused); },
                               [this](WindowID id, double w, double h) { if (m_wm && !m_parked.contains(id)) m_wm->windowRefused(id, w, h); }), m_anim(m_sa, [this](WindowID id, const Box& b) { setFrame(id, b); }) {
+    m_mover.stepped = [this] { m_borders.stepped(); };
     g_backend = this;
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0);
 }
@@ -484,6 +485,7 @@ void MacBackend::onAXEvent(AXUIElementRef el, CFStringRef notif) {
     if (!id || !m_wm) return;
     if (CFEqual(notif, kAXUIElementDestroyedNotification) || CFEqual(notif, kAXWindowMiniaturizedNotification)) { untrack(id); return; }
     if (CFEqual(notif, kAXTitleChangedNotification)) { m_wm->windowTitleChanged(id, axString(el, kAXTitleAttribute)); return; }
+    m_borders.poke();
     // moved / resized: ignore our own moves and anything mid-animation; debounce the user's drags
     // (macOS nudges parked windows a little; that isn't the user either)
     if (m_anim.busy(id) || m_mover.busy(id) || m_parked.contains(id)) return;
@@ -571,6 +573,7 @@ void MacBackend::setFrame(WindowID id, const Box& b, bool interim) {
 }
 
 void MacBackend::applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec) {
+    m_borders.poke();
     std::vector<FrameChange> known;
     for (auto& c : changes) if (m_windows.contains(c.id)) known.push_back(c);
     if (method() == "none" || !spec.enabled) { for (auto& c : known) setFrame(c.id, c.to, spec.interim); return; }
@@ -620,6 +623,7 @@ void MacBackend::slideOut(WindowID id, const Monitor& m, const Box& to, const An
 }
 
 void MacBackend::focusWindow(WindowID id) {
+    m_borders.poke();
     auto it = m_windows.find(id);
     if (it == m_windows.end()) return;
     AXUIElementRef win = (AXUIElementRef)CFRetain(it->second.ax);
@@ -638,6 +642,7 @@ void MacBackend::focusWindow(WindowID id) {
 }
 
 void MacBackend::raiseWindow(WindowID id) {
+    m_borders.poke();
     auto it = m_windows.find(id);
     if (it == m_windows.end()) return;
     AXUIElementRef win = (AXUIElementRef)CFRetain(it->second.ax);

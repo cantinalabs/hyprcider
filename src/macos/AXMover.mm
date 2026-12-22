@@ -67,6 +67,11 @@ class HoldScreen {
         if (--s_holders == 0) release();
     }
     HoldScreen(const HoldScreen&) = delete;
+    static bool ifNone(const std::function<void()>& f) {
+        std::lock_guard lock(s_m);
+        if (!s_holders) f();
+        return !s_holders;
+    }
 
   private:
     static void release() { if (s_held) SLSReenableUpdate(SLSMainConnectionID()); s_held = false; }
@@ -75,6 +80,10 @@ class HoldScreen {
     static inline bool       s_held = false;
     static inline uint64_t   s_serial = 0;
 };
+bool AXMover::whileSteady(const std::function<void()>& f) {
+    for (int i = 0; i < 10; ++i, usleep(300)) if (HoldScreen::ifNone(f)) return true;
+    return false;
+}
 static bool sameSize(const Box& a, const Box& b, double tol = 1) { return std::abs(a.w - b.w) <= tol && std::abs(a.h - b.h) <= tol; }
 static Box fitted(Box b, const Box& area) { // moved, never resized, to lie inside
     if (area.empty()) return b;
@@ -198,6 +207,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
                 HoldScreen hold; // all of the app's windows change size in one picture
                 for (auto& a : asks) plans.push_back(plan(a.id, a.item.win, a.item));
             }
+            if (stepped) stepped();
             std::lock_guard lock(m_mutex);
             const uint64_t  now = mach_absolute_time();
             for (size_t i = 0; i < asks.size(); ++i) {
@@ -261,6 +271,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
                 if (inside(s.box, s.bounds) && !inside(got, s.bounds)) { const Box in = fitted(got, s.bounds); if (in.x != got.x || in.y != got.y) setPos(s.win, in); }
             }
         }
+        if (stepped) stepped();
         // Too much work for every frame after all: give these windows their final size now and glide.
         w->heavy = resizing && msBetween(now, mach_absolute_time()) > 1500.0 / hz ? w->heavy + 1 : 0;
         if (w->heavy >= 2) {

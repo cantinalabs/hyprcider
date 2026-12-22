@@ -118,6 +118,8 @@ struct FakeBackend : IBackend {
     std::vector<WindowID> closed;
     std::vector<std::string> notes;
     void closeWindow(WindowID id) override { closed.push_back(id); }
+    std::vector<Border> borders;
+    void showBorders(const std::vector<Border>& b, const AnimationSpec&) override { borders = b; }
     void notify(const std::string& t, int) override { notes.push_back(t); }
     void hideWindow(WindowID id, const Monitor&) override { hidden.push_back(id); }
     void exec(const std::string& c, const std::vector<std::pair<std::string, std::string>>&) override { execs.push_back(c); }
@@ -1564,6 +1566,44 @@ static void testLayoutMessages() {
     CHECK(m.f() && m.w(m.f()).target.x < 1);
 }
 
+static void testBorders() {
+    CHECK(parseColor("rgba(33ccffee)") == 0xee33ccffu && parseColor("rgb(33ccff)") == 0xff33ccffu && parseColor("0x66ffff00") == 0x66ffff00u);
+    CHECK(parseColor("rgba(51, 204, 255, 0.5)") == 0x8033ccffu && parseColor("4284045657") == 0xff595959u && !parseColor("blue") && !parseColor("rgb(12)"));
+    CHECK((parseGradient("rgba(33ccffee) rgba(0, 255, 153, 1) 45deg") == Gradient{{0xee33ccff, 0xff00ff99}, 45}));
+    Rig r("general:border_size = 3\ngeneral:col.active_border = rgb(ff0000) rgb(00ff00) 90deg\ngeneral:col.inactive_border = rgb(0000ff)\ngroup:col.border_active = rgb(aaaaaa)\n"
+          "windowrule = border_size 0, match:class plain\nwindowrule = border_color rgb(010101) rgb(020202), match:class two\nworkspace = 5, border:false\n");
+    auto line = [&](WindowID id) -> const Border* { for (auto& b : r.be.borders) if (b.id == id) return &b; return nullptr; };
+    r.open(1);
+    r.open(2);
+    CHECK(r.be.borders.size() == 2 && line(1)->size == 3);
+    CHECK((line(2)->color == Gradient{{0xffff0000, 0xff00ff00}, 90}) && line(1)->color.colors == std::vector<uint32_t>{0xff0000ff});
+    r.d("movefocus", "l");
+    CHECK(line(1)->color.angle == 90 && line(2)->color.colors.size() == 1);
+    r.open(3, "plain");
+    CHECK(!line(3) && line(1));
+    r.open(4, "two");
+    CHECK(line(4)->color.colors == std::vector<uint32_t>{0xff010101});
+    r.d("movefocus", "l");
+    CHECK(line(4)->color.colors == std::vector<uint32_t>{0xff020202});
+    r.d("focuswindow", "address:0x1");
+    r.d("fullscreen", "0");
+    CHECK(!line(1)); // as in Hyprland, none when it fills the screen
+    r.d("fullscreen", "0");
+    r.d("togglegroup");
+    CHECK(line(1)->color.colors == std::vector<uint32_t>{0xffaaaaaa});
+    r.d("togglegroup");
+    r.d("movetoworkspacesilent", "5");
+    CHECK(!line(1));
+    r.d("workspace", "5");
+    CHECK(r.be.borders.empty()); // this workspace has none, and the others are out of sight
+    r.d("workspace", "1");
+    r.wm.windowClosed(2);
+    CHECK(!line(2) && line(4));
+    r.c.keyword("hyprmac:borders", "0");
+    r.wm.retileAll();
+    CHECK(r.be.borders.empty());
+}
+
 // hyprland.lua's objects, queries, events, timers and dispatchers
 static void testLuaApi() {
     const std::string head = "hl.config({ general = { gaps_in = 0, gaps_out = 0, border_size = 0 }, animations = { enabled = false }, dwindle = { force_split = 2 } })\n";
@@ -1756,6 +1796,7 @@ int main(int argc, char** argv) {
     testWorkspaceAnimation();
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
     if (argc > 1) testLuaApi();
+    testBorders();
     testLua(argv[1]);
     testBezier();
     testConfig();

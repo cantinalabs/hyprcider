@@ -40,6 +40,9 @@ class AXMover {
     void        finishAll(int timeoutMs);  // jump every move to its end and wait for it
     // Check a window somebody else placed.
     void        verify(WindowID id, pid_t pid, AXUIElementRef win, const Box& asked, const Box& bounds);
+    // Runs f while no window is halfway through a resize the screen isn't showing yet. False: it never came to that.
+    static bool whileSteady(const std::function<void()>& f);
+    std::function<void()> stepped; // from any thread, after windows were moved a step
     std::string statsJson();
 
     static Box  read(AXUIElementRef win);

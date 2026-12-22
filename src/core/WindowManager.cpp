@@ -409,6 +409,7 @@ void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
     AnimationSpec bars = m_cfg.animation(moveAnim);
     if (!animate) bars.enabled = false;
     updateGroups(bars);
+    updateBorders();
 }
 
 // ------------------------------------------------------------------ window lifecycle
@@ -639,6 +640,7 @@ void WindowManager::emitActive() {
     auto* w = focused();
     emit("activewindow", w ? std::format("{},{}", w->cls, w->title) : ",");
     emit("activewindowv2", w ? hexAddr(w->id) : "");
+    updateBorders();
 }
 
 void WindowManager::focus(Window* w, bool warp, bool keepHistory) {
