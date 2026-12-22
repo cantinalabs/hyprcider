@@ -31,4 +31,6 @@ inline Box lerp(const Box& a, const Box& b, double t) {
 // Hyprland-style address string, e.g. "0x1a2b".
 inline std::string addressOf(WindowID id) { return std::format("0x{:x}", id); }
 
+inline std::string hexAddr(WindowID id) { return std::format("{:x}", id); } // socket2 leaves out the 0x
+
 } // namespace hm

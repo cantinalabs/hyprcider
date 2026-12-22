@@ -5,7 +5,9 @@
 #include "core/Log.hpp"
 #include "core/WindowManager.hpp"
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #include <cmath>
+#include <csignal>
 #include <fcntl.h>
 #include <spawn.h>
 #include <unistd.h>
@@ -15,6 +17,7 @@ extern char** environ;
 namespace hm {
 
 static MacBackend* g_backend = nullptr;
+constexpr int64_t OWN_EVENT = 0x68797072; // marks keys we send, so our own binds leave them alone
 
 // ------------------------------------------------------------------ helpers
 static std::string str(CFStringRef s) {
@@ -51,6 +54,7 @@ static CGEventRef tapCallback(CGEventTapProxy, CGEventType type, CGEventRef ev, 
         g_backend->tapRestarted();
         return ev;
     }
+    if (CGEventGetIntegerValueField(ev, kCGEventSourceUserData) == OWN_EVENT) return ev;
     const bool key = type == kCGEventKeyDown || type == kCGEventKeyUp || type == kCGEventFlagsChanged;
     return (key ? g_backend->onKey(type, ev) : g_backend->onMouse(type, ev)) ? nullptr : ev;
 }
@@ -173,6 +177,9 @@ void MacBackend::start() {
     for (NSNotificationName n in @[NSWorkspaceDidHideApplicationNotification, NSWorkspaceDidUnhideApplicationNotification])
         [nc addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) { this->reconcileSoon(); }];
     [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer*) { this->reconcile(); }];
+    readLayout();
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), this, [](CFNotificationCenterRef, void* me, CFNotificationName, const void*, CFDictionaryRef) { ((MacBackend*)me)->readLayout(); },
+                                    kTISNotifySelectedKeyboardInputSourceChanged, nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
     startEventTap();
     watchConfig();
     if (auto f = NSWorkspace.sharedWorkspace.frontmostApplication) appActivated(f.processIdentifier);
@@ -787,6 +794,7 @@ void MacBackend::queueMotion(CGPoint p, bool hovering) {
 
 // The tap was off for a moment, so a button release may have been missed.
 void MacBackend::tapRestarted() {
+    if (m_wm) m_wm->forgetKeys();
     m_leftHeld = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
     if (!m_leftHeld) { m_title = {}; m_bars.highlight({}, ""); }
     if (!m_wm || !m_wm->dragging()) return;
@@ -801,6 +809,8 @@ bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
     const uint32_t mods = modsFrom(CGEventGetFlags(ev));
     if (type == kCGEventScrollWheel) {
         const int64_t dy = CGEventGetIntegerValueField(ev, kCGScrollWheelEventPointDeltaAxis1);
+        const int64_t dx = CGEventGetIntegerValueField(ev, kCGScrollWheelEventPointDeltaAxis2);
+        if (std::abs(dx) > std::abs(dy)) return m_wm->handleWheel(mods, dx > 0 ? "mouse_left" : "mouse_right");
         return dy != 0 && m_wm->handleScroll(mods, dy > 0);
     }
     if (type == kCGEventLeftMouseDragged || type == kCGEventRightMouseDragged || type == kCGEventOtherMouseDragged) {
@@ -842,28 +852,127 @@ std::optional<WindowID> MacBackend::windowAt(double x, double y) {
     return m_windows.contains(hit) ? hit : 0;
 }
 
+// Binds name the character a key types, so on a French keyboard Q is where a US one has A, as on Linux.
+void MacBackend::readLayout() {
+    m_layoutKeys.clear();
+    TISInputSourceRef src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource(); // like Linux, a Cyrillic layout goes by its Latin one
+    auto data = src ? (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : nullptr;
+    static const std::map<UniChar, const char*> NAMES = {
+        {'-', "minus"}, {'=', "equal"}, {'[', "bracketleft"}, {']', "bracketright"}, {'\\', "backslash"}, {';', "semicolon"}, {'\'', "apostrophe"},
+        {',', "comma"}, {'.', "period"}, {'/', "slash"}, {'`', "grave"}, {'<', "less"}, {'>', "greater"}, {'&', "ampersand"}, {'"', "quotedbl"},
+        {'(', "parenleft"}, {')', "parenright"}, {'_', "underscore"}, {'!', "exclam"}, {'*', "asterisk"}, {'$', "dollar"}, {':', "colon"}, {'+', "plus"},
+        {'#', "numbersign"}, {'^', "asciicircum"}, {'~', "asciitilde"}, {'@', "at"}, {'|', "bar"}, {'?', "question"}, {'%', "percent"},
+        {0xE9, "eacute"}, {0xE8, "egrave"}, {0xE7, "ccedilla"}, {0xE0, "agrave"}, {0xF9, "ugrave"}, {0xF1, "ntilde"}, {0xE4, "adiaeresis"}, {0xF6, "odiaeresis"},
+        {0xFC, "udiaeresis"}, {0xDF, "ssharp"}, {0xE5, "aring"}, {0xE6, "ae"}, {0xF8, "oslash"}, {0xA7, "section"}, {0xB4, "dead_acute"}, {0xA8, "dead_diaeresis"}};
+    for (uint16_t code = 0; data && code <= 0x32; ++code) {
+        const std::string us = usKeyName(code);
+        if (us.empty() || us == "return" || us == "tab" || us == "space") continue;
+        UInt32  dead = 0;
+        UniChar out[4];
+        UniCharCount n = 0;
+        if (UCKeyTranslate((const UCKeyboardLayout*)CFDataGetBytePtr(data), code, kUCKeyActionDisplay, 0, LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead, 4, &n, out) != noErr || n != 1) continue;
+        std::string name;
+        if ((out[0] >= 'a' && out[0] <= 'z') || (out[0] >= '0' && out[0] <= '9')) name = std::string(1, (char)out[0]);
+        else if (auto it = NAMES.find(out[0]); it != NAMES.end()) name = it->second;
+        if (!name.empty() && name != us) m_layoutKeys[code] = name;
+    }
+    if (src) CFRelease(src);
+    if (!m_layoutKeys.empty()) log(LogLevel::Info, "keyboard layout: {} keys differ from a US keyboard", m_layoutKeys.size());
+}
+
+std::string MacBackend::keyNameFor(uint16_t code) {
+    auto it = m_layoutKeys.find(code);
+    return it != m_layoutKeys.end() ? it->second : usKeyName(code);
+}
+
+std::string MacBackend::asSuper(const std::string& k) const {
+    const std::string super = m_cfg.getStr("hyprmac:super_key");
+    if ((super != "option" && super != "ctrl") || k.size() < 6) return k;
+    const std::string side = k.substr(k.size() - 2), real = super == "option" ? "alt" : "control";
+    if (k == real + side) return "super" + side;
+    if (k == "super" + side) return real + side;
+    return k;
+}
+
 bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
     if (!m_wm) return false;
     const uint16_t code  = (uint16_t)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
     const CGEventFlags f = CGEventGetFlags(ev);
     const uint32_t mods = modsFrom(f);
-    std::string name = keyNameFor(code);
+    const std::string name = keyNameFor(code), us = usKeyName(code);
     if (name.empty()) return false;
     if (keyCapture && type != kCGEventFlagsChanged) {
         if (type == kCGEventKeyDown) { auto done = std::move(keyCapture); keyCapture = nullptr; done(mods & ~(uint32_t)MOD_CAPS, name); }
         return true;
     }
-    if (ownWindowHasKeys && ownWindowHasKeys()) return false;
-    if (type == kCGEventFlagsChanged) {
-        // a modifier on its own (e.g. bindr = SUPER, SUPER_L, exec, ...): never swallow these
-        const bool down = (uint32_t)f > m_lastFlags;
-        m_lastFlags = (uint32_t)f;
-        m_wm->handleKey(mods, name, down, false);
+    if (ownWindowHasKeys && ownWindowHasKeys()) { m_wm->forgetKeys(); return false; }
+    if (type == kCGEventFlagsChanged) { // a modifier on its own (bindr = SUPER, SUPER_L, exec, ...): never swallow these
+        struct Bit { uint16_t code; CGEventFlags device, any; };
+        static const Bit BITS[] = {{0x37, 0x8, kCGEventFlagMaskCommand}, {0x36, 0x10, kCGEventFlagMaskCommand}, {0x38, 0x2, kCGEventFlagMaskShift}, {0x3C, 0x4, kCGEventFlagMaskShift},
+                                   {0x3A, 0x20, kCGEventFlagMaskAlternate}, {0x3D, 0x40, kCGEventFlagMaskAlternate}, {0x3B, 0x1, kCGEventFlagMaskControl}, {0x3E, 0x2000, kCGEventFlagMaskControl}};
+        for (auto& b : BITS) {
+            if (b.code != code) continue;
+            const bool tells = f & 0x207F; // made by a real keyboard: says which side
+            const std::string key = asSuper(name);
+            m_wm->handleKey(mods, key, tells ? f & b.device : f & b.any, false, key);
+            return false;
+        }
+        if (code == 0x39) for (bool down : {true, false}) m_wm->handleKey(mods, name, down, false); // Caps Lock only tells that it switched
         return false;
     }
     const bool repeat = CGEventGetIntegerValueField(ev, kCGKeyboardEventAutorepeat) != 0;
-    return m_wm->handleKey(mods, name, type == kCGEventKeyDown, repeat);
+    return m_wm->handleKey(mods, name, type == kCGEventKeyDown, repeat, us);
 }
+
+CGEventFlags MacBackend::flagsFor(uint32_t mods) const {
+    const std::string super = m_cfg.getStr("hyprmac:super_key");
+    CGEventFlags f = 0;
+    if (mods & MOD_SHIFT) f |= kCGEventFlagMaskShift;
+    if (mods & MOD_CAPS) f |= kCGEventFlagMaskAlphaShift;
+    if (mods & MOD_SUPER) f |= super == "option" ? kCGEventFlagMaskAlternate : super == "ctrl" ? kCGEventFlagMaskControl : kCGEventFlagMaskCommand;
+    if (mods & MOD_ALT) f |= super == "option" ? kCGEventFlagMaskCommand : kCGEventFlagMaskAlternate;
+    if (mods & MOD_CTRL) f |= super == "ctrl" ? kCGEventFlagMaskCommand : kCGEventFlagMaskControl;
+    return f;
+}
+
+void MacBackend::sendKey(uint32_t mods, const std::string& key, WindowID to, int state) {
+    const auto it  = m_windows.find(to);
+    const pid_t pid = it == m_windows.end() ? 0 : it->second.pid;
+    if (to && !pid) return;
+    auto post = [&](CGEventRef ev) {
+        if (!ev) return;
+        CGEventSetFlags(ev, flagsFor(mods));
+        CGEventSetIntegerValueField(ev, kCGEventSourceUserData, OWN_EVENT);
+        if (pid) CGEventPostToPid(pid, ev);
+        else CGEventPost(kCGSessionEventTap, ev);
+        CFRelease(ev);
+    };
+    for (int down : {1, 0}) {
+        if (state != 2 && state != down) continue;
+        if (key.starts_with("mouse:")) {
+            const int n = std::atoi(key.c_str() + 6) - 272;
+            const auto [x, y] = cursorPos();
+            const CGEventType t = n == 0 ? (down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp) : n == 1 ? (down ? kCGEventRightMouseDown : kCGEventRightMouseUp) : (down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp);
+            if (n >= 0 && n < 32) post(CGEventCreateMouseEvent(nullptr, t, CGPointMake(x, y), (CGMouseButton)n));
+            continue;
+        }
+        const std::string name = key.starts_with("code:") ? keyForCode(std::atoi(key.c_str() + 5)) : key;
+        int code = -1;
+        for (int c = 0; c < 128 && code < 0; ++c) if (!name.empty() && (key == name ? keyNameFor((uint16_t)c) : usKeyName((uint16_t)c)) == name) code = c;
+        if (code < 0) { log(LogLevel::Warn, "can't send key {}: a Mac keyboard has none", key); return; }
+        post(CGEventCreateKeyboardEvent(nullptr, (CGKeyCode)code, down));
+    }
+}
+
+void MacBackend::after(int ms, std::function<void()> fn) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ fn(); });
+}
+
+void MacBackend::signalProcess(pid_t pid, int sig) {
+    if (pid > 1 && pid != getpid()) kill(pid, sig);
+}
+
+void MacBackend::setDisplays(bool on) { exec(on ? "/usr/bin/caffeinate -u -t 1" : "/usr/bin/pmset displaysleepnow", {}); }
 
 // ------------------------------------------------------------------ live reload, like Hyprland
 void MacBackend::watchConfig() {

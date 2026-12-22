@@ -3,12 +3,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <regex>
 #include <set>
 
 namespace hm {
-
-static std::string hexAddr(WindowID id) { return std::format("{:x}", id); } // socket2 uses no 0x
 
 Box parkedFrame(const Monitor& m, const std::vector<Monitor>& all, const Box& size) {
     bool left = false, right = false;
@@ -22,16 +19,7 @@ Box parkedFrame(const Monitor& m, const std::vector<Monitor>& all, const Box& si
 }
 
 WindowManager::WindowManager(Config& cfg, IBackend& backend) : m_cfg(cfg), m_backend(backend) {
-    m_cfg.dispatchHook = [this](const std::string& n, const std::string& a) -> std::string {
-        if (n == "reload") { m_reloadPending = true; return "ok"; }
-        return dispatch(n, a);
-    };
-}
-
-void WindowManager::runBind(const Bind& b) {
-    if (b.luaRef >= 0) m_cfg.runLuaRef(b.luaRef);
-    else if (b.mouse && (b.dispatcher == "movewindow" || b.dispatcher == "resizewindow")) dispatch("mouse", b.dispatcher); // bindm
-    else dispatch(b.dispatcher, b.arg);
+    m_cfg.dispatchHook = [this](const std::string& n, const std::string& a, const std::string& window) { return dispatchOn(window, n, a); };
 }
 
 // ------------------------------------------------------------------ lookups
@@ -72,6 +60,7 @@ std::string WindowManager::workspaceName(int id) const {
         auto it = m_specialNames.find(id);
         return "special:" + (it == m_specialNames.end() ? std::string("special") : it->second);
     }
+    if (auto it = m_names.find(id); it != m_names.end()) return it->second;
     if (id <= NAMED_WORKSPACE_START) {
         auto it = m_specialNames.find(id);
         return it == m_specialNames.end() ? std::to_string(id) : it->second;
@@ -176,42 +165,11 @@ void WindowManager::setMonitors(std::vector<Monitor> mons) {
 }
 
 // ------------------------------------------------------------------ rules
-static bool regexMatch(const std::string& pattern, const std::vector<std::string>& candidates) {
-    std::string p = pattern;
-    bool negate   = false;
-    if (p.starts_with("negative:")) { negate = true; p = p.substr(9); }
-    try {
-        std::regex re(p);
-        bool any = std::ranges::any_of(candidates, [&](const std::string& c) { return std::regex_match(c, re); });
-        return any != negate;
-    } catch (const std::regex_error&) {
-        log(LogLevel::Warn, "bad rule regex: {}", pattern);
-        return false;
-    }
-}
-
 bool WindowManager::matchRule(const WindowRule& r, const Window& w) const {
-    if (r.matches.empty()) return false;
-    std::vector<std::string> classes = {w.cls, w.bundleID, w.appName};
-    for (auto& a : linuxClassesFor(w.bundleID)) classes.push_back(a);
-    auto truthy = [](const std::string& v) { return v == "1" || v == "true" || v == "on" || v == "yes"; };
-    for (auto& [prop, val] : r.matches) {
-        bool ok = false;
-        if (prop == "class") ok = regexMatch(val, classes);
-        else if (prop == "initial_class") ok = regexMatch(val, {w.initialClass, w.bundleID, w.appName});
-        else if (prop == "title") ok = regexMatch(val, {w.title});
-        else if (prop == "initial_title") ok = regexMatch(val, {w.initialTitle});
-        else if (prop == "float") ok = truthy(val) == w.floating;
-        else if (prop == "fullscreen") ok = truthy(val) == (w.fullscreen != 0);
-        else if (prop == "pin") ok = truthy(val) == w.pinned;
-        else if (prop == "xwayland") ok = !truthy(val);
-        else if (prop == "workspace") ok = val == workspaceName(w.workspace);
-        if (!ok) return false;
-    }
-    return true;
+    return !r.matches.empty() && std::ranges::all_of(r.matches, [&](auto& m) { return matchProp(m.first, m.second, w); });
 }
 
-static double parseLen(const std::string& s, double ref) {
+double parseLen(const std::string& s, double ref) {
     if (s.ends_with("%")) return ref * std::atof(s.c_str()) / 100.0;
     return std::atof(s.c_str());
 }
@@ -474,8 +432,7 @@ void WindowManager::windowReplaced(WindowID old, WindowID now, const std::string
     w.id       = now;
     w.title    = title;
     w.frame    = frame;
-    m_dwindle->rename(old, now);
-    m_master->rename(old, now);
+    for (auto* l : allLayouts()) l->rename(old, now);
     if (w.group) {
         auto& g = m_groups[w.group];
         std::ranges::replace(g.members, old, now);
@@ -579,12 +536,12 @@ void WindowManager::emitActive() {
     emit("activewindowv2", w ? hexAddr(w->id) : "");
 }
 
-void WindowManager::focus(Window* w, bool warp) {
+void WindowManager::focus(Window* w, bool warp, bool keepHistory) {
     if (!w) return;
     const bool turned = w->behind;
     if (turned) setFront(*w);
     m_focused      = w->id;
-    w->focusSerial = ++m_focusSerial;
+    if (!keepHistory) w->focusSerial = ++m_focusSerial;
     if (m_focusedMonitor != w->monitor) {
         m_focusedMonitor = w->monitor;
         if (auto* m = monitorById(w->monitor)) {
@@ -598,31 +555,6 @@ void WindowManager::focus(Window* w, bool warp) {
     emitActive();
     if (turned && laidOut(w->workspace)) arrange(w->workspace, false); // also shows the tabs
     else updateGroups();
-}
-
-Window* WindowManager::neighbour(const Window& from, char dir) {
-    const Box& a  = from.target;
-    Window*    best = nullptr;
-    double     bestScore = 1e18;
-    for (auto& [id, w] : m_windows) {
-        if (id == from.id || !shows(w)) continue;
-        const Box& b = w.target;
-        double gap, overlap;
-        switch (dir) {
-            case 'l': gap = a.x - b.right(); overlap = std::min(a.bottom(), b.bottom()) - std::max(a.y, b.y); break;
-            case 'r': gap = b.x - a.right(); overlap = std::min(a.bottom(), b.bottom()) - std::max(a.y, b.y); break;
-            case 'u': gap = a.y - b.bottom(); overlap = std::min(a.right(), b.right()) - std::max(a.x, b.x); break;
-            default:  gap = b.y - a.bottom(); overlap = std::min(a.right(), b.right()) - std::max(a.x, b.x); break;
-        }
-        if (gap < -a.w / 2 && (dir == 'l' || dir == 'r')) continue;
-        if (gap < -a.h / 2 && (dir == 'u' || dir == 'd')) continue;
-        // must be on the correct side by centre too
-        const bool side = dir == 'l' ? b.cx() < a.cx() : dir == 'r' ? b.cx() > a.cx() : dir == 'u' ? b.cy() < a.cy() : b.cy() > a.cy();
-        if (!side) continue;
-        const double score = std::max(gap, 0.0) * 10 + (overlap > 0 ? -overlap : 1e6 - overlap);
-        if (score < bestScore) { bestScore = score; best = &w; }
-    }
-    return best;
 }
 
 // ------------------------------------------------------------------ macOS Desktops
@@ -701,7 +633,7 @@ void WindowManager::desktopChanged(int monitor, uint64_t desktop) {
     m_workspaceMonitor[ws] = monitor;
     m_desktopOf[ws]        = desktop;
     if (ws != old) {
-        m_previousWorkspace = old;
+        m_previousWorkspace = m_previousOn[monitor] = old;
         emit("workspace", workspaceName(ws));
         emit("workspacev2", std::format("{},{}", ws, workspaceName(ws)));
     }
@@ -716,7 +648,7 @@ void WindowManager::desktopChanged(int monitor, uint64_t desktop) {
     if (auto want = m_wantedOn.find(desktop); want != m_wantedOn.end() && monitorFor(want->second).id == monitor) {
         const int id = want->second;
         m_wantedOn.clear();
-        if (m->activeSpecial != id) dispatch("togglespecialworkspace", workspaceName(id).substr(8));
+        if (m->activeSpecial != id) toggleSpecial(*m, id);
     }
 }
 
@@ -747,44 +679,6 @@ int WindowManager::specialIdFor(const std::string& name) {
     return id;
 }
 
-int WindowManager::resolveWorkspace(const std::string& argIn, Monitor& m, bool* isSpecial) {
-    std::string arg = trim(argIn);
-    if (isSpecial) *isSpecial = false;
-    if (arg.starts_with("special")) {
-        if (isSpecial) *isSpecial = true;
-        return specialIdFor(arg.size() > 8 ? arg.substr(8) : "special");
-    }
-    if (arg.starts_with("name:")) {
-        std::string n = arg.substr(5);
-        for (auto& [id, nm] : m_specialNames) if (id <= NAMED_WORKSPACE_START && nm == n) return id;
-        int id = NAMED_WORKSPACE_START;
-        while (m_specialNames.contains(id)) --id;
-        m_specialNames[id] = n;
-        return id;
-    }
-    if (arg == "previous" || arg == "previous_per_monitor") return m_previousWorkspace ? m_previousWorkspace : m.activeWorkspace;
-    if (arg == "empty") {
-        int id = 1;
-        while (std::ranges::any_of(m_windows, [&](auto& p) { return p.second.workspace == id; })) ++id;
-        return id;
-    }
-    const int cur = m.activeWorkspace;
-    if ((arg.starts_with("e") || arg.starts_with("m")) && arg.size() > 1 && (arg[1] == '+' || arg[1] == '-')) {
-        // relative among open workspaces (e) or this monitor's (m)
-        std::set<int> open;
-        for (auto& [id, w] : m_windows) if (w.workspace > 0 && (arg[0] == 'e' || monitorFor(w.workspace).id == m.id)) open.insert(w.workspace);
-        open.insert(cur);
-        std::vector<int> v(open.begin(), open.end());
-        long i = std::ranges::find(v, cur) - v.begin(), n = v.size();
-        long step = std::atol(arg.c_str() + 1);
-        return v[((i + step) % n + n) % n];
-    }
-    if (arg.starts_with("r") && arg.size() > 1) arg = arg.substr(1);
-    if (arg.starts_with("+") || arg.starts_with("-")) return std::max(1, cur + std::atoi(arg.c_str()));
-    if (!arg.empty() && std::isdigit((unsigned char)arg[0])) return std::max(1, std::atoi(arg.c_str()));
-    return cur;
-}
-
 // Where windows of an arriving workspace start (and, negated, where leaving ones end), as an
 // offset. dir is 1 when going to a higher workspace. Hyprland's default is a full-width slide.
 // Two things differ on macOS: a slide would show on a monitor standing next to this one, and
@@ -805,6 +699,7 @@ Box WindowManager::slideOffset(const Monitor& m, const AnimationSpec& spec, int 
 }
 
 void WindowManager::switchWorkspace(Monitor& m, int id) {
+    if (m.activeSpecial && m_cfg.getInt("binds:hide_special_on_workspace_change")) toggleSpecial(m, m.activeSpecial);
     if (id == m.activeWorkspace) {
         if (!m_cfg.getInt("binds:workspace_back_and_forth") || !m_previousWorkspace) return;
         id = m_previousWorkspace;
@@ -812,11 +707,8 @@ void WindowManager::switchWorkspace(Monitor& m, int id) {
     // The workspace is showing on another monitor: just focus that monitor.
     for (auto& other : m_monitors)
         if (other.id != m.id && other.activeWorkspace == id) {
-            m_focusedMonitor = other.id;
-            Window* best = nullptr;
-            for (auto& [i, w] : m_windows) if (w.workspace == id && (!best || w.focusSerial > best->focusSerial)) best = &w;
-            if (best) focus(best, true);
-            emit("focusedmon", std::format("{},{}", other.name, workspaceName(id)));
+            m_previousWorkspace = m.activeWorkspace;
+            focusMonitor(other);
             return;
         }
     if (goToDesktopOf(id)) return;
@@ -834,7 +726,7 @@ void WindowManager::switchWorkspace(Monitor& m, int id) {
             if (full && out.enabled && !w.noAnim && !to.empty() && (off.x != 0 || off.y > m.full.h * 0.5)) m_backend.slideOut(w.id, m, to, out);
             else m_backend.hideWindow(w.id, m);
         }
-    m_previousWorkspace = old;
+    m_previousWorkspace = m_previousOn[m.id] = old;
     m.activeWorkspace   = id;
     m_workspaceMonitor[id] = m.id;
     m_focusedMonitor    = m.id;
@@ -847,6 +739,7 @@ void WindowManager::switchWorkspace(Monitor& m, int id) {
             w.frame    = Box{};
             w.arriving = in.enabled && !w.noAnim ? slideOffset(m, in, dir) : Box{};
         }
+    for (auto& [i, w] : m_windows) if (w.pinned && w.monitor == m.id) w.workspace = id; // pinned windows come along
     arrange(id, in.enabled, "workspacesIn");
     emit("workspace", workspaceName(id));
     emit("workspacev2", std::format("{},{}", id, workspaceName(id)));
@@ -856,7 +749,7 @@ void WindowManager::switchWorkspace(Monitor& m, int id) {
     }
     Window* best = nullptr;
     for (auto& [i, w] : m_windows) if (w.workspace == id && (!best || w.focusSerial > best->focusSerial)) best = &w;
-    if (best) focus(best);
+    if (best) focus(best, m_cfg.getInt("cursor:warp_on_change_workspace") > 0);
     else { m_focused = 0; emitActive(); }
 }
 
@@ -877,17 +770,26 @@ void WindowManager::moveToWorkspace(Window& w, int id, bool follow) {
     emit("movewindow", std::format("{},{}", hexAddr(w.id), workspaceName(id)));
     emit("movewindowv2", std::format("{},{},{}", hexAddr(w.id), id, workspaceName(id)));
     arrange(old);
-    if (follow && !isSpecialId(id)) { switchWorkspace(monitorFor(id), id); focus(&w); return; }
+    if (Monitor& om = monitorFor(old); isSpecialId(old) && follow && om.activeSpecial == old) toggleSpecial(om, old); // what was sent out of it goes where the user looks
+    if (follow) {
+        Monitor& m = monitorFor(id);
+        if (!isSpecialId(id)) switchWorkspace(m, id);
+        else if (m.activeSpecial != id) toggleSpecial(m, id);
+        else arrange(id);
+        if (!isSpecialId(id)) arrange(id);
+        focus(&w, true);
+        return;
+    }
     if (visible(w)) arrange(id);
     else {
         m_backend.hideWindow(w.id, monitorFor(id));
         for (auto* o : fellows(w)) m_backend.hideWindow(o->id, monitorFor(id));
         updateGroups();
-        if (m_focused == w.id) {
-            Window* best = nullptr;
-            for (auto& [i, o] : m_windows) if (o.workspace == old && (!best || o.focusSerial > best->focusSerial)) best = &o;
-            if (best) focus(best); else { m_focused = 0; emitActive(); }
-        }
+    }
+    if (m_focused == w.id) { // the focus stays behind
+        m_focusedMonitor = monitorFor(old).id;
+        if (Window* o = lastFocusedOn(old)) focus(o);
+        else { m_focused = 0; emitActive(); }
     }
 }
 
@@ -905,39 +807,6 @@ Window* WindowManager::windowUnder(double x, double y) {
         if (!best || std::pair(w.floating, w.focusSerial) > std::pair(best->floating, best->focusSerial)) best = &w;
     }
     return best;
-}
-
-bool WindowManager::bindMatches(const Bind& b, uint32_t mods, const std::string& key) const {
-    return b.submap == m_submap && b.key == key && (b.ignoreMods || b.mods == (mods & ~(uint32_t)MOD_CAPS & ~(uint32_t)MOD_MOD2));
-}
-
-bool WindowManager::handleButton(uint32_t mods, int button, bool pressed, double x, double y) {
-    const std::string key = std::format("mouse:{}", button);
-    if (!pressed) {
-        if (m_drag.id && m_drag.button == button) { handleMotion(x, y); endDrag(); }
-        handleKey(mods, key, false, false); // release binds
-        return m_heldButtons.erase(button) > 0;
-    }
-    if (m_drag.id && m_drag.button == button) endDrag(); // pressed again, so its release never reached us
-    if (m_drag.id) return true; // another button while dragging
-    m_press = {button, x, y};
-    bool consumed = false;
-    std::vector<Bind> hits;
-    for (auto& b : m_cfg.binds()) if (b.mouse && bindMatches(b, mods, key)) hits.push_back(b);
-    for (auto& b : hits) { consumed |= !b.nonConsuming; runBind(b); }
-    consumed |= handleKey(mods, key, true, false);
-    m_press = {};
-    if (consumed) m_heldButtons.insert(button);
-    return consumed;
-}
-
-bool WindowManager::handleScroll(uint32_t mods, bool up) {
-    const std::string key = up ? "mouse_down" : "mouse_up"; // Hyprland's names: mouse_down is the wheel turned away from you
-    if (!std::ranges::any_of(m_cfg.binds(), [&](const Bind& b) { return !b.mouse && bindMatches(b, mods, key); })) return false;
-    const auto now = std::chrono::steady_clock::now();
-    if (now - m_lastScroll < std::chrono::milliseconds(m_cfg.getInt("binds:scroll_event_delay"))) return true;
-    m_lastScroll = now;
-    return handleKey(mods, key, true, false);
 }
 
 // input:follow_mouse: focus goes to a window when the mouse enters it. Only entering counts, so a
@@ -1079,37 +948,10 @@ void WindowManager::endDrag() {
     arrange(w->workspace);
 }
 
-// ------------------------------------------------------------------ binds
-bool WindowManager::handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat) {
-    bool consumed = false;
-    if (!pressed) {
-        std::vector<Bind> fire;
-        for (auto it = m_heldReleaseBinds.begin(); it != m_heldReleaseBinds.end();) {
-            if (it->key == key) { fire.push_back(*it); it = m_heldReleaseBinds.erase(it); consumed = true; }
-            else ++it;
-        }
-        for (auto& b : fire) runBind(b);
-        flushPending();
-        return consumed;
-    }
-    std::vector<Bind> hits; // copies: a bind may reload the config, which replaces the bind list
-    for (auto& b : m_cfg.binds()) {
-        if (b.mouse || !bindMatches(b, mods, key)) continue;
-        hits.push_back(b);
-    }
-    for (auto& b : hits) {
-        if (!b.nonConsuming) consumed = true;
-        if (isRepeat && !b.repeat) continue;
-        if (b.release) { m_heldReleaseBinds.push_back(b); continue; }
-        runBind(b);
-    }
-    flushPending();
-    return consumed;
-}
-
 // ------------------------------------------------------------------ config
 void WindowManager::reloadConfig() {
-    m_heldReleaseBinds.clear(); // their Lua functions belong to the old config
+    m_longPress++; // its Lua function belongs to the old config
+    for (auto& h : m_held) h.special.clear();
     auto errs = m_cfg.load();
     m_backend.showErrorBar(errs);
     emit("configreloaded", "");
@@ -1121,240 +963,6 @@ void WindowManager::startup() {
         if (e.skippedBecause.empty()) m_backend.exec(e.cmd, m_cfg.env());
     m_cfg.runStartHooks(); // hyprland.lua: hl.on("hyprland.start", ...)
     flushPending();
-}
-
-// ------------------------------------------------------------------ dispatchers
-std::string WindowManager::dispatch(const std::string& nameIn, const std::string& argIn) {
-    const std::string name = trim(nameIn), arg = trim(argIn);
-    Monitor* mon = focusedMonitor();
-    Window*  f   = focused();
-    if (!mon) return "no monitors";
-
-    auto byAddressOrFocused = [&](const std::string& a) -> Window* {
-        if (a.starts_with("address:")) {
-            auto s = a.substr(8);
-            return window((WindowID)std::stoul(s.starts_with("0x") ? s.substr(2) : s, nullptr, 16));
-        }
-        return f;
-    };
-
-    if (name == "exec" || name == "execr") { m_backend.exec(arg, m_cfg.env()); return "ok"; }
-    if (name == "killactive" || name == "closewindow") {
-        if (auto* w = byAddressOrFocused(arg)) m_backend.closeWindow(w->id);
-        return "ok";
-    }
-    if (name == "workspace" || name == "focusworkspaceoncurrentmonitor") {
-        bool special = false;
-        int id = resolveWorkspace(arg, *mon, &special);
-        if (special) return dispatch("togglespecialworkspace", arg.size() > 8 ? arg.substr(8) : "");
-        switchWorkspace(*mon, id);
-        return "ok";
-    }
-    if (name == "movetoworkspace" || name == "movetoworkspacesilent") {
-        auto parts = splitArgs(arg, ',');
-        Window* w = parts.size() > 1 ? byAddressOrFocused(parts[1]) : f;
-        if (!w) return "no window";
-        int id = resolveWorkspace(parts[0], *mon);
-        moveToWorkspace(*w, id, name == "movetoworkspace");
-        return "ok";
-    }
-    if (name == "togglespecialworkspace") {
-        int id = specialIdFor(arg.empty() ? "special" : arg);
-        Monitor& m = *mon;
-        if (goToDesktopOf(id)) return "ok";
-        if (m.desktop) m_desktopOf[id] = m.desktop;
-        if (m.activeSpecial == id) {
-            for (auto& [i, w] : m_windows) if (w.workspace == id) m_backend.hideWindow(w.id, m);
-            m.activeSpecial = 0;
-            emit("activespecial", std::format(",{}", m.name));
-            Window* best = nullptr;
-            for (auto& [i, w] : m_windows) if (w.workspace == m.activeWorkspace && (!best || w.focusSerial > best->focusSerial)) best = &w;
-            if (best) focus(best);
-        } else {
-            if (m.activeSpecial) for (auto& [i, w] : m_windows) if (w.workspace == m.activeSpecial) m_backend.hideWindow(w.id, m);
-            m.activeSpecial = id;
-            m_workspaceMonitor[id] = m.id;
-            for (auto& [i, w] : m_windows) if (w.workspace == id) w.isNew = true; // slide/pop in like Hyprland's specialWorkspace
-            arrange(id);
-            emit("activespecial", std::format("{},{}", workspaceName(id), m.name));
-            Window* best = nullptr;
-            for (auto& [i, w] : m_windows) if (w.workspace == id && (!best || w.focusSerial > best->focusSerial)) best = &w;
-            if (best) focus(best);
-        }
-        return "ok";
-    }
-    if (name == "togglefloating" || name == "setfloating" || name == "settiled") {
-        Window* w = byAddressOrFocused(arg);
-        if (!w) return "no window";
-        bool want = name == "togglefloating" ? !w->floating : name == "setfloating";
-        if (w->behind) setFront(*w);
-        if (want == w->floating) return "ok";
-        w->minW = w->minH = 0;
-        if (want) {
-            layoutFor(w->workspace)->remove(*this, *w);
-            w->floating = true;
-            if (!w->hasFloatBox) {
-                Box b = w->frame;
-                b.w *= 0.8; b.h *= 0.8;
-                b.x = w->frame.cx() - b.w / 2; b.y = w->frame.cy() - b.h / 2;
-                w->floatBox = b.round(); w->hasFloatBox = true;
-            }
-        } else {
-            w->floating = false;
-            layoutFor(w->workspace)->add(*this, *w, f);
-        }
-        emit("changefloatingmode", std::format("{},{}", hexAddr(w->id), w->floating ? 1 : 0));
-        arrange(w->workspace);
-        return "ok";
-    }
-    if (name == "mouse") { // from a mouse bind: hl.dsp.window.drag() / resize(), bindm = ..., movewindow / resizewindow
-        beginDrag(arg == "resizewindow");
-        return "ok";
-    }
-    if (name == "fullscreen") {
-        if (!f) return "no window";
-        int mode = arg.empty() ? 2 : (arg == "1" ? 1 : 2); // Hyprland: 0 fullscreen, 1 maximize
-        f->fullscreen = f->fullscreen == mode ? 0 : mode;
-        emit("fullscreen", f->fullscreen ? "1" : "0");
-        arrange(f->workspace);
-        return "ok";
-    }
-    if (name == "movefocus") {
-        if (!f) return "no window";
-        if (auto* n = neighbour(*f, arg.empty() ? 'r' : arg[0])) focus(n, true);
-        return "ok";
-    }
-    if (name == "movewindow" || name == "swapwindow") {
-        if (!f) return "no window";
-        if (f->floating) {
-            const double step = 50;
-            char d = arg.empty() ? 'r' : arg[0];
-            f->floatBox.x += d == 'l' ? -step : d == 'r' ? step : 0;
-            f->floatBox.y += d == 'u' ? -step : d == 'd' ? step : 0;
-            arrange(f->workspace);
-            return "ok";
-        }
-        if (auto* n = neighbour(*f, arg.empty() ? 'r' : arg[0]); n && !n->floating) {
-            layoutFor(f->workspace)->swap(*this, *f, *n);
-            arrange(f->workspace);
-        }
-        return "ok";
-    }
-    if (name == "resizeactive" || name == "resizewindowpixel") {
-        auto parts = splitArgs(arg, ',');
-        Window* w = parts.size() > 1 ? byAddressOrFocused(parts[1]) : f;
-        if (!w) return "no window";
-        auto a = splitArgs(parts[0], ' ');
-        if (a.size() < 2) return "resizeactive needs X Y";
-        const bool exact = a[0] == "exact";
-        if (exact && a.size() < 3) return "resizeactive exact needs W H";
-        double x = parseLen(a[exact ? 1 : 0], w->target.w), y = parseLen(a[exact ? 2 : 1], w->target.h);
-        if (w->floating) {
-            if (exact) { w->floatBox.w = x; w->floatBox.h = y; }
-            else { w->floatBox.w += x; w->floatBox.h += y; }
-        } else layoutFor(w->workspace)->resizeActive(*this, *w, exact ? x - w->target.w : x, exact ? y - w->target.h : y);
-        arrange(w->workspace);
-        return "ok";
-    }
-    if (name == "moveactive") {
-        if (!f || !f->floating) return "ok";
-        auto a = splitArgs(arg, ' ');
-        if (a.size() >= 2) { f->floatBox.x += std::atof(a[0].c_str()); f->floatBox.y += std::atof(a[1].c_str()); }
-        arrange(f->workspace);
-        return "ok";
-    }
-    if (name == "centerwindow") {
-        if (f && f->floating) { f->floatBox.x = mon->usable.cx() - f->floatBox.w / 2; f->floatBox.y = mon->usable.cy() - f->floatBox.h / 2; arrange(f->workspace); }
-        return "ok";
-    }
-    if (name == "pin") {
-        if (f && f->floating) f->pinned = !f->pinned;
-        return "ok";
-    }
-    if (name == "togglegroup" || name == "changegroupactive" || name == "movegroupwindow" || name == "moveintogroup" || name == "moveintoorcreategroup" || name == "moveoutofgroup")
-        return groupDispatch(name, name == "togglegroup" ? "" : arg, name == "togglegroup" || name == "moveoutofgroup" ? byAddressOrFocused(arg) : f);
-    if (name == "movewindoworgroup") { // into a group that way, out of its own, or just over
-        Window* n = f ? neighbour(*f, arg.empty() ? 'r' : arg[0]) : nullptr;
-        return dispatch(n && n->group && !n->floating ? "moveintogroup" : f && f->group ? "moveoutofgroup" : "movewindow", f && f->group && !(n && n->group) ? "" : arg);
-    }
-    if (name == "togglesplit") return f ? (layoutFor(f->workspace)->toggleSplit(*this, *f), arrange(f->workspace), "ok") : "no window";
-    if (name == "swapsplit") return f ? (layoutFor(f->workspace)->swapSplit(*this, *f), arrange(f->workspace), "ok") : "no window";
-    if (name == "layoutmsg") {
-        auto r = layoutFor(f ? f->workspace : mon->activeWorkspace)->message(*this, f, arg);
-        arrange(f ? f->workspace : mon->activeWorkspace);
-        return r;
-    }
-    if (name == "pseudo") {
-        Window* w = byAddressOrFocused(arg);
-        if (!w) return "no window";
-        w->pseudo = !w->pseudo;
-        arrange(w->workspace);
-        return "ok";
-    }
-    if (name == "submap") {
-        m_submap = (arg == "reset" || arg.empty()) ? "" : arg;
-        emit("submap", m_submap);
-        return "ok";
-    }
-    if (name == "focuswindow") {
-        Window* target = nullptr;
-        if (arg.starts_with("address:")) target = byAddressOrFocused(arg);
-        else {
-            std::string re = arg, prop = "class";
-            if (auto c = arg.find(':'); c != std::string::npos) { prop = arg.substr(0, c); re = arg.substr(c + 1); }
-            for (auto& [i, w] : m_windows) {
-                WindowRule r{.matches = {{prop, re}}};
-                if (matchRule(r, w)) { target = &w; break; }
-            }
-        }
-        if (!target) return "no such window";
-        if (!visible(*target)) windowFocused(target->id);
-        focus(target, true);
-        return "ok";
-    }
-    if (name == "cyclenext") {
-        std::vector<Window*> vis;
-        for (auto& [i, w] : m_windows) if (shows(w) && w.monitor == mon->id) vis.push_back(&w);
-        if (vis.empty()) return "ok";
-        std::ranges::sort(vis, [](Window* a, Window* b) { return a->target.x != b->target.x ? a->target.x < b->target.x : a->target.y < b->target.y; });
-        long i = f ? std::ranges::find(vis, f) - vis.begin() : -1, n = vis.size();
-        long step = arg.find("prev") != std::string::npos ? -1 : 1;
-        focus(vis[((i + step) % n + n) % n], true);
-        return "ok";
-    }
-    if (name == "focuscurrentorlast" || name == "focusurgentorlast") {
-        Window* best = nullptr;
-        for (auto& [i, w] : m_windows) if (&w != f && (!best || w.focusSerial > best->focusSerial)) best = &w;
-        if (best) { if (!visible(*best)) windowFocused(best->id); focus(best, true); }
-        return "ok";
-    }
-    if (name == "focusmonitor") {
-        Monitor* target = nullptr;
-        if (arg == "l" || arg == "r" || arg == "u" || arg == "d") {
-            double best = 1e18;
-            for (auto& m : m_monitors) {
-                if (m.id == mon->id) continue;
-                double dx = m.full.cx() - mon->full.cx(), dy = m.full.cy() - mon->full.cy();
-                bool ok = (arg == "l" && dx < 0) || (arg == "r" && dx > 0) || (arg == "u" && dy < 0) || (arg == "d" && dy > 0);
-                if (ok && std::hypot(dx, dy) < best) { best = std::hypot(dx, dy); target = &m; }
-            }
-        } else for (auto& m : m_monitors) if (m.name == arg || std::to_string(m.id) == arg) target = &m;
-        if (!target) return "no such monitor";
-        m_focusedMonitor = target->id;
-        Window* best = nullptr;
-        for (auto& [i, w] : m_windows) if (w.workspace == target->activeWorkspace && (!best || w.focusSerial > best->focusSerial)) best = &w;
-        if (best) focus(best, true);
-        else m_backend.warpCursor(target->usable.cx(), target->usable.cy());
-        emit("focusedmon", std::format("{},{}", target->name, workspaceName(target->activeWorkspace)));
-        return "ok";
-    }
-    if (name == "exit") { m_backend.quit(); return "ok"; }
-    if (name == "reload") { m_reloadPending = true; return "ok"; }
-    if (name == "forcerendererreload" || name == "dpms" || name == "pass" || name == "sendshortcut" || name == "bringactivetotop" ||
-        name == "alterzorder" || name == "lockgroups" || name == "lockactivegroup" || name == "denywindowfromgroup" || name == "global" || name == "splitratio" ||
-        name == "movecurrentworkspacetomonitor" || name == "renameworkspace" || name == "setprop" || name == "toggleswallow")
-        return "ok"; // accepted; arrives in later milestones
-    return std::format("Invalid dispatcher {}", name);
 }
 
 } // namespace hm

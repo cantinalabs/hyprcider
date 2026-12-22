@@ -4,7 +4,7 @@
 
 namespace hm {
 // macOS virtual key code (ANSI layout) -> Hyprland/xkb key name, lower case.
-inline std::string keyNameFor(uint16_t code) {
+inline std::string usKeyName(uint16_t code) {
     switch (code) {
         case 0x00: return "a"; case 0x01: return "s"; case 0x02: return "d"; case 0x03: return "f"; case 0x04: return "h";
         case 0x05: return "g"; case 0x06: return "z"; case 0x07: return "x"; case 0x08: return "c"; case 0x09: return "v";
@@ -16,7 +16,7 @@ inline std::string keyNameFor(uint16_t code) {
         case 0x24: return "return"; case 0x25: return "l"; case 0x26: return "j"; case 0x27: return "apostrophe"; case 0x28: return "k";
         case 0x29: return "semicolon"; case 0x2A: return "backslash"; case 0x2B: return "comma"; case 0x2C: return "slash";
         case 0x2D: return "n"; case 0x2E: return "m"; case 0x2F: return "period"; case 0x30: return "tab"; case 0x31: return "space";
-        case 0x32: return "grave"; case 0x33: return "backspace"; case 0x35: return "escape";
+        case 0x32: return "grave"; case 0x0A: return "less"; case 0x33: return "backspace"; case 0x35: return "escape";
         case 0x37: return "super_l"; case 0x36: return "super_r"; case 0x38: return "shift_l"; case 0x3C: return "shift_r";
         case 0x3A: return "alt_l"; case 0x3D: return "alt_r"; case 0x3B: return "control_l"; case 0x3E: return "control_r";
         case 0x39: return "caps_lock";

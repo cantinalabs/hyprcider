@@ -2,6 +2,7 @@
 #include "Types.hpp"
 #include "Window.hpp"
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,7 +28,12 @@ class Layout {
     virtual void        remove(WindowManager& wm, Window& w) = 0;
     virtual void        arrange(WindowManager& wm, int workspace, const Box& area) = 0;
     virtual void        swap(WindowManager& wm, Window& a, Window& b) = 0;
+    virtual std::optional<Box> tile(WindowID id) { return std::nullopt; } // its place, gaps included, if the layout knows
     virtual void        rename(WindowID from, WindowID to) = 0; // another window takes over this one's place
+    // movewindow within the workspace. beside: the window that way, if any.
+    virtual void        moveInDirection(WindowManager& wm, Window& w, Window* beside, char dir, const Box& area) { if (beside) swap(wm, w, *beside); }
+    virtual bool        movesAtEdge() const { return false; } // moving on at the edge of the screen still does something
+    virtual bool        cycles() const { return false; }      // has its own idea of the next window
     virtual void        resizeActive(WindowManager& wm, Window& w, double dx, double dy) {}
     // Mouse resize: move the window's left or right and top or bottom edge by dx, dy.
     virtual void        dragEdges(WindowManager& wm, Window& w, bool left, bool top, double dx, double dy) {}

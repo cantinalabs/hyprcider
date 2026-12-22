@@ -21,6 +21,9 @@ enum Mod : uint32_t { MOD_SHIFT = 1 << 0, MOD_CAPS = 1 << 1, MOD_CTRL = 1 << 2, 
 uint32_t    parseMods(const std::string& s);
 std::string modsToString(uint32_t mods);
 std::string normalizeKey(const std::string& k); // xkb-style name, lower case, aliases folded
+std::string keyForCode(int xkbCode);            // code:24 -> "q", "" when a Mac has no such key
+std::string bindKey(const std::string& key);   // the same, and code:N or a plain number over 9 as code:N
+bool        knownDispatcher(const std::string& name);
 
 struct Bind {
     uint32_t    mods = 0;
@@ -28,7 +31,13 @@ struct Bind {
     std::string key;      // lower-cased Hyprland key name: "q", "return", "1", "mouse:272", "code:24"
     std::string dispatcher, arg, submap = "", description;
     bool        locked = false, release = false, repeat = false, mouse = false, nonConsuming = false,
-         transparent = false, ignoreMods = false, longPress = false;
+         transparent = false, ignoreMods = false, longPress = false, click = false, drag = false, multiKey = false,
+         submapUniversal = false, catchAll = false;
+    std::string physKey;     // code:N binds: that key's name on a US keyboard
+    int         keycode = 0;
+    std::vector<std::string> chordMods, chordKeys; // binds = Control_L, A&Z, ...
+    std::string submapReset; // where a submap goes after any of its binds
+    uint64_t    serial = 0;
     std::string shownDispatcher, shownArg; // hyprland.lua: what a plain hl.dsp.* bind does, for the settings window
     int luaRef = -1; // hyprland.lua: the Lua function to call (dispatcher closures are functions too)
 };
@@ -76,15 +85,15 @@ class Config {
 
     // ---- hyprland.lua (Hyprland 0.57+)
     bool        isLua() const { return m_path.ends_with(".lua"); }
-    // Binds and hl.dsp.* closures act through this: (dispatcher, argument) -> reply.
-    std::function<std::string(const std::string&, const std::string&)> dispatchHook;
+    // Binds and hl.dsp.* closures act through this: (dispatcher, argument, window or "") -> reply.
+    std::function<std::string(const std::string&, const std::string&, const std::string&)> dispatchHook;
     std::string runLuaRef(int ref);                       // a bind's function
     std::string evalLua(const std::string& expr);         // hyprctl dispatch 'hl.dsp.exit()'
     void        runStartHooks();                          // hl.on("hyprland.start", fn)
     // Lua-side state the bindings fill in
-    void        addLuaBind(Bind b) { b.submap = m_currentSubmap; m_binds.push_back(std::move(b)); }
+    std::optional<std::string> addBind(Bind b, const std::string& key); // reads key into b
     void        removeBinds(uint32_t mods, const std::string& key);
-    void        setSubmapContext(const std::string& s) { m_currentSubmap = s; }
+    void        setSubmapContext(const std::string& s, const std::string& reset = "") { m_currentSubmap = s; m_submapReset = reset; }
     const std::string& submapContext() const { return m_currentSubmap; }
     void        addRule(WindowRule r) { m_rules.push_back(std::move(r)); }
     void        addExec(const std::string& cmd, bool once);
@@ -142,7 +151,8 @@ class Config {
     std::string                       m_path;
     std::unique_ptr<Hyprlang::CConfig> m_cfg;
     std::vector<Bind>                 m_binds;
-    std::string                       m_currentSubmap;
+    std::string                       m_currentSubmap, m_submapReset;
+    uint64_t                          m_bindSerial = 0;
     std::map<std::string, AnimationNode> m_anims;
     BezierTable                       m_beziers;
     std::vector<WindowRule>           m_rules;

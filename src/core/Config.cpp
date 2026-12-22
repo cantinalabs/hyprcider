@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <fstream>
 #include <glob.h>
+#include <map>
+#include <set>
 
 namespace hm {
 
@@ -147,6 +149,7 @@ Config::~Config() { closeLua(); }
 void Config::resetCollected() {
     m_binds.clear();
     m_currentSubmap.clear();
+    m_submapReset.clear();
     m_rules.clear();
     m_execs.clear();
     m_env.clear();
@@ -248,16 +251,16 @@ std::vector<std::string> Config::load() {
 
 void Config::applySettings() {
     const std::string path = Settings::pathFor(m_path);
-    m_currentSubmap.clear(); // whatever the config ended in
+    setSubmapContext(""); // whatever the config ended in
     auto lines = Settings::parse(path);
     for (auto& [k, v] : lines) {
         std::optional<std::string> err;
         auto p = splitArgs(v, ',');
         if (k == "bind") err = onBind(k, v);
-        else if (k == "unbind" && p.size() >= 2) std::erase_if(m_binds, [&](const Bind& b) { return b.submap.empty() && b.mods == parseMods(p[0]) && b.key == normalizeKey(p[1]); });
+        else if (k == "unbind" && p.size() >= 2) std::erase_if(m_binds, [&](const Bind& b) { return b.submap.empty() && b.mods == parseMods(p[0]) && b.key == bindKey(p[1]); });
         else if (k == "movebind" && p.size() >= 4) {
             for (auto& b : m_binds)
-                if (b.submap.empty() && b.mods == parseMods(p[0]) && b.key == normalizeKey(p[1])) { b.mods = parseMods(p[2]); b.modsText = modsToString(b.mods); b.key = normalizeKey(p[3]); }
+                if (b.submap.empty() && b.mods == parseMods(p[0]) && b.key == bindKey(p[1])) { b.mods = parseMods(p[2]); b.modsText = modsToString(b.mods); b.key = bindKey(p[3]); b.keycode = 0; b.physKey.clear(); }
         } else if (k == "windowrule") err = onWindowRule(v, false);
         else if (k == "animation") err = onAnimation(v);
         else err = keyword(k, v);
@@ -337,6 +340,70 @@ std::optional<std::string> Config::describeOption(const std::string& name, bool 
 }
 
 // ------------------------------------------------------------------ keyword handlers
+std::string keyForCode(int c) {
+    static const std::map<int, const char*> NAMES = {
+        {9, "escape"}, {10, "1"}, {11, "2"}, {12, "3"}, {13, "4"}, {14, "5"}, {15, "6"}, {16, "7"}, {17, "8"}, {18, "9"}, {19, "0"},
+        {20, "minus"}, {21, "equal"}, {22, "backspace"}, {23, "tab"}, {24, "q"}, {25, "w"}, {26, "e"}, {27, "r"}, {28, "t"}, {29, "y"},
+        {30, "u"}, {31, "i"}, {32, "o"}, {33, "p"}, {34, "bracketleft"}, {35, "bracketright"}, {36, "return"}, {37, "control_l"},
+        {38, "a"}, {39, "s"}, {40, "d"}, {41, "f"}, {42, "g"}, {43, "h"}, {44, "j"}, {45, "k"}, {46, "l"}, {47, "semicolon"},
+        {48, "apostrophe"}, {49, "grave"}, {50, "shift_l"}, {51, "backslash"}, {52, "z"}, {53, "x"}, {54, "c"}, {55, "v"}, {56, "b"},
+        {57, "n"}, {58, "m"}, {59, "comma"}, {60, "period"}, {61, "slash"}, {62, "shift_r"}, {63, "kp_multiply"}, {64, "alt_l"},
+        {65, "space"}, {66, "caps_lock"}, {67, "f1"}, {68, "f2"}, {69, "f3"}, {70, "f4"}, {71, "f5"}, {72, "f6"}, {73, "f7"}, {74, "f8"},
+        {75, "f9"}, {76, "f10"}, {79, "kp_7"}, {80, "kp_8"}, {81, "kp_9"}, {82, "kp_subtract"}, {83, "kp_4"}, {84, "kp_5"}, {85, "kp_6"},
+        {86, "kp_add"}, {87, "kp_1"}, {88, "kp_2"}, {89, "kp_3"}, {90, "kp_0"}, {91, "kp_decimal"}, {94, "less"}, {95, "f11"}, {96, "f12"},
+        {104, "kp_enter"}, {105, "control_r"}, {106, "kp_divide"}, {107, "print"}, {108, "alt_r"}, {110, "home"}, {111, "up"}, {112, "prior"},
+        {113, "left"}, {114, "right"}, {115, "end"}, {116, "down"}, {117, "next"}, {118, "insert"}, {119, "delete"}, {121, "xf86audiomute"},
+        {122, "xf86audiolowervolume"}, {123, "xf86audioraisevolume"}, {133, "super_l"}, {134, "super_r"}, {171, "xf86audionext"},
+        {172, "xf86audioplay"}, {173, "xf86audioprev"}, {232, "xf86monbrightnessdown"}, {233, "xf86monbrightnessup"}};
+    auto it = NAMES.find(c);
+    return it == NAMES.end() ? "" : it->second;
+}
+
+bool knownDispatcher(const std::string& name) {
+    static const std::set<std::string> ALL = {
+        "exec", "execr", "killactive", "forcekillactive", "closewindow", "killwindow", "signal", "signalwindow", "togglefloating", "setfloating",
+        "settiled", "workspace", "renameworkspace", "fullscreen", "fullscreenstate", "movetoworkspace", "movetoworkspacesilent", "pseudo",
+        "movefocus", "movewindow", "swapwindow", "centerwindow", "togglegroup", "changegroupactive", "movegroupwindow", "togglesplit",
+        "swapsplit", "splitratio", "focusmonitor", "movecursortocorner", "movecursor", "workspaceopt", "exit", "movecurrentworkspacetomonitor",
+        "focusworkspaceoncurrentmonitor", "moveworkspacetomonitor", "togglespecialworkspace", "forcerendererreload", "resizeactive",
+        "moveactive", "cyclenext", "focuswindowbyclass", "focuswindow", "tagwindow", "toggleswallow", "submap", "pass", "sendshortcut",
+        "sendkeystate", "layoutmsg", "dpms", "movewindowpixel", "resizewindowpixel", "swapnext", "swapactiveworkspaces", "pin", "mouse",
+        "bringactivetotop", "alterzorder", "focusurgentorlast", "focuscurrentorlast", "lockgroups", "lockactivegroup", "moveintogroup",
+        "moveintoorcreategroup", "moveoutofgroup", "movewindoworgroup", "setignoregrouplock", "denywindowfromgroup", "event", "global",
+        "setprop", "forceidle", "reload"};
+    return ALL.contains(name);
+}
+
+static int keycodeIn(const std::string& key) { // "code:24", and plain numbers over 9 as Hyprland reads them
+    const std::string n = key.starts_with("code:") ? key.substr(5) : key;
+    if (n.empty() || n.size() > 4 || !std::ranges::all_of(n, [](unsigned char c) { return std::isdigit(c); })) return 0;
+    const int c = std::atoi(n.c_str());
+    return key.starts_with("code:") || c > 9 ? c : 0;
+}
+std::string bindKey(const std::string& key) {
+    const std::string k = normalizeKey(key);
+    const int c = keycodeIn(k);
+    return c ? std::format("code:{}", c) : k;
+}
+
+std::optional<std::string> Config::addBind(Bind b, const std::string& key) {
+    b.key         = bindKey(key);
+    b.keycode     = keycodeIn(b.key);
+    b.physKey     = b.keycode ? keyForCode(b.keycode) : "";
+    b.submap      = m_currentSubmap;
+    b.submapReset = m_submapReset;
+    b.serial      = ++m_bindSerial;
+    if (b.key == "catchall") {
+        if (m_currentSubmap.empty()) return "Invalid catchall, catchall keybinds are only allowed in submaps.";
+        b.catchAll = true;
+    }
+    if (b.multiKey) for (auto& k : splitArgs(b.key, '&')) if (!k.empty()) b.chordKeys.push_back(normalizeKey(k));
+    if (b.key.starts_with("switch:")) { warn(std::format("bind on {} is ignored: macOS handles the lid itself", b.key)); return std::nullopt; }
+    if (b.keycode && b.physKey.empty()) { warn(std::format("bind on {} is ignored: a Mac keyboard has no such key", b.key)); return std::nullopt; }
+    m_binds.push_back(std::move(b));
+    return std::nullopt;
+}
+
 std::optional<std::string> Config::onBind(const std::string& cmd, const std::string& v) {
     Bind b;
     const std::string flags = cmd.size() > 4 ? cmd.substr(4) : "";
@@ -350,33 +417,44 @@ std::optional<std::string> Config::onBind(const std::string& cmd, const std::str
             case 't': b.transparent = true; break;
             case 'i': b.ignoreMods = true; break;
             case 'o': b.longPress = true; break;
-            case 'd': case 's': case 'c': case 'g': case 'p': case 'u': break;
+            case 's': b.multiKey = true; break;
+            case 'c': b.click = b.release = true; break;
+            case 'g': b.drag = b.release = true; break;
+            case 'u': b.submapUniversal = true; break;
+            case 'd': case 'p': break; // p: past apps that grab the keyboard, which none can here
             default: return std::format("bind: invalid flag {}", f);
         }
     }
+    if ((b.longPress || b.release) && b.repeat) return "flags e is mutually exclusive with r and o";
+    if (b.mouse && (b.repeat || b.release || b.locked)) return "flag m is exclusive";
+    if (b.click && b.drag) return "flags c and g are mutually exclusive";
     const bool hasDesc = flags.find('d') != std::string::npos;
     auto parts = splitArgs(v, ',', hasDesc ? 5 : 4);
     if (parts.size() < 3) return std::format("bind: too few args in '{}'", v);
     b.modsText = parts[0];
     b.mods     = parseMods(parts[0]);
-    b.key      = normalizeKey(parts[1]);
     size_t i   = 2;
     if (hasDesc) b.description = parts.size() > i ? parts[i++] : "";
     b.dispatcher = parts.size() > i ? lower(parts[i++]) : "";
     b.arg        = parts.size() > i ? parts[i] : "";
-    b.submap     = m_currentSubmap;
-    if (b.key.empty() && !b.mouse) return std::format("bind: empty key in '{}'", v);
-    if (b.mouse && b.dispatcher.empty()) { b.dispatcher = b.arg; b.arg.clear(); }
-    m_binds.push_back(std::move(b));
-    return std::nullopt;
+    if (!b.mouse && !knownDispatcher(b.dispatcher)) {
+        if (b.dispatcher.find(':') != std::string::npos || b.dispatcher.starts_with("split-")) { // a plugin's
+            warn(std::format("the bind on {} {} is ignored: {} comes from a Hyprland plugin", parts[0], parts[1], b.dispatcher));
+            return std::nullopt;
+        }
+        return std::format("Invalid dispatcher, requested \"{}\" does not exist", b.dispatcher);
+    }
+    if (!b.mods && !parts[0].empty()) return std::format("Invalid mod, requested mod \"{}\" is not a valid mod.", parts[0]);
+    if (b.multiKey) for (auto& m : splitArgs(parts[0], '&')) if (!m.empty()) b.chordMods.push_back(normalizeKey(m));
+    if (parts[1].empty()) return std::nullopt; // Hyprland takes and forgets these
+    return addBind(std::move(b), parts[1]);
 }
 
 std::optional<std::string> Config::onUnbind(const std::string& v) {
     auto parts = splitArgs(v, ',');
+    if (parts.size() == 1 && parts[0] == "all") { m_binds.clear(); return std::nullopt; }
     if (parts.size() < 2) return "unbind: needs MODS, key";
-    auto mods = parseMods(parts[0]);
-    auto key  = lower(parts[1]);
-    std::erase_if(m_binds, [&](const Bind& b) { return b.mods == mods && b.key == key; });
+    removeBinds(parseMods(parts[0]), bindKey(parts[1]));
     return std::nullopt;
 }
 
@@ -523,8 +601,8 @@ std::optional<std::string> Config::onExec(const std::string& v, bool once) {
 }
 
 std::optional<std::string> Config::onSubmap(const std::string& v) {
-    auto name = splitArgs(v, ',')[0];
-    m_currentSubmap = name == "reset" ? "" : name;
+    auto p = splitArgs(v, ','); // NAME[, where it goes after any bind]
+    setSubmapContext(p[0] == "reset" ? "" : p[0], p.size() > 1 ? p[1] : "");
     return std::nullopt;
 }
 

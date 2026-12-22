@@ -44,13 +44,16 @@ class WindowManager {
     void windowRefused(WindowID id, double minW, double minH); // sizes an app won't go below (0 = no news)
     void windowSettled(WindowID id, const Box& got); // the size an app really took after we placed it
     // Returns true when a bind consumed the key. key uses Hyprland names.
-    bool handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat);
+    // phys is what the key would be on a US keyboard, for binds on key codes; "" when that is key itself.
+    bool handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat, const std::string& phys = "");
+    void forgetKeys() { m_held.clear(); m_downKeys.clear(); m_downMods.clear(); ++m_longPress; } // we may have missed some coming up
     // Mouse, in the same coordinates as window frames. button is a Linux code: 272 left, 273 right, 274 middle.
     // True when a bind took it, and then the app under the cursor shouldn't see it.
     bool handleButton(uint32_t mods, int button, bool pressed, double x, double y);
     void handleMotion(double x, double y);  // while dragging
     void handleHover(double x, double y);   // otherwise: input:follow_mouse
     bool handleScroll(uint32_t mods, bool up);
+    bool handleWheel(uint32_t mods, const std::string& key); // mouse_up, mouse_down, mouse_left, mouse_right
     // Stacks (Hyprland's groups)
     struct Drop { enum Kind { Back, Stack, Beside } kind = Back; WindowID target = 0; Box box; };
     Drop dropAt(WindowID id, double x, double y);                  // what letting go of its title bar here would do
@@ -68,6 +71,13 @@ class WindowManager {
 
     // ---- dispatchers (hyprctl dispatch NAME ARG and binds)
     std::string dispatch(const std::string& name, const std::string& arg);
+    // The same for a window other than the focused one, as hyprland.lua's { window = ... } asks.
+    std::string dispatchOn(const std::string& window, const std::string& name, const std::string& arg);
+    Window*     selectWindow(const std::string& selector); // class:..., title:..., address:0x..., activewindow, ...
+    Monitor*    selectMonitor(const std::string& selector); // name, id, desc:..., l/r/u/d, +1, current
+    Monitor*    monitorAt(double x, double y);
+    bool        matchProp(std::string prop, const std::string& val, const Window& w) const;
+    static bool hasTag(const Window& w, const std::string& tag);
 
     // ---- queries for hyprctl
     const std::map<WindowID, Window>&   windows() const { return m_windows; }
@@ -94,7 +104,7 @@ class WindowManager {
     std::function<void(const std::string&, const std::string&)> onEvent;
 
   private:
-    struct Group { std::vector<WindowID> members; WindowID front = 0; bool keep = false; }; // keep: stays with one window left
+    struct Group { std::vector<WindowID> members; WindowID front = 0; bool keep = false, locked = false, denied = false; }; // keep: stays with one window left
     std::map<int, Group> m_groups;
     int                  m_groupSerial = 0;
     bool                 m_hadBars = false;
@@ -115,7 +125,27 @@ class WindowManager {
     void   arrangeMonitor(Monitor& m, bool animate = true);
     void   applyRules(Window& w);
     bool   matchRule(const WindowRule& r, const Window& w) const;
-    void   focus(Window* w, bool warp = false);
+    void   focus(Window* w, bool warp = false, bool keepHistory = false);
+    void   focusMonitor(Monitor& m);
+    void   setFloating(Window& w, bool floating);
+    void   setFullscreen(Window& w, int mode, int client);
+    void   showWorkspaceOf(const Window& w);
+    void   moveInDirection(Window& w, char dir, bool silent);
+    void   moveWorkspaceToMonitor(int ws, Monitor& to);
+    void   swapActiveWorkspaces(Monitor& a, Monitor& b);
+    void   toggleSpecial(Monitor& m, int id);
+    Window* lastFocusedOn(int workspace);
+    Window* cycle(Window& from, bool prev, std::optional<bool> floating, bool anyVisible, bool byHistory);
+    void   applyTag(Window& w, const std::string& tag);
+    void   swapWindows(Window& a, Window& b);
+    std::string setProp(Window& w, const std::string& prop, const std::string& value);
+    std::vector<Layout*> allLayouts() { return {m_dwindle.get(), m_master.get()}; }
+    int    namedWorkspace(const std::string& name);
+    bool   isForeign(int workspace, const Monitor& m) const; // bound to another monitor
+    bool   matchesWorkspace(const std::string& selector, int workspace) const;
+    Monitor* monitorInDirection(const Monitor& from, char dir);
+    Box    tileOf(const Window& w);
+    Window* inDirection(const Box& from, int workspace, int monitor, char dir, WindowID ignore, bool floating);
     void   switchWorkspace(Monitor& m, int id);
     Box    slideOffset(const Monitor& m, const AnimationSpec& spec, int dir) const;
     void   moveToWorkspace(Window& w, int id, bool follow);
@@ -145,12 +175,34 @@ class WindowManager {
     std::map<std::pair<int, uint64_t>, std::pair<int, int>> m_shownOn; // monitor, Desktop -> workspace and special it showed last
     std::map<uint64_t, int>    m_wantedOn;                // Desktop -> workspace to show once macOS gets there
     std::map<int, std::string> m_specialNames;            // special ws id -> name
+    std::map<int, std::string> m_names;                   // numbered workspaces that were renamed
     WindowID                   m_focused = 0;
     int                        m_focusedMonitor = 0;
     int                        m_previousWorkspace = 0;
+    std::map<int, int>         m_previousOn;              // monitor -> workspace it showed before
+    WindowID                   m_actOn = 0;               // the window dispatchOn is about
+    WindowID                   m_lastSwapped = 0;         // swapnext goes on from here
+    bool                       m_groupsLocked = false, m_displaysOn = true;
+    WindowID                   m_urgent = 0;              // asked for attention
     uint64_t                   m_focusSerial = 0;
     std::string                m_submap;
-    std::vector<Bind>          m_heldReleaseBinds;
+    std::string                setSubmap(const std::string& name);
+    struct Held { // a key that is down
+        std::string           key;
+        uint32_t              mods = 0;
+        std::string           submap;
+        double                x = 0, y = 0;
+        bool                  taken = false, shadowed = false; // a bind used it; another key went down after it
+        std::vector<uint64_t> special; // binds that also want its release
+    };
+    std::vector<Held>          m_held;
+    std::set<std::string>      m_downMods, m_downKeys;
+    uint64_t                   m_longPress = 0;           // counts key events: a long press ends with the next one
+    struct { std::string key, phys; uint32_t mods = 0; int state = -1; } m_event; // what runs the current bind; state 1 down, 0 up
+    bool                       onInput(uint32_t mods, const std::string& key, const std::string& phys, bool pressed, bool isRepeat, double x, double y);
+    bool                       keyMatches(const Bind& b, const std::string& key, const std::string& phys) const;
+    bool                       submapMatches(const Bind& b) const;
+    int                        chordMatches(const Bind& b) const;
     bool                       m_reloadPending = false;
     void                       runBind(const Bind& b);
     bool                       bindMatches(const Bind& b, uint32_t mods, const std::string& key) const;
@@ -173,7 +225,11 @@ class WindowManager {
     void                       beginDrag(bool resize);
     void                       placeNow(Window& w);
     Window*                    windowUnder(double x, double y);
-    Monitor*                   monitorAt(double x, double y);
 };
+
+bool   truthy(const std::string& v);
+bool   regexFull(const std::string& pattern, const std::string& text);
+char   dirOf(const std::string& s); // l, r, u, d, or 0
+double parseLen(const std::string& s, double ref);
 
 } // namespace hm

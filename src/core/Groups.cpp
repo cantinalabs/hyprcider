@@ -5,10 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <ranges>
 
 namespace hm {
-
-static std::string hexAddr(WindowID id) { return std::format("{:x}", id); }
 
 double WindowManager::barHeight() const {
     // Hyprland's default of 14 has no room for a Mac's text and icons
@@ -36,8 +35,7 @@ void WindowManager::setFront(Window& w) {
     auto it = m_groups.find(w.group);
     if (!w.group || it == m_groups.end() || it->second.front == w.id) return;
     if (Window* old = window(it->second.front)) {
-        m_dwindle->rename(old->id, w.id);
-        m_master->rename(old->id, w.id);
+        for (auto* l : allLayouts()) l->rename(old->id, w.id);
         w.target = old->target; w.floating = old->floating; w.floatBox = old->floatBox; w.hasFloatBox = old->hasFloatBox;
         w.pseudo = old->pseudo; w.pinned = old->pinned; w.workspace = old->workspace; w.monitor = old->monitor;
         w.fullscreen = old->fullscreen;
@@ -119,26 +117,38 @@ std::string WindowManager::groupDispatch(const std::string& name, const std::str
         long to = (i + (arg.starts_with("b") || arg.starts_with("prev") ? n - 1 : 1)) % n;
         if (name == "movegroupwindow") std::swap(m[(size_t)i], m[(size_t)to]);
         else {
-            if (!arg.empty() && std::isdigit((unsigned char)arg[0])) to = std::clamp(std::atol(arg.c_str()), 1L, n) - 1; // counts from 1
+            if (!arg.empty() && std::isdigit((unsigned char)arg[0])) to = arg == "0" ? n - 1 : std::clamp(std::atol(arg.c_str()), 1L, n) - 1; // counts from 1; 0 is the last
             if (auto* next = window(m[(size_t)to])) { focus(next); return "ok"; }
         }
     } else if (name == "moveintogroup" || name == "moveintoorcreategroup") {
         Window* n = neighbour(*w, arg.empty() ? 'r' : arg[0]);
         if (!n || n->floating || (name == "moveintogroup" && !n->group)) return "ok";
+        auto shut = [&](const Window& o) { return o.group && m_groups[o.group].locked; };
+        if (!m_cfg.getInt("binds:ignore_group_lock") && (m_groupsLocked || shut(*n) || shut(*w))) return "Groups locked";
         const int old = w->workspace;
         detach(*w);
         w->floating = false;
         addToGroup(*w, *n);
         if (old != w->workspace) arrange(old);
     } else if (name == "moveoutofgroup") {
-        if (!w->group) return "ok";
+        if (!w->group) return "Window not in a group";
+        if (m_groupsLocked && !m_cfg.getInt("binds:ignore_group_lock")) return "Groups locked";
         const auto rest = fellows(*w);
         const bool floating = w->floating;
+        const char dir = arg.size() == 1 ? dirOf(arg) : 0;
+        const Box  tile = tileOf(*w);
         detach(*w);
+        emit("moveoutofgroup", hexAddr(w->id));
         if (rest.empty() || floating) { if (floating) { w->floatBox.x += 30; w->floatBox.y += 30; } else layoutFor(w->workspace)->add(*this, *w, nullptr); }
-        else layoutFor(w->workspace)->add(*this, *w, rest.front()->behind ? window(m_groups[rest.front()->group].front) : rest.front());
+        else if (dir) { // to that side of the others
+            const Layout::Cursor c{dir == 'l' ? tile.x + 1 : dir == 'r' ? tile.right() - 1 : tile.cx(), dir == 'u' ? tile.y + 1 : dir == 'd' ? tile.bottom() - 1 : tile.cy(), true};
+            layoutFor(w->workspace)->add(*this, *w, nullptr, &c);
+        } else layoutFor(w->workspace)->add(*this, *w, rest.front()->behind ? window(m_groups[rest.front()->group].front) : rest.front());
     }
     arrange(w->workspace);
+    if (name == "moveoutofgroup" && !m_cfg.getInt("group:focus_removed_window"))
+        for (auto* o : m_windows | std::views::values | std::views::transform([](Window& x) { return &x; }))
+            if (o->group && !o->behind && o->workspace == w->workspace && o != w) { focus(o); return "ok"; }
     focus(w);
     return "ok";
 }
@@ -168,6 +178,7 @@ void WindowManager::showTab(WindowID id) { if (auto* w = window(id)) focus(w); }
 WindowManager::Drop WindowManager::dropAt(WindowID id, double x, double y) {
     Window* w = window(id);
     if (!w || !m_cfg.getInt("hyprmac:title_bar_stacking")) return {};
+    if (m_groupsLocked && !m_cfg.getInt("binds:ignore_group_lock")) return {};
     for (auto& [i, t] : m_windows) {
         if (t.floating || t.fullscreen || t.behind || !visible(t) || (i == id && !w->group)) continue;
         const double bar  = t.group ? barHeight() : 0;

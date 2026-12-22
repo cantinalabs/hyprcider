@@ -111,6 +111,7 @@ class Master final : public Layout {
         stack(masters, slaves, r, vertical);
     }
 
+    bool cycles() const override { return true; }
     void rename(WindowID from, WindowID to) override {
         for (auto& [ws, s] : m_ws) {
             std::ranges::replace(s.order, from, to);

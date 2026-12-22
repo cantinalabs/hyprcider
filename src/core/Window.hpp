@@ -1,6 +1,7 @@
 #pragma once
 #include "Types.hpp"
 #include <functional>
+#include <set>
 #include <string>
 #include <sys/types.h>
 #include <vector>
@@ -29,10 +30,14 @@ struct Window {
     bool        hasFloatBox = false;
     bool        isNew = true;    // not laid out yet: drives windowsIn
     uint64_t    focusSerial = 0; // bigger = more recently focused
+    uint64_t    zSerial = 0;     // raised or lowered by hand
     float       opacityActive = 1.f, opacityInactive = 1.f;
-    bool        noInitialFocus = false, noAnim = false;
+    bool        noInitialFocus = false, noAnim = false, noFocus = false;
     int         group = 0;       // shares its tile with the others in this group; 0 = none
     bool        behind = false;  // in a group, but not the one in front
+    std::set<std::string> tags;  // ones set by a window rule end in *
+    int         fullscreenClient = 0;
+    bool        modal = false;
     uint64_t    desktop = 0;     // when it was found there: the macOS Desktop it is on
 
     std::string address() const { return addressOf(id); }

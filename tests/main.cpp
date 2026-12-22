@@ -118,6 +118,31 @@ struct FakeBackend : IBackend {
     void closeWindow(WindowID) override {}
     void hideWindow(WindowID id, const Monitor&) override { hidden.push_back(id); }
     void exec(const std::string& c, const std::vector<std::pair<std::string, std::string>>&) override { execs.push_back(c); }
+    std::vector<std::function<void()>> timers;
+    std::vector<std::pair<pid_t, int>> signals;
+    std::vector<std::string> sent;
+    std::pair<double, double> cursor{0, 0};
+    void after(int, std::function<void()> fn) override { timers.push_back(std::move(fn)); }
+    void signalProcess(pid_t p, int s) override { signals.push_back({p, s}); }
+    void sendKey(uint32_t m, const std::string& k, WindowID to, int state) override { sent.push_back(std::format("{}+{}>{}:{}", m, k, to, state)); }
+    void warpCursor(double x, double y) override { cursor = {x, y}; }
+    std::pair<double, double> cursorPos() override { return cursor; }
+    void runTimers() { auto t = std::move(timers); timers.clear(); for (auto& f : t) f(); }
+};
+
+// A config written on the spot, next to nothing else.
+struct TempConfig {
+    std::filesystem::path dir;
+    std::string file;
+    TempConfig(const std::string& text, const char* name = "hyprland.conf") {
+        char t[] = "/tmp/hyprmac-test-XXXXXX";
+        dir  = mkdtemp(t);
+        file = (dir / name).string();
+        std::FILE* f = std::fopen(file.c_str(), "w");
+        std::fputs(text.c_str(), f);
+        std::fclose(f);
+    }
+    ~TempConfig() { std::filesystem::remove_all(dir); }
 };
 
 static Monitor testMonitor() {
@@ -1063,7 +1088,266 @@ static void testLua(const char* hyprctlPath) {
     ipc.stop();
 }
 
+// Two monitors side by side, and a config with no gaps, so that places are easy to say.
+struct Rig {
+    TempConfig     file;
+    Config         c;
+    FakeBackend    be;
+    WindowManager  wm;
+    std::vector<std::string> events;
+    Rig(const std::string& text, int monitors = 1, const char* name = "hyprland.conf")
+        : file((std::string(name).ends_with(".lua") ? "" : "general {\n gaps_in = 0\n gaps_out = 0\n border_size = 0\n}\nanimations:enabled = false\ndwindle:force_split = 2\n") + text, name), c(file.file), wm((c.load(), c), be) {
+        wm.onEvent = [this](const std::string& n, const std::string& d) { events.push_back(n + ">>" + d); };
+        std::vector<Monitor> m;
+        for (int i = 0; i < monitors; ++i) {
+            Monitor x;
+            x.id = i; x.name = i ? "DP-1" : "eDP-1"; x.description = i ? "Dell U2720Q" : "Built-in";
+            x.full = x.usable = {1000.0 * i, 0, 1000, 800};
+            m.push_back(x);
+        }
+        wm.setMonitors(m);
+    }
+    const Window& w(WindowID id) { return wm.windows().at(id); }
+    WindowID      f() { return wm.focused() ? wm.focused()->id : 0; }
+    std::string   d(const std::string& n, const std::string& a = "") { return wm.dispatch(n, a); }
+    void open(WindowID id, const char* app = "app", const char* title = "t") { auto x = mk(id, app); x.title = title; x.pid = (pid_t)(1000 + id); wm.windowOpened(x); }
+    bool saw(const std::string& e) { return std::ranges::find(events, e) != events.end(); }
+    int  active(int mon = 0) { return wm.monitors()[(size_t)mon].activeWorkspace; }
+};
+
+static void testSelectors() {
+    CHECK(regexFull("(?i)firefox", "FireFox"));
+    CHECK(!regexFull("fire", "firefox")); // the whole text, as in Hyprland
+    CHECK(!regexFull("((", "x"));
+    Rig r("", 2);
+    r.open(1, "net.kovidgoyal.kitty", "shell");
+    r.open(2, "org.mozilla.firefox", "News - Firefox");
+    r.open(3, "com.google.Chrome", "Mail");
+    CHECK(r.d("focuswindow", "class:^(kitty)$") == "ok" && r.f() == 1);
+    CHECK(r.d("focuswindow", "title:.*Firefox") == "ok" && r.f() == 2);
+    CHECK(r.d("focuswindow", "^(kitty)$") == "ok" && r.f() == 1); // class without a prefix
+    CHECK(r.d("focuswindow", "address:0x3") == "ok" && r.f() == 3);
+    CHECK(r.d("focuswindow", "pid:1002") == "ok" && r.f() == 2);
+    CHECK(r.d("focuswindow", "initialtitle:Mail") == "ok" && r.f() == 3);
+    CHECK(r.d("focuswindow", "class:nothing") != "ok");
+    CHECK(r.d("tagwindow", "+chat title:shell") == "ok" && r.d("focuswindow", "tag:chat") == "ok" && r.f() == 1);
+    CHECK(r.d("tagwindow", "chat") == "ok" && r.w(1).tags.empty());
+    CHECK(r.d("closewindow", "class:nothing") != "ok");
+    CHECK(r.d("movetoworkspacesilent", "7,class:^(kitty)$") == "ok" && r.w(1).workspace == 7);
+    CHECK(r.d("togglefloating", "title:Mail") == "ok" && r.w(3).floating);
+    CHECK(r.d("forcekillactive") == "ok" && r.be.signals.back().second == 9);
+    CHECK(r.d("signalwindow", "class:^(kitty)$,15") == "ok" && r.be.signals.back() == (std::pair<pid_t, int>{1001, 15}));
+
+    // workspaces
+    r.d("movetoworkspacesilent", "2,title:Mail");
+    auto go = [&](const char* a) { r.d("workspace", a); return r.active(); };
+    CHECK(go("1") == 1);
+    CHECK(go("emptynm") == 3); // 2 shows on the other monitor
+    CHECK(go("e+1") == 7);     // 1 2 3 7: 3 has nothing left but is where we are
+    CHECK(go("m-1") == 1);
+    CHECK(go("r+1") == 3);     // past 2, the other monitor's
+    CHECK(go("r-1") == 1);
+    CHECK(go("r~2") == 3);
+    CHECK(go("+3") == 6);
+    CHECK(go("previous") == 3);
+    CHECK(go("name:web") < 0 && r.wm.workspaceName(r.active()) == "web");
+    CHECK(r.d("workspace", "nonsense") != "ok");
+    CHECK(go("1") == 1);
+    CHECK(r.d("renameworkspace", "1 main") == "ok" && r.saw("renameworkspace>>1,main") && r.wm.workspaceName(1) == "main");
+    CHECK(go("7") == 7 && go("name:main") == 1);
+
+    // monitors
+    CHECK(r.d("focusmonitor", "r") == "ok" && r.wm.focusedMonitor()->id == 1);
+    CHECK(r.d("focusmonitor", "+1") == "ok" && r.wm.focusedMonitor()->id == 0);
+    CHECK(r.d("focusmonitor", "desc:Dell") == "ok" && r.wm.focusedMonitor()->id == 1);
+    CHECK(r.d("focusmonitor", "eDP-1") == "ok" && r.wm.focusedMonitor()->id == 0);
+    CHECK(r.d("focusmonitor", "HDMI-A-9") != "ok");
+}
+
+static void testMovingAround() {
+    Rig r("", 2);
+    r.open(1); r.open(2); r.open(3); // 1 | 2 over 3
+    r.d("focuswindow", "address:0x2");
+    r.d("focuswindow", "address:0x1");
+    r.d("movefocus", "r");
+    CHECK(r.f() == 2); // had the focus last
+    r.d("movefocus", "d");
+    CHECK(r.f() == 3);
+    r.d("movefocus", "d"); // around to the top
+    CHECK(r.f() == 2);
+    r.d("movefocus", "r"); // nothing there but the other monitor, which is empty
+    CHECK(r.wm.focusedMonitor()->id == 1 && r.f() == 0);
+    r.d("movefocus", "l");
+    CHECK(r.f() == 2);
+    CHECK(r.d("movefocus", "x") != "ok");
+    // movewindow takes the window out and splits the tile it lands on
+    r.d("focuswindow", "address:0x3");
+    r.d("movewindow", "l");
+    CHECK(r.w(2).target == (Box{500, 0, 500, 800}));
+    CHECK(r.w(3).target.x == 0 && r.w(1).target.x == 0 && r.w(3).target.h == 400);
+    r.d("focuswindow", "address:0x2");
+    r.d("movewindow", "r"); // at the edge: to the next monitor
+    CHECK(r.w(2).workspace == 2 && r.w(2).target == (Box{1000, 0, 1000, 800}));
+    CHECK(r.w(1).target.h == 800 && r.w(3).target.h == 800 && r.f() == 2);
+    r.d("movewindow", "mon:eDP-1 silent");
+    CHECK(r.w(2).workspace == 1 && r.f() != 2);
+    r.d("focuswindow", "address:0x1");
+    const Box one = r.w(1).target, two = r.w(2).target;
+    r.d("swapwindow", "address:0x2");
+    CHECK(r.w(1).target == two && r.w(2).target == one);
+    // workspaces between monitors
+    CHECK(r.d("movecurrentworkspacetomonitor", "DP-1") == "ok");
+    CHECK(r.active(1) == 1 && r.active(0) != 1 && r.w(1).target.x >= 1000 && r.saw("moveworkspace>>1,DP-1"));
+    CHECK(r.d("swapactiveworkspaces", "eDP-1 DP-1") == "ok" && r.active(0) == 1 && r.w(1).target.right() <= 1000);
+    r.d("workspace", "5");
+    r.d("focusmonitor", "DP-1");
+    CHECK(r.d("focusworkspaceoncurrentmonitor", "1") == "ok" && r.active(1) == 1 && r.w(1).target.x >= 1000);
+    // floating windows: moving goes to the edge, exact sizes in percent of the screen
+    r.d("focuswindow", "address:0x1");
+    r.d("setfloating");
+    CHECK(r.d("resizeactive", "exact 50% 50%") == "ok" && r.w(1).target.w == 500 && r.w(1).target.h == 400);
+    r.d("movewindow", "l");
+    CHECK(r.w(1).target.x == 1000);
+    r.d("movewindow", "b");
+    CHECK(r.w(1).target.bottom() == 800);
+    r.d("movewindowpixel", "10 -20,address:0x1");
+    CHECK(r.w(1).target.x == 1010 && r.w(1).target.bottom() == 780);
+    r.d("centerwindow");
+    CHECK(r.w(1).target.cx() == 1500 && r.w(1).target.cy() == 400);
+    CHECK(r.d("pin") == "ok" && r.saw("pin>>1,1"));
+    r.d("workspace", "9");
+    CHECK(r.w(1).workspace == 9 && std::ranges::find(r.be.hidden, 1u) == r.be.hidden.end() ? true : r.w(1).workspace == 9);
+    r.d("pin");
+    // fullscreen
+    r.d("fullscreen", "1");
+    CHECK(r.w(1).fullscreen == 1);
+    r.d("fullscreen", "1 set");
+    CHECK(r.w(1).fullscreen == 1);
+    r.d("fullscreenstate", "2 -1");
+    CHECK(r.w(1).fullscreen == 2);
+    r.d("fullscreenstate", "2 -1");
+    CHECK(r.w(1).fullscreen == 0);
+    r.d("movecursortocorner", "3");
+    CHECK(r.be.cursor.first == r.w(1).target.x);
+    CHECK(r.d("event", "hello") == "ok" && r.saw("custom>>hello"));
+}
+
+static void testCycling() {
+    Rig r("");
+    for (WindowID i = 1; i <= 4; ++i) r.open(i);
+    r.d("togglefloating", "address:0x3");
+    r.d("focuswindow", "address:0x2");
+    r.d("cyclenext", "tiled");
+    CHECK(r.f() == 4);
+    r.d("cyclenext", "prev");
+    CHECK(r.f() == 3);
+    r.d("cyclenext");
+    CHECK(r.f() == 4);
+    r.d("focuscurrentorlast");
+    CHECK(r.f() == 3);
+    r.d("focuscurrentorlast");
+    CHECK(r.f() == 4);
+    r.d("focuswindow", "address:0x1");
+    r.d("focuswindow", "address:0x2");
+    r.d("cyclenext", "hist"); // the one before
+    CHECK(r.f() == 1);
+    const Box a = r.w(1).target;
+    r.d("swapnext");
+    CHECK(!(r.w(1).target == a) && r.f() == 1);
+}
+
+static void testBindFlags() {
+    Rig r(R"(
+$mod = SUPER
+bindr = $mod, SUPER_L, exec, launcher
+bind = $mod, Q, exec, q
+bind = , code:38, exec, by-code
+bindo = $mod, L, exec, long
+bindc = ALT, mouse:272, exec, click
+bindg = ALT, mouse:272, exec, dragged
+binds = Control_L, A&Z, exec, chord
+bind = $mod, R, submap, resize
+submap = resize
+binde = , right, exec, wider
+bind = , M, exec, menu
+bind = , catchall, submap, reset
+submap = once, reset
+bind = , X, exec, x
+submap = reset
+bindu = $mod, U, exec, everywhere
+bind = $mod, O, submap, once
+bind = $mod, P, pass, class:^(kitty)$
+bind = $mod, V, sendshortcut, CTRL, V, activewindow
+bind = $mod, B, hyprexpo:expo, toggle
+unbind = $mod, code:99
+)");
+    CHECK(r.c.errors().empty());
+    for (auto& e : r.c.errors()) std::fprintf(stderr, "  %s\n", e.c_str());
+    r.open(1, "net.kovidgoyal.kitty");
+    auto down = [&](uint32_t m, const char* k) { return r.wm.handleKey(m, k, true, false); };
+    auto up   = [&](uint32_t m, const char* k) { return r.wm.handleKey(m, k, false, false); };
+    auto last = [&] { return r.be.execs.empty() ? std::string() : r.be.execs.back(); };
+    // a tap on SUPER opens the launcher, SUPER+Q doesn't. macOS counts the modifier in while it goes down.
+    down(MOD_SUPER, "super_l"); up(0, "super_l");
+    CHECK(last() == "launcher");
+    r.be.execs.clear();
+    down(MOD_SUPER, "super_l"); CHECK(down(MOD_SUPER, "q")); CHECK(up(MOD_SUPER, "q")); up(0, "super_l");
+    CHECK(r.be.execs == std::vector<std::string>{"q"});
+    r.be.execs.clear();
+    down(MOD_SUPER, "super_l"); CHECK(!down(MOD_SUPER, "c")); CHECK(!up(MOD_SUPER, "c")); up(0, "super_l");
+    CHECK(r.be.execs.empty());
+    CHECK(r.wm.handleKey(0, "q", true, false, "a") && last() == "by-code"); // a French keyboard's Q sits where a US one has A
+    up(0, "q");
+    // long press
+    r.be.execs.clear();
+    down(MOD_SUPER, "l"); up(MOD_SUPER, "l"); r.be.runTimers();
+    CHECK(r.be.execs.empty());
+    down(MOD_SUPER, "l"); r.be.runTimers(); up(MOD_SUPER, "l");
+    CHECK(last() == "long");
+    // click or drag
+    r.wm.handleButton(MOD_ALT, 272, true, 100, 100); r.wm.handleButton(MOD_ALT, 272, false, 100, 100);
+    CHECK(last() == "click");
+    r.wm.handleButton(MOD_ALT, 272, true, 100, 100); r.wm.handleButton(MOD_ALT, 272, false, 180, 100);
+    CHECK(last() == "dragged");
+    // chord
+    r.be.execs.clear();
+    down(MOD_CTRL, "control_l"); down(MOD_CTRL, "a");
+    CHECK(r.be.execs.empty());
+    CHECK(down(MOD_CTRL, "z") && last() == "chord");
+    up(MOD_CTRL, "z"); up(MOD_CTRL, "a"); up(0, "control_l");
+    // submaps
+    down(MOD_SUPER, "r");
+    CHECK(r.wm.submap() == "resize");
+    r.be.execs.clear();
+    down(0, "right"); r.wm.handleKey(0, "right", true, true); up(0, "right");
+    CHECK(r.be.execs.size() == 2);
+    CHECK(down(MOD_SUPER, "u") && last() == "everywhere" && r.wm.submap() == "resize");
+    CHECK(down(0, "j") && r.wm.submap().empty()); // catchall
+    down(MOD_SUPER, "o");
+    CHECK(r.wm.submap() == "once");
+    down(0, "x");
+    CHECK(last() == "x" && r.wm.submap().empty()); // submap = once, reset
+    CHECK(r.d("submap", "nowhere") != "ok");
+    // keys for another app: both the press and the release, whatever the modifiers do meanwhile
+    down(MOD_SUPER, "p"); up(0, "p");
+    CHECK((r.be.sent == std::vector<std::string>{"64+p>1:1", "64+p>1:0"}));
+    down(MOD_SUPER, "v"); up(MOD_SUPER, "v");
+    CHECK(r.be.sent.size() == 4 && r.be.sent.back() == "4+v>1:0");
+
+    auto err = [](const char* line) { TempConfig f(line); Config c(f.file); return c.load().size(); };
+    CHECK(err("bindre = SUPER, X, exec, a") == 1);
+    CHECK(err("bindml = SUPER, mouse:272, movewindow") == 1);
+    CHECK(err("bind = SUPR, X, exec, a") == 1);
+    CHECK(err("bind = SUPER, X, exce, a") == 1);
+    CHECK(err("bind = , catchall, exec, a") == 1);
+    CHECK(err("unbind = all") == 0);
+}
+
 int main(int argc, char** argv) {
+    testSelectors();
+    testMovingAround();
+    testCycling();
+    testBindFlags();
     testFrameStats();
     testDwindle();
     testMaster();

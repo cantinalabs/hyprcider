@@ -2,8 +2,10 @@
 #include "Bezier.hpp"
 #include "Config.hpp"
 #include "Types.hpp"
+#include <functional>
 #include <optional>
 #include <string>
+#include <sys/types.h>
 #include <utility>
 #include <vector>
 
@@ -53,6 +55,11 @@ class IBackend {
     virtual void showGroups(const std::vector<GroupBar>& bars, const AnimationSpec& spec) {}
     virtual void notify(const std::string& text, int ms) {}
     virtual void quit() {}
+    virtual void after(int ms, std::function<void()> fn) {}
+    virtual void signalProcess(pid_t pid, int sig) {}
+    // Type a key into one window's app (0: whatever has the keyboard). state: 1 down, 0 up, 2 both.
+    virtual void sendKey(uint32_t mods, const std::string& key, WindowID to, int state) {}
+    virtual void setDisplays(bool on) {} // dpms
 };
 
 } // namespace hm

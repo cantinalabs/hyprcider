@@ -90,6 +90,11 @@ class Dwindle final : public Layout {
         layout(wm, it->second.get(), area, preserve, mult, {true, true, true, true});
     }
 
+    std::optional<Box> tile(WindowID id) override {
+        for (auto& [ws, root] : m_roots) if (auto* n = root ? find(root.get(), id) : nullptr; n && !n->box.empty()) return n->box;
+        return std::nullopt;
+    }
+
     void rename(WindowID from, WindowID to) override {
         for (auto& [ws, root] : m_roots) if (auto* n = root ? find(root.get(), from) : nullptr) n->wid = to;
     }
@@ -101,6 +106,17 @@ class Dwindle final : public Layout {
         Node* na = find(it->second.get(), a.id);
         Node* nb = find(it->second.get(), b.id);
         if (na && nb) std::swap(na->wid, nb->wid);
+    }
+
+    // Out of the tree and back in just beyond its edge, which is what Hyprland does: it splits the tile there.
+    void moveInDirection(WindowManager& wm, Window& w, Window* beside, char dir, const Box& area) override {
+        Node* n = findOn(w);
+        if (!n || !n->parent) return;
+        const Box b = n->box;
+        const Cursor c{dir == 'l' ? b.x - 1 : dir == 'r' ? b.right() + 1 : b.cx(), dir == 'u' ? b.y - 1 : dir == 'd' ? b.bottom() + 1 : b.cy(), true};
+        remove(wm, w);
+        arrange(wm, w.workspace, area); // the others close the gap first
+        add(wm, w, nullptr, &c);
     }
 
     void resizeActive(WindowManager& wm, Window& w, double dx, double dy) override {

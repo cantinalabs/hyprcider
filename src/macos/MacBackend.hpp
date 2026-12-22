@@ -44,6 +44,10 @@ class MacBackend final : public IBackend {
     void quit() override;
     void showGroups(const std::vector<GroupBar>& bars, const AnimationSpec& spec) override { m_bars.show(bars, spec); }
     GroupBars& bars() { return m_bars; }
+    void after(int ms, std::function<void()> fn) override;
+    void signalProcess(pid_t pid, int sig) override;
+    void sendKey(uint32_t mods, const std::string& key, WindowID to, int state) override;
+    void setDisplays(bool on) override;
 
     // called from C callbacks
     void onAXEvent(AXUIElementRef el, CFStringRef notif);
@@ -86,6 +90,10 @@ class MacBackend final : public IBackend {
     void     settled(WindowID id, const Box& asked, const Box& got, bool refused);
     void     startEventTap();
     uint32_t modsFrom(CGEventFlags f) const;
+    CGEventFlags flagsFor(uint32_t mods) const;       // the other way round
+    std::string  keyNameFor(uint16_t code);           // what Hyprland calls it on the keyboard layout in use
+    void         readLayout();
+    std::string  asSuper(const std::string& modifier) const; // the key hyprmac:super_key makes of this one
     void     flushMotion();
     void     queueMotion(CGPoint p, bool hovering);
     void     watchConfig();
@@ -123,7 +131,7 @@ class MacBackend final : public IBackend {
     dispatch_queue_t                  m_axQueue = dispatch_queue_create("hyprmac.focus", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     std::shared_ptr<std::atomic<uint64_t>> m_focusSerial = std::make_shared<std::atomic<uint64_t>>(0);
     std::string                       m_methodOverride;
-    uint32_t                          m_lastFlags = 0;
+    std::map<uint16_t, std::string>   m_layoutKeys; // where the layout differs from a US keyboard
     CGPoint                           m_mouse{};            // newest position, handled at most once per frame
     bool                              m_mouseQueued = false, m_hovering = false;
     CFAbsoluteTime                    m_mouseHandled = 0;

@@ -111,7 +111,7 @@ static void flatten(lua_State* L, Config* c, int idx, const std::string& prefix,
 static int dspCall(lua_State* L) {
     Config* c = self(L);
     std::string name = lua_tostring(L, lua_upvalueindex(2)), arg = lua_tostring(L, lua_upvalueindex(3));
-    std::string reply = c->dispatchHook ? c->dispatchHook(name, arg) : "no window manager";
+    std::string reply = c->dispatchHook ? c->dispatchHook(name, arg, "") : "no window manager";
     lua_pushboolean(L, reply == "ok");
     return 1;
 }
@@ -213,7 +213,7 @@ static std::pair<uint32_t, std::string> parseKeys(const std::string& s) {
     auto parts = splitArgs(s, '+');
     std::string key = parts.back(), mods;
     for (size_t i = 0; i + 1 < parts.size(); ++i) mods += parts[i] + " ";
-    return {parseMods(mods), normalizeKey(key)};
+    return {parseMods(mods), bindKey(key)};
 }
 
 static int hBind(lua_State* L) {
@@ -245,7 +245,7 @@ static int hBind(lua_State* L) {
         b.description  = optStr(L, 3, "description").value_or(optStr(L, 3, "desc").value_or(""));
     }
     b.arg = b.description.empty() ? keys : b.description;
-    c->addLuaBind(b);
+    if (auto err = c->addBind(b, key)) return luaL_error(L, "hl.bind(\"%s\"): %s", keys.c_str(), err->c_str());
     lua_newtable(L); // a keybind object; its methods are not supported yet
     return 1;
 }
@@ -368,7 +368,7 @@ static int hExecCmd(lua_State* L) {
     std::string cmd = luaL_checkstring(L, 1);
     if (c->dispatchHook) {
         if (auto why = linuxOnlyReason(cmd); !why.empty()) c->warn(std::format("skipped exec: {} ({})", cmd, why));
-        else c->dispatchHook("exec", cmd);
+        else c->dispatchHook("exec", cmd, "");
     } else c->addExec(cmd, false);
     return 0;
 }
