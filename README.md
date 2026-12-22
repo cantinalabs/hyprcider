@@ -8,11 +8,8 @@ animations, curves and springs.
 This is **prototype M0** from the "Hyprland on macOS plan": tiling only, with
 the macOS menu bar, Dock and Spotlight standing in for Waybar, Rofi and the rest.
 
-> Status: the portable core is built and tested on Linux (140 checks, including
-> Hyprland 0.57's own example `hyprland.lua`, which loads with zero errors). The macOS
-> daemon and Dock payload are written but have **not been compiled yet**: they
-> were written on a Linux machine. Expect a few compile fixes on the first build.
-> See [docs/TESTING.md](docs/TESTING.md).
+Works with SIP fully on. What still needs SIP partly off is listed under
+[Limits on macOS](#limits-on-macos).
 
 ## What's in M0
 
@@ -26,18 +23,32 @@ the macOS menu bar, Dock and Spotlight standing in for Waybar, Rofi and the rest
 | Window rules | 0.53+ `windowrule` syntax and `windowrulev2`; Linux class names (`kitty`, `firefox`, `code`...) match the Mac apps |
 | IPC | `.socket.sock` with Hyprland's request grammar and JSON, `.socket2.sock` events, a compatible `hyprctl` |
 | Feel at home | red config error bar, live reload on save, `exec, firefox` opens Firefox.app, Linux-only `exec-once` lines (waybar, rofi, hyprpaper...) skipped with a warning |
-| Animations | one animated retile, built two ways (`live` and `snapshot`), measured per run; needs the Dock payload (SIP partly off). Without it windows snap. |
+| Animations | your curves and springs for moves, resizes, opening windows and workspace switches, through Accessibility (SIP on), retargeted mid-flight. With the Dock payload (SIP partly off) also `live` and `snapshot` |
+| Mouse | SUPER + left drag moves, SUPER + right drag resizes, tiled or floating (`hl.dsp.window.drag()/resize()`, `bindm`); wheel binds; `input:follow_mouse` |
+| Settings | menu bar icon > Settings…: Super key, gaps, layouts, animations, keybindings, app rules. Saved in `hyprmac-settings.conf` on top of your config, which is never edited |
+| First start | with no config, Hyprland's example `hyprland.lua` is written to `~/.config/hypr`, keybindings included |
 
-Not in M0 (planned for M1+): mouse move/resize binds, workspace slide animations,
-borders/dimming/shadows, groups, pseudotiling, multi-monitor rules from `monitor=`,
-retargeting an animation mid-flight, `hl.on` events other than start, `hl.get_*` queries,
-`hl.timer`, notifications.
+Not there yet: borders, rounding, dimming and shadows, groups, the scrolling layout, gestures,
+multi-monitor rules from `monitor=`, `hl.on` events other than start, `hl.get_*` queries, `hl.timer`.
+`hyprctl dispatch` accepts the group dispatchers and a few others without doing anything.
+
+## Limits on macOS
+
+- **Minimum window sizes.** Apps enforce their own minimum, and macOS refuses to go below it even through
+  Accessibility. hyprmac finds out each window's minimum and gives it that much room; if the tiles can't
+  all fit, windows overlap inside the screen, with every title bar reachable. SIP partly off would let a
+  window be *drawn* smaller, which hyprmac doesn't do; the app itself still wouldn't lay out any smaller.
+- **Animations.** Accessibility asks the app to redraw at every step, so an app that is slow to resize
+  animates less smoothly (others aren't affected). Fading, and closing animations, need SIP partly off.
+- **Workspace slides** only run where no other display is in the way; otherwise workspaces glide up.
+- **SUPER = Cmd** takes over Cmd+C, Cmd+V, Cmd+Q and Cmd+M with Hyprland's default binds. Settings can
+  make Option the Super key instead.
 
 ## Layout
 
 ```
 src/core/       portable C++23: config, layouts, window manager, IPC, hyprctl handler
-src/macos/      Objective-C++ daemon: Accessibility, event tap, animator, error bar
+src/macos/      Objective-C++ daemon: Accessibility, event tap, animators, settings window
 src/sa/         payload loaded into Dock (SIP partly off)
 src/hyprctl/    hyprctl-compatible client
 src/common/     frame-timing stats shared by daemon and payload

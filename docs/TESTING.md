@@ -1,8 +1,8 @@
 # Testing hyprmac on your Mac
 
 Nothing here installs anything system-wide: you build in the project folder and
-run from there. The one system change, turning SIP partly off for animations, is
-yours to make and is optional until step 4.
+run from there. The one system change, turning SIP partly off, is
+yours to make and is optional.
 
 ## 0. What you need
 
@@ -28,8 +28,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 This builds `build/hyprmac`, `build/hyprctl`, `build/libhyprlang.dylib` and
-`build/hyprmac-sa.dylib`. The macOS sources have never been compiled, so this is
-where the first problems will show. Paste the compiler output into the chat.
+`build/hyprmac-sa.dylib`.
 
 If linking fails on `-framework SkyLight`, your SDK lacks SkyLight's stub file.
 Send me the error and I'll switch those calls to be looked up at run time.
@@ -62,21 +61,25 @@ Send me the error and I'll switch those calls to be looked up at run time.
      ```
      You should see `workspace>>2` and `activewindow>>...` lines.
    - Save your config with a typo: a red bar appears at the top. Fix it and save: the bar goes away.
+   - SUPER + left drag carries a window to another tile; SUPER + right drag moves the nearest split line.
+   - The menu bar icon opens Settings; a change there applies at once.
 4. Stop with Ctrl-C. Windows parked on hidden workspaces come back on screen.
 
-**About Cmd shortcuts:** only combos your config binds are taken. Hyprland's
-default config binds `SUPER+C` (killactive), `SUPER+V` (togglefloating),
-`SUPER+Q` and `SUPER+M`, which would take over Cmd+C, Cmd+V, Cmd+Q and Cmd+M.
-If your config has those, either change them or add this to your hyprland.lua
-to make Option your SUPER key. Real Hyprland would reject the `hyprmac` options,
-so keep them in a block that only runs under hyprmac:
+To try things on a single app and leave the rest alone: `./build/hyprmac --only-pid PID`.
+
+**About Cmd shortcuts:** only combos your config binds are taken. Hyprland's default config, which is
+written on first start if you have none, binds `SUPER+C` (close window), `SUPER+V` (float), `SUPER+Q`
+(terminal) and `SUPER+M` (quit hyprmac), so those Mac shortcuts stop working while hyprmac runs. To keep
+them, set Super to Option in Settings, or in hyprland.lua:
 ```lua
 if tostring(hl.version()):find("hyprmac") then
     hl.config({ hyprmac = { super_key = "option" } })
 end
 ```
 
-## 4. Animations (needs SIP partly off)
+## 4. Animations through Dock (optional, needs SIP partly off)
+
+Windows already animate with SIP on. This step is only for the Dock payload's two methods.
 
 Turning SIP partly off is your step, from Recovery. The commands and the costs
 (an Apple repair turns it back on; macOS updates can break the payload) are in
@@ -90,7 +93,7 @@ scripts/load-sa.sh        # asks for your password; loads build/hyprmac-sa.dylib
 ./build/hyprmac -c ~/path/to/your/hyprland.conf
 ```
 
-The log should say `Dock payload is loaded: animations on`. For the `snapshot`
+The log should say `Dock payload is loaded: animating through Dock`. For the `snapshot`
 method, also allow Screen Recording for the app that runs hyprmac.
 `killall Dock` unloads the payload.
 
@@ -99,6 +102,7 @@ method, also allow Screen Recording for the app that runs hyprmac.
 Open six windows on one workspace, then:
 
 ```sh
+./build/hyprctl animtest ax 10         # with SIP on; results under "accessibility"
 ./build/hyprctl animtest live 10       # 10 retiles, 1.5 s apart
 ./build/hyprctl animstats              # wait ~16 s first
 ./build/hyprctl animtest snapshot 10
