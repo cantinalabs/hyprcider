@@ -25,6 +25,7 @@ class MacBackend final : public IBackend {
     // IBackend
     void applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec) override;
     void focusWindow(WindowID id) override;
+    void raiseWindow(WindowID id) override;
     void closeWindow(WindowID id) override;
     void hideWindow(WindowID id, const Monitor& m) override;
     void slideOut(WindowID id, const Monitor& m, const Box& to, const AnimationSpec& spec) override;
@@ -64,6 +65,7 @@ class MacBackend final : public IBackend {
     void     startEventTap();
     uint32_t modsFrom(CGEventFlags f) const;
     void     flushMotion();
+    void     queueMotion(CGPoint p, bool hovering);
     void     watchConfig();
     std::string method() const;
 
@@ -81,7 +83,7 @@ class MacBackend final : public IBackend {
     std::string                       m_methodOverride;
     uint32_t                          m_lastFlags = 0;
     CGPoint                           m_mouse{};            // newest position, handled at most once per frame
-    bool                              m_mouseQueued = false;
+    bool                              m_mouseQueued = false, m_hovering = false;
     CFAbsoluteTime                    m_mouseHandled = 0;
     void*                             m_errorPanel = nullptr; // NSPanel*, bridged
     void*                             m_notifyPanel = nullptr;

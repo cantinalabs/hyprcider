@@ -334,6 +334,10 @@ void MacBackend::focusWindow(WindowID id) {
         [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
 }
 
+void MacBackend::raiseWindow(WindowID id) {
+    if (auto it = m_windows.find(id); it != m_windows.end()) AXUIElementPerformAction(it->second.ax, kAXRaiseAction);
+}
+
 void MacBackend::closeWindow(WindowID id) {
     auto it = m_windows.find(id);
     if (it == m_windows.end()) return;
@@ -443,7 +447,7 @@ void MacBackend::startEventTap() {
                        CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp) | CGEventMaskBit(kCGEventLeftMouseDragged) |
                        CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventRightMouseUp) | CGEventMaskBit(kCGEventRightMouseDragged) |
                        CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp) | CGEventMaskBit(kCGEventOtherMouseDragged) |
-                       CGEventMaskBit(kCGEventScrollWheel);
+                       CGEventMaskBit(kCGEventScrollWheel) | CGEventMaskBit(kCGEventMouseMoved);
     tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, tapCallback, nullptr);
     if (!tap) { log(LogLevel::Err, "could not create the key event tap: allow hyprmac in Privacy & Security > Accessibility and Input Monitoring"); return; }
     CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(nullptr, tap, 0);
@@ -468,7 +472,19 @@ uint32_t MacBackend::modsFrom(CGEventFlags f) const {
 void MacBackend::flushMotion() {
     m_mouseQueued  = false;
     m_mouseHandled = CFAbsoluteTimeGetCurrent();
-    if (m_wm) m_wm->handleMotion(m_mouse.x, m_mouse.y);
+    if (!m_wm) return;
+    if (m_wm->dragging()) m_wm->handleMotion(m_mouse.x, m_mouse.y);
+    else if (m_hovering) m_wm->handleHover(m_mouse.x, m_mouse.y);
+}
+
+// Mice report up to 1000 times a second; the screen can't show more than one position per frame.
+void MacBackend::queueMotion(CGPoint p, bool hovering) {
+    m_mouse    = p;
+    m_hovering = hovering;
+    if (m_mouseQueued) return;
+    m_mouseQueued = true;
+    const double gap = hovering ? 0.025 : 0.008, wait = std::clamp(m_mouseHandled + gap - CFAbsoluteTimeGetCurrent(), 0.0, gap);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (m_mouseQueued) this->flushMotion(); });
 }
 
 // The tap was off for a moment, so a button release may have been missed.
@@ -488,16 +504,11 @@ bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
         return dy != 0 && m_wm->handleScroll(mods, dy > 0);
     }
     if (type == kCGEventLeftMouseDragged || type == kCGEventRightMouseDragged || type == kCGEventOtherMouseDragged) {
-        if (!m_wm->dragging()) return false;
-        // Mice report up to 1000 times a second; the screen can't show more than one position per frame.
-        m_mouse = p;
-        if (!m_mouseQueued) {
-            m_mouseQueued = true;
-            const double wait = std::clamp(m_mouseHandled + 0.008 - CFAbsoluteTimeGetCurrent(), 0.0, 0.008);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (m_mouseQueued) this->flushMotion(); });
-        }
+        if (!m_wm->dragging()) return false; // the app's own drag, or a text selection
+        queueMotion(p, false);
         return true;
     }
+    if (type == kCGEventMouseMoved) { queueMotion(p, true); return false; }
     const bool down = type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown;
     const int64_t n = CGEventGetIntegerValueField(ev, kCGMouseEventButtonNumber);
     m_mouseQueued = false; // the release carries the final position itself
@@ -507,6 +518,8 @@ bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
 std::optional<WindowID> MacBackend::windowAt(double x, double y) {
     // front to back; a menu, the Dock or another app's panel on top means "none of ours"
     NSArray* infos = (__bridge_transfer NSArray*)CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    for (NSDictionary* d in infos) // an open menu keeps the mouse to itself, even beside it
+        if ([d[(__bridge id)kCGWindowLayer] intValue] == CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey)) return 0;
     for (NSDictionary* d in infos) {
         CGRect r;
         if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d[(__bridge id)kCGWindowBounds], &r) || !CGRectContainsPoint(r, CGPointMake(x, y))) continue;

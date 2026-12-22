@@ -26,6 +26,7 @@ class IBackend {
     // Move/resize windows, animated when spec.enabled and the platform can.
     virtual void applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec) = 0;
     virtual void focusWindow(WindowID id) = 0;
+    virtual void raiseWindow(WindowID id) {} // to the front, without focusing it
     virtual void closeWindow(WindowID id) = 0;
     // Emulated workspaces: park a window off-screen (AeroSpace's approach, no SIP needed).
     virtual void hideWindow(WindowID id, const Monitor& m) = 0;

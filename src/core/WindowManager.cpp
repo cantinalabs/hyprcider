@@ -395,6 +395,7 @@ void WindowManager::windowClosed(WindowID id) {
     if (!w) return;
     const int ws = w->workspace;
     if (m_drag.id == id) m_drag = {};
+    if (m_hover == id) m_hover = 0;
     if (!w->floating) layoutFor(ws)->remove(*this, *w);
     m_windows.erase(id);
     emit("closewindow", hexAddr(id));
@@ -494,6 +495,7 @@ void WindowManager::focus(Window* w, bool warp) {
         }
     }
     m_backend.focusWindow(w->id);
+    if (!w->fullscreen) raiseFloating(*w);
     if (warp && !m_cfg.getInt("cursor:no_warps")) m_backend.warpCursor(w->target.cx(), w->target.cy());
     emitActive();
 }
@@ -711,6 +713,33 @@ bool WindowManager::handleScroll(uint32_t mods, bool up) {
     if (now - m_lastScroll < std::chrono::milliseconds(m_cfg.getInt("binds:scroll_event_delay"))) return true;
     m_lastScroll = now;
     return handleKey(mods, key, true, false);
+}
+
+// input:follow_mouse: focus goes to a window when the mouse enters it. Only entering counts, so a
+// nudge of the mouse doesn't take focus back from a window you switched to with the keyboard.
+void WindowManager::handleHover(double x, double y) {
+    if (m_cfg.getInt("input:follow_mouse") != 1 || m_drag.id) return;
+    bool any = false, other = false;
+    for (auto& [id, w] : m_windows) {
+        if (x < w.target.x || x >= w.target.right() || y < w.target.y || y >= w.target.bottom() || !visible(w)) continue;
+        any = true;
+        other |= id != m_hover;
+    }
+    if (!any) return; // a gap or the desktop: focus stays, as in Hyprland
+    if (!other) return;
+    Window* w = windowUnder(x, y);
+    if (!w || w->id == m_hover) return;
+    m_hover = w->id;
+    if (w->id != m_focused) focus(w);
+}
+
+// Hyprland draws floating windows above tiled ones. macOS raises whatever gets focus, so put them back.
+void WindowManager::raiseFloating(const Window& above) {
+    if (above.floating) return;
+    std::vector<Window*> fl;
+    for (auto& [id, w] : m_windows) if (w.floating && visible(w) && w.monitor == above.monitor) fl.push_back(&w);
+    std::ranges::sort(fl, {}, &Window::focusSerial);
+    for (auto* w : fl) m_backend.raiseWindow(w->id);
 }
 
 void WindowManager::beginDrag(bool resize) {

@@ -416,6 +416,36 @@ static void testDefaultConfig() {
     rmdir(dir);
 }
 
+static void testFollowMouse() {
+    Config c("../examples/hyprland.lua");
+    c.load();
+    struct RaiseBackend : FakeBackend {
+        std::vector<WindowID> raised;
+        void raiseWindow(WindowID id) override { raised.push_back(id); }
+    } be;
+    WindowManager wm(c, be);
+    wm.setMonitors({testMonitor()});
+    for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, "a")); // 1 left, 2 and 3 right
+    auto over = [&](int i) { auto& t = wm.windows().at(i).target; wm.handleHover(t.cx(), t.cy()); };
+    over(1);
+    CHECK(wm.focused()->id == 1);
+    wm.handleHover(15, 500); // the gap: focus stays
+    CHECK(wm.focused()->id == 1);
+    wm.dispatch("focuswindow", "address:0x2");
+    wm.handleHover(500, 500); // still inside 1: the keyboard's choice stands
+    CHECK(wm.focused()->id == 2);
+    // floating windows stay above the tile that gets focus
+    wm.dispatch("togglefloating", "address:0x2");
+    be.raised.clear();
+    over(3);
+    CHECK(wm.focused()->id == 3 || wm.focused()->id == 2);
+    wm.dispatch("focuswindow", "address:0x1");
+    CHECK(!be.raised.empty() && be.raised.back() == 2);
+    c.keyword("input:follow_mouse", "0");
+    over(3);
+    CHECK(wm.focused()->id == 1);
+}
+
 static void testMouseMaster() {
     Config c("../examples/hyprland.conf");
     c.load();
@@ -639,6 +669,7 @@ int main(int argc, char** argv) {
     testMouse("../examples/hyprland.conf");
     testMouse("../examples/hyprland.lua");
     testMouseMaster();
+    testFollowMouse();
     testDefaultConfig();
     testWorkspaceAnimation();
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
