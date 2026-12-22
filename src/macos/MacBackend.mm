@@ -140,6 +140,7 @@ void MacBackend::start() {
 
     for (NSRunningApplication* app in NSWorkspace.sharedWorkspace.runningApplications)
         if (app.activationPolicy == NSApplicationActivationPolicyRegular) watchApp(app.processIdentifier);
+    for (pid_t pid : onlyPids) watchApp(pid); // asked for by name, so even one without a Dock icon
 
     NSNotificationCenter* nc = NSWorkspace.sharedWorkspace.notificationCenter;
     [nc addObserverForName:NSWorkspaceDidLaunchApplicationNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* n) {

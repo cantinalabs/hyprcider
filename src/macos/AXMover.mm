@@ -296,13 +296,14 @@ void AXMover::run(std::shared_ptr<Worker> w) {
 
 // Is `got`, bigger than asked, as small as the window goes? Terminals round to whole characters
 // and would grow a little too: ask for clearly less and see whether anything gives.
-static std::pair<bool, bool> atMinimum(AXUIElementRef win, const Box& at, const Box& asked, const Box& got) {
+static std::pair<bool, bool> atMinimum(AXUIElementRef win, const Box& at, const Box& asked, const Box& got, bool settled) {
     constexpr double LESS = 80;
     const bool w = got.w > asked.w + 2, h = got.h > asked.h + 2;
     if (!w && !h) return {false, false};
     setSize(win, Box{at.x, at.y, w ? std::max(1.0, asked.w - LESS) : asked.w, h ? std::max(1.0, asked.h - LESS) : asked.h});
     const Box less = AXMover::read(win);
     const bool minW = w && less.w > got.w - 1, minH = h && less.h > got.h - 1;
+    if (!settled) { setSize(win, Box{at.x, at.y, asked.w, asked.h}); return {minW, minH}; }
     // It rounds: ask for as much less as it was over, so it ends up inside its tile.
     setSize(win, Box{at.x, at.y, w && !minW ? asked.w - (got.w - asked.w) : asked.w, h && !minH ? asked.h - (got.h - asked.h) : asked.h});
     return {minW, minH};
@@ -353,7 +354,7 @@ AXMover::Plan AXMover::plan(WindowID id, AXUIElementRef win, const Item& it) {
     p.from = glide ? it.from : real ? at : to;
     // Refused outright? Only if the app has answered at all: a late one shows its old size for a while.
     if (!sameSize(got, at) && !sameSize(got, now)) {
-        const auto [w, h] = atMinimum(win, at, at, got);
+        const auto [w, h] = atMinimum(win, at, at, got, false);
         const double minW = w ? got.w : 0, minH = h ? got.h : 0;
         if (w || h) dispatch_async(dispatch_get_main_queue(), ^{ if (m_refused) m_refused(id, minW, minH); });
     }
@@ -393,9 +394,10 @@ void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIEl
         HoldScreen hold;
         // macOS ignores a resize of a window hanging over the edge: once more from a safe spot
         if (!inside(got, bounds) || std::abs(got.w - asked.w) > 80 || std::abs(got.h - asked.h) > 80) { stepSafely(win, asked, bounds); got = read(win); }
+        else if (!sameSize(got, asked, 2)) { setSize(win, asked); got = read(win); }
         if (got.w > asked.w + 2 || got.h > asked.h + 2) {
             if (late) refused = got.w > asked.w + 80 || got.h > asked.h + 80;
-            else { const auto [mw, mh] = atMinimum(win, got, asked, got); refused = mw || mh; got = read(win); }
+            else { const auto [mw, mh] = atMinimum(win, got, asked, got, true); refused = mw || mh; got = read(win); }
         }
         if (inside(asked, bounds) && !inside(got, bounds)) { got = fitted(got, bounds); setPos(win, got); }
     }
