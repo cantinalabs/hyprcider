@@ -629,6 +629,7 @@ static void testStacks() {
         auto win = [&](int i) -> const Window& { return wm.windows().at(i); };
         for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, i == 3 ? "c" : "a"));
         const Box one = win(1).target;
+        c.keyword("hyprmac:title_bar_stacking", "0");
         // switched off: a dropped window just goes back
         CHECK(wm.dropAt(3, one.cx(), one.cy()).kind == Drop::Back);
         const Box three = win(3).target;

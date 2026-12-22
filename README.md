@@ -130,7 +130,7 @@ or the file you name with `-c PATH`. The [Hyprland wiki](https://wiki.hypr.land)
 if tostring(hl.version()):find("hyprmac") then
     hl.config({ hyprmac = {
         super_key          = "cmd",   -- "cmd", "ctrl" or "option"
-        title_bar_stacking = false,   -- stack windows by dropping one on another by its title bar
+        title_bar_stacking = true,    -- stack windows by dropping one on another by its title bar
         borders            = true,    -- draw general.border_size and its colours
     } })
 end
@@ -517,11 +517,13 @@ hl.window_rule({
 
 ## Stacking windows
 
-Turn on *Stack windows by dragging their title bar* in Settings, or `hyprmac.title_bar_stacking`. Then, without holding Super:
+Drag a window by its title bar, without holding Super:
 
 - Drop a window on the **middle** of another to stack them. They share the tile, with a tab each.
 - Drop it near an **edge** to put it beside that window instead.
-- **Click a tab** to switch, **pull it off** the bar to take the window out, **middle-click** it to close the window.
+- **Click a tab** to switch to its window, **pull it off** the bar to take the window out, **middle-click** it to close the window.
+
+To turn this off, untick *Stack windows by dragging their title bar* in Settings, or set `hyprmac.title_bar_stacking` to `false`.
 
 Stacks are Hyprland's groups, so its dispatchers work on them as well, whether or not title bar stacking is on:
 

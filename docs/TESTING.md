@@ -23,7 +23,7 @@ Otherwise run `./build/hyprmac` and go through:
 - Super + 1 to 3 switch workspaces. Another macOS Desktop has its own.
 - Save your config with a typo: a red bar appears. Fix it: the bar goes.
 - Menu bar icon > Settings…: a change applies at once. Welcome Guide… opens the guide.
-- With *Stack windows by dragging their title bar* on, drop one window on the middle of another: tabs appear.
+- Drag a window by its title bar and drop it on the middle of another: tabs appear.
 - `./build/hyprctl clients -j` lists the windows.
 - Events stream while you switch (the two variables are printed when hyprmac starts):
   ```sh

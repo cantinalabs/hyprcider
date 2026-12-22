@@ -200,7 +200,7 @@ WindowManager::Drop WindowManager::dropAt(WindowID id, double x, double y) {
         if (w->floating) return head && !own ? Drop{Drop::Stack, i, tile} : Drop{};
         const bool   wide = tile.w >= tile.h;
         const double at   = wide ? (x - tile.x) / tile.w : (y - tile.y) / tile.h;
-        if (!head && (at < 0.22 || at > 0.78)) {
+        if (!head && (at < 0.15 || at > 0.85)) {
             Box half = tile;
             (wide ? half.w : half.h) /= 2;
             if (at > 0.5) (wide ? half.x : half.y) += wide ? half.w : half.h;
