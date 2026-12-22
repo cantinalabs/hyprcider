@@ -79,6 +79,17 @@ if(APPLE)
   set_target_properties(hyprmac PROPERTIES BUILD_RPATH "@executable_path" INSTALL_RPATH "@executable_path")
 
 
+  # Stand-ins for grim, wl-copy, wpctl, ...: one script under each of their names, next to hyprmac.
+  set(LINUX_NAMES slurp grim hyprshot grimblast swappy satty hyprpicker wl-copy wl-paste xdg-open gio-open notify-send wpctl pactl
+    pamixer amixer brightnessctl light playerctl hyprlock swaylock gtklock waylock loginctl systemctl pidof rofi wofi fuzzel tofi
+    bemenu dmenu walker anyrun)
+  configure_file(src/linux/hyprmac-linux ${CMAKE_BINARY_DIR}/linux/hyprmac-linux COPYONLY)
+  foreach(n ${LINUX_NAMES})
+    file(CREATE_LINK hyprmac-linux ${CMAKE_BINARY_DIR}/linux/${n} SYMBOLIC)
+  endforeach()
+
+  add_test(NAME linux_commands COMMAND sh ${CMAKE_SOURCE_DIR}/tests/linux.sh ${CMAKE_BINARY_DIR}/linux)
+
   # Injected into Dock (SIP partly off). Dock is arm64e on Apple Silicon.
   add_library(hyprmac-sa SHARED src/sa/payload.mm)
   target_include_directories(hyprmac-sa PRIVATE src)

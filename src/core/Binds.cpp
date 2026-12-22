@@ -166,6 +166,14 @@ bool WindowManager::handleWheel(uint32_t mods, const std::string& key) {
     return handleKey(mods, key, true, false);
 }
 
+bool WindowManager::mediaKeyIsSystems(uint32_t mods, const std::string& key) const {
+    return std::ranges::all_of(m_cfg.binds(), [&](const Bind& b) {
+        if (!b.enabled || b.key != key || (!b.ignoreMods && b.mods != mods)) return true;
+        const bool lua = b.luaRef >= 0;
+        return !b.mods && (lua ? b.shownDispatcher : b.dispatcher) == "exec" && isMediaTool(parseExec(lua ? b.shownArg : b.arg).cmd);
+    });
+}
+
 std::string WindowManager::setSubmap(const std::string& name) {
     if (name.empty() || name == "reset") m_submap.clear();
     else if (std::ranges::any_of(m_cfg.binds(), [&](const Bind& b) { return b.submap == name; })) m_submap = name;

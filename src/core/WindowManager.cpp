@@ -421,6 +421,12 @@ WindowID WindowManager::admit(Window w, bool found) {
     w.openW = w.frame.w; w.openH = w.frame.h;
     auto* mon      = focusedMonitor();
     w.workspace    = mon->activeSpecial ? mon->activeSpecial : mon->activeWorkspace;
+    if (!found) {
+        for (auto& [name, val] : takeExecRules(w)) {
+            if (plainName(name) == "tag") applyTag(w, val);
+            else w.props.emplace_back(plainName(name), val);
+        }
+    }
     applyRules(w);
     // A rule can't send it to another Desktop; macOS keeps that to itself.
     if (elsewhere(w.workspace)) w.workspace = mon->activeWorkspace;
@@ -1065,7 +1071,7 @@ void WindowManager::endDrag() {
 void WindowManager::quitting() {
     m_cfg.luaEventNow("config.unload");
     m_cfg.luaEventNow("hyprland.shutdown");
-    for (auto& c : m_cfg.shutdownExecs()) m_backend.exec(c, m_cfg.env());
+    for (auto& c : m_cfg.shutdownExecs()) execute(c);
 }
 
 void WindowManager::reloadConfig() {
@@ -1082,8 +1088,10 @@ void WindowManager::reloadConfig() {
 
 void WindowManager::startup() {
     for (auto& e : m_cfg.execs())
-        if (e.skippedBecause.empty()) m_backend.exec(e.cmd, m_cfg.env());
+        if (e.skippedBecause.empty()) execute(e.cmd);
+    m_cfg.starting = true;
     m_cfg.luaEventNow("hyprland.start");
+    m_cfg.starting = false;
     flushPending();
 }
 

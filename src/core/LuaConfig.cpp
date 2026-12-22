@@ -300,11 +300,27 @@ static int hWindowRule(lua_State* L) {
 
 static int hEnv(lua_State* L) { self(L)->addEnv(luaL_checkstring(L, 1), luaL_checkstring(L, 2)); return 0; }
 
+// The rules in exec_cmd("kitty", { float = true, workspace = "2 silent" }) as hyprland.conf writes them.
+std::string execRules(lua_State* L, int idx) {
+    std::string out;
+    if (!lua_istable(L, idx)) return out;
+    lua_pushnil(L);
+    while (lua_next(L, idx)) {
+        if (lua_type(L, -2) == LUA_TSTRING) {
+            const std::string k = lua_tostring(L, -2);
+            if (!isRuleEffect(k)) self(L)->error(std::format("exec_cmd: unknown rule '{}'", k));
+            else out += (out.empty() ? "" : "; ") + k + " " + (lua_isboolean(L, -1) ? (lua_toboolean(L, -1) ? "on" : "off") : confText(L, -1));
+        }
+        lua_pop(L, 1);
+    }
+    return out.empty() ? out : "[" + out + "] ";
+}
+
 static int hExecCmd(lua_State* L) {
     Config* c = self(L);
-    std::string cmd = luaL_checkstring(L, 1);
+    const std::string cmd = execRules(L, 2) + luaL_checkstring(L, 1);
     if (c->dispatchHook) {
-        if (auto why = linuxOnlyReason(cmd); !why.empty()) c->warn(std::format("skipped exec: {} ({})", cmd, why));
+        if (auto why = linuxOnlyReason(cmd); c->starting && !why.empty()) c->warn(std::format("skipped exec: {} ({})", cmd, why));
         else c->dispatchHook("exec", cmd, "");
     } else c->addExec(cmd, false);
     return 0;

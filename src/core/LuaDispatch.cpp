@@ -59,7 +59,8 @@ static std::string number(double v) { return v == (long long)v ? std::to_string(
 #define NEED_TABLE(what) if (!lua_istable(L, 1)) return luaMistake(L, what ": expected a table")
 
 // ------------------------------------------------------------------ hl.dsp
-DSP(dExec) { return make(L, "exec", luaL_checkstring(L, 1)); }
+DSP(dExec) { return make(L, "exec", execRules(L, 2) + luaL_checkstring(L, 1)); }
+DSP(dExecRaw) { return make(L, "execr", luaL_checkstring(L, 1)); }
 DSP(dExit) { return make(L, "exit"); }
 DSP(dReload) { return make(L, "reload"); }
 DSP(dSubmap) { return make(L, "submap", luaL_checkstring(L, 1)); }
@@ -264,7 +265,7 @@ static void sub(lua_State* L, const char* name, std::initializer_list<luaL_Reg> 
 void registerDispatchers(lua_State* L) {
     lua_newtable(L);
     for (luaL_Reg f : std::initializer_list<luaL_Reg>{
-             {"exec_cmd", dExec}, {"exec_raw", dExec}, {"exit", dExit}, {"reload_config", dReload}, {"submap", dSubmap}, {"layout", dLayout}, {"focus", dFocus},
+             {"exec_cmd", dExec}, {"exec_raw", dExecRaw}, {"exit", dExit}, {"reload_config", dReload}, {"submap", dSubmap}, {"layout", dLayout}, {"focus", dFocus},
              {"no_op", dNoop}, {"force_renderer_reload", dNoop}, {"force_idle", dNoop}, {"release_input_capture", dNoop}, {"event", dEvent}, {"global", dGlobal},
              {"dpms", dDpms}, {"pass", dPass}, {"send_shortcut", dSendShortcut}, {"send_key_state", dSendKeyState}})
         setFn(L, f.name, f.func);

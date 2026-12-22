@@ -107,7 +107,7 @@ std::string describeAction(const std::string& d, const std::string& arg) {
         {"togglesplit", "Turn split"}, {"togglegroup", "Stack or unstack windows"}, {"moveoutofgroup", "Take window out of the stack"}, {"swapsplit", "Swap the halves of the split"}, {"cyclenext", arg.starts_with("prev") ? "Focus previous window" : "Focus next window"},
         {"focuscurrentorlast", "Focus last window"}, {"exit", "Quit hyprmac"}, {"reload", "Reload config"}, {"lua", "Custom Lua function"}, {"pass", "Nothing (not available on the Mac)"}};
     auto side = [&] { auto i = SIDE.find(arg.substr(0, 1)); return i == SIDE.end() ? arg : i->second; };
-    if (d == "exec") return arg.find("hl.dsp.exit") != std::string::npos ? "Quit hyprmac" : "Run: " + arg;
+    if (d == "exec" || d == "execr") return arg.find("hl.dsp.exit") != std::string::npos ? "Quit hyprmac" : "Run: " + arg;
     if (d == "workspace") return "Go to " + workspaceWords(arg);
     if (d == "movetoworkspace") return "Move window to " + workspaceWords(arg);
     if (d == "movetoworkspacesilent") return "Send window to " + workspaceWords(arg);

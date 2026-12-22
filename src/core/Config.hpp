@@ -112,6 +112,7 @@ class Config {
     bool        isLua() const { return m_path.ends_with(".lua"); }
     // Binds and hl.dsp.* closures act through this: (dispatcher, argument, window or "") -> reply.
     std::function<std::string(const std::string&, const std::string&, const std::string&)> dispatchHook;
+    bool starting = false; // while hyprland.start runs: what it launches is what exec-once would
     std::string runLuaRef(int ref, bool* pass = nullptr); // a bind's function; pass: the app should get the key too
     std::string evalLua(const std::string& expr);         // hyprctl dispatch 'hl.dsp.exit()'
     WindowManager* wm = nullptr;                          // for hl.get_* and the objects they give
@@ -223,6 +224,10 @@ std::string defaultConfigText();
 bool        writeDefaultConfig(const std::string& path);
 
 bool isRuleEffect(const std::string& name);
+struct ExecRequest { std::string cmd; std::vector<std::pair<std::string, std::string>> rules; };
+ExecRequest parseExec(const std::string& line);           // splits off a leading [rule; rule]
+std::string withoutLauncher(const std::string& cmd);      // uwsm app -- X  ->  X
+bool        isMediaTool(const std::string& cmd);          // sets the volume or brightness, or plays and pauses
 bool isRuleProp(const std::string& name);
 std::array<double, 4> parseGaps(const std::string& s); // css-style: top right bottom left
 std::string trim(std::string s);

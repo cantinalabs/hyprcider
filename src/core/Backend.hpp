@@ -12,6 +12,14 @@
 namespace hm {
 
 struct Monitor;
+struct Window;
+
+// A program that was started, so its window can be told when it comes.
+struct Started {
+    pid_t       pid = 0;
+    std::string app;    // its bundle id, when the command says
+    double      at = 0; // seconds since 1970
+};
 
 // One window going from `from` to `to`. `from` is where it is on screen now
 // (or where an opening animation starts); `to` is its final real frame.
@@ -61,7 +69,8 @@ class IBackend {
     virtual void hideWindow(WindowID id, const Monitor& m) = 0;
     // Leaving workspace: move to `to` first, then park like hideWindow.
     virtual void slideOut(WindowID id, const Monitor& m, const Box& to, const AnimationSpec& spec) { hideWindow(id, m); }
-    virtual void exec(const std::string& cmd, const std::vector<std::pair<std::string, std::string>>& env) = 0;
+    virtual Started exec(const std::string& cmd, const std::vector<std::pair<std::string, std::string>>& env) = 0;
+    virtual bool startedBy(const Started& what, const Window& w) { return false; }
     virtual void warpCursor(double x, double y) {}
     virtual std::pair<double, double> cursorPos() { return {0, 0}; }
     // The window on top at this point: 0 when it is none of ours, nullopt when the platform can't tell.

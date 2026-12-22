@@ -46,6 +46,8 @@ class WindowManager {
     void windowFrameChanged(WindowID id, const Box& b, bool byUser);
     void windowRefused(WindowID id, double minW, double minH); // sizes an app won't go below (0 = no news)
     void windowSettled(WindowID id, const Box& got); // the size an app really took after we placed it
+    // A volume, brightness or play key whose bind does what macOS does with it anyway, or that has none.
+    bool mediaKeyIsSystems(uint32_t mods, const std::string& key) const;
     // Returns true when a bind consumed the key. key uses Hyprland names.
     // phys is what the key would be on a US keyboard, for binds on key codes; "" when that is key itself.
     bool handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat, const std::string& phys = "");
@@ -177,6 +179,10 @@ class WindowManager {
     bool   elsewhere(int workspace) const;            // has windows, on a Desktop that isn't showing
     bool   laidOut(int workspace) const;              // showing, or what a hidden Desktop will show
     WindowID admit(Window w, bool found);
+    std::string execute(const std::string& line); // a command, maybe with [rules] before it
+    std::vector<std::pair<std::string, std::string>> takeExecRules(const Window& w);
+    struct Starting { std::vector<std::pair<std::string, std::string>> rules; Started what; std::chrono::steady_clock::time_point until; };
+    std::vector<Starting> m_starting;
     void   prepareDesktop(int workspace);             // make its hidden Desktop show this one
     bool   goToDesktopOf(int workspace);              // macOS only goes there by focusing a window
     int    workspaceForDesktop(int monitor, uint64_t desktop);

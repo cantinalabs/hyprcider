@@ -8,7 +8,12 @@
 #import <Carbon/Carbon.h>
 #include <cmath>
 #include <csignal>
+#include <dlfcn.h>
 #include <fcntl.h>
+#include <IOKit/hidsystem/IOLLEvent.h>
+#include <IOKit/hidsystem/ev_keymap.h>
+#include <libproc.h>
+#include <regex>
 #include <spawn.h>
 #include <unistd.h>
 
@@ -55,6 +60,7 @@ static CGEventRef tapCallback(CGEventTapProxy, CGEventType type, CGEventRef ev, 
         return ev;
     }
     if (CGEventGetIntegerValueField(ev, kCGEventSourceUserData) == OWN_EVENT) return ev;
+    if (type == (CGEventType)NX_SYSDEFINED) return g_backend->onMediaKey(ev) ? nullptr : ev;
     const bool key = type == kCGEventKeyDown || type == kCGEventKeyUp || type == kCGEventFlagsChanged;
     return (key ? g_backend->onKey(type, ev) : g_backend->onMouse(type, ev)) ? nullptr : ev;
 }
@@ -659,26 +665,37 @@ void MacBackend::closeWindow(WindowID id) {
     }
 }
 
-void MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<std::string, std::string>>& env) {
+Started MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<std::string, std::string>>& env) {
     std::string cmd = trim(cmdIn);
-    if (cmd.empty()) return;
-    std::string path = std::string(getenv("PATH") ?: "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin:" + [NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent UTF8String]; // and our own hyprctl
+    Started started{.pid = 0, .app = "", .at = [NSDate date].timeIntervalSince1970};
+    if (cmd.empty()) return started;
+    const std::string here = [NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent UTF8String];
+    const std::string path = std::string(getenv("PATH") ?: "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin:" + here; // and our own hyprctl
     // `exec, firefox`: if the first word isn't a command here but names a Linux app we know, open the Mac app.
     std::string first = cmd.substr(0, cmd.find(' '));
     bool onPath = first.find('/') != std::string::npos;
     for (auto& dir : splitArgs(path, ':')) if (!onPath && access((dir + "/" + first).c_str(), X_OK) == 0) onPath = true;
-    if (!onPath) {
-        auto installed = [](const std::string& b) { return [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:[NSString stringWithUTF8String:b.c_str()]] != nil; };
-        auto bundle = macAppFor(first, installed);
+    auto installed = [](const std::string& b) { return [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:[NSString stringWithUTF8String:b.c_str()]] != nil; };
+    const std::string bundle = macAppFor(first.substr(first.rfind('/') + 1), installed);
+    if (!bundle.empty() && installed(bundle)) started.app = bundle;
+    if (!onPath && cmd.find("dmenu") == std::string::npos) { // `... | rofi -dmenu` is a stand-in's work, see src/linux
         if (bundle == "com.apple.finder") cmd = "open \"$HOME\""; // Finder always runs; this gives it a window
         else if (!bundle.empty()) cmd = "open -b " + bundle + (cmd.size() > first.size() ? " --args" + cmd.substr(first.size()) : "");
+    }
+    if (first == "open") { // open -a "Visual Studio Code", open -b com.apple.Terminal
+        static const std::regex APP(R"re(\s-(\w*[ab])\s+("[^"]*"|'[^']*'|(?:\\.|[^\s\\])+))re");
+        if (std::smatch m; std::regex_search(cmd, m, APP)) {
+            std::string name = std::regex_replace(m[2].str(), std::regex(R"(^["']|["']$|\\)"), "");
+            if (m[1].str().back() == 'b') started.app = name;
+            else if (NSString* p = [NSWorkspace.sharedWorkspace fullPathForApplication:[NSString stringWithUTF8String:name.c_str()]]) started.app = [[NSBundle bundleWithPath:p].bundleIdentifier UTF8String] ?: "";
+        }
     }
     std::vector<std::string> envs;
     for (char** e = environ; *e; ++e) {
         std::string s = *e;
         if (!s.starts_with("PATH=")) envs.push_back(s);
     }
-    envs.push_back("PATH=" + path);
+    envs.push_back("PATH=" + path + ":" + here + "/linux"); // last: stand-ins for grim, wl-copy, wpctl, ...
     envs.push_back("HYPRLAND_INSTANCE_SIGNATURE=" + signature);
     if (!getenv("XDG_RUNTIME_DIR")) envs.push_back("XDG_RUNTIME_DIR=" + runtimeDir);
     for (auto& [k, v] : env) envs.push_back(k + "=" + v);
@@ -688,7 +705,22 @@ void MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<std:
     const char* argv[] = {"/bin/sh", "-c", cmd.c_str(), nullptr};
     pid_t pid;
     if (posix_spawn(&pid, "/bin/sh", nullptr, nullptr, (char* const*)argv, envp.data()) != 0) log(LogLevel::Warn, "exec failed: {}", cmd);
-    else log(LogLevel::Info, "exec: {}", cmd);
+    else { started.pid = pid; log(LogLevel::Info, "exec: {}", cmd); }
+    return started;
+}
+
+bool MacBackend::startedBy(const Started& s, const Window& w) {
+    if (!s.app.empty() && w.bundleID == s.app) return true;
+    struct proc_bsdinfo info;
+    pid_t  p     = w.pid;
+    double began = 0;
+    for (int i = 0; i < 16 && p > 1; ++i) {
+        if (s.pid && p == s.pid) return true;
+        if (proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info)) break;
+        if (p == w.pid) began = (double)info.pbi_start_tvsec + (double)info.pbi_start_tvusec / 1e6;
+        p = (pid_t)info.pbi_ppid;
+    }
+    return s.app.empty() && began >= s.at; // nothing says which app it is: then the next one to start
 }
 
 void MacBackend::warpCursor(double x, double y) {
@@ -760,7 +792,7 @@ void MacBackend::startEventTap() {
                        CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp) | CGEventMaskBit(kCGEventLeftMouseDragged) |
                        CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventRightMouseUp) | CGEventMaskBit(kCGEventRightMouseDragged) |
                        CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp) | CGEventMaskBit(kCGEventOtherMouseDragged) |
-                       CGEventMaskBit(kCGEventScrollWheel) | CGEventMaskBit(kCGEventMouseMoved);
+                       CGEventMaskBit(kCGEventScrollWheel) | CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(NX_SYSDEFINED);
     tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, tapCallback, nullptr);
     if (!tap) { log(LogLevel::Err, "could not create the key event tap: allow hyprmac in Privacy & Security > Accessibility and Input Monitoring"); return; }
     CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(nullptr, tap, 0);
@@ -932,6 +964,22 @@ bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
     return m_wm->handleKey(mods, name, type == kCGEventKeyDown, repeat, us);
 }
 
+// Volume, brightness and play keys come as another kind of event. macOS keeps those whose bind does the same.
+bool MacBackend::onMediaKey(CGEventRef ev) {
+    NSEvent* e = m_wm ? [NSEvent eventWithCGEvent:ev] : nil;
+    if (e.type != NSEventTypeSystemDefined || e.subtype != 8) return false;
+    static const std::map<int, const char*> NAMES = {
+        {NX_KEYTYPE_SOUND_UP, "xf86audioraisevolume"}, {NX_KEYTYPE_SOUND_DOWN, "xf86audiolowervolume"}, {NX_KEYTYPE_MUTE, "xf86audiomute"},
+        {NX_KEYTYPE_BRIGHTNESS_UP, "xf86monbrightnessup"}, {NX_KEYTYPE_BRIGHTNESS_DOWN, "xf86monbrightnessdown"}, {NX_KEYTYPE_PLAY, "xf86audioplay"},
+        {NX_KEYTYPE_NEXT, "xf86audionext"}, {NX_KEYTYPE_FAST, "xf86audionext"}, {NX_KEYTYPE_PREVIOUS, "xf86audioprev"}, {NX_KEYTYPE_REWIND, "xf86audioprev"},
+        {NX_KEYTYPE_ILLUMINATION_UP, "xf86kbdbrightnessup"}, {NX_KEYTYPE_ILLUMINATION_DOWN, "xf86kbdbrightnessdown"}, {NX_KEYTYPE_EJECT, "xf86eject"}};
+    const auto it = NAMES.find((int)((e.data1 & 0xFFFF0000) >> 16));
+    if (it == NAMES.end() || (ownWindowHasKeys && ownWindowHasKeys())) return false;
+    const uint32_t mods = modsFrom(CGEventGetFlags(ev));
+    if (m_wm->mediaKeyIsSystems(mods & ~(uint32_t)MOD_CAPS, it->second)) return false;
+    return m_wm->handleKey(mods, it->second, ((e.data1 >> 8) & 0xFF) == NX_KEYDOWN, e.data1 & 1);
+}
+
 CGEventFlags MacBackend::flagsFor(uint32_t mods) const {
     const std::string super = m_cfg.getStr("hyprmac:super_key");
     CGEventFlags f = 0;
@@ -1003,12 +1051,52 @@ void MacBackend::watchConfig() {
 }
 
 // ------------------------------------------------------------------ hyprmac's own hyprctl commands
+// hyprctl mac brightness [get|N%|N%+|N%-], mac lock, mac media [play|next|previous]: what src/linux needs and a shell can't do.
+static std::string macCommand(const std::vector<std::string>& p) {
+    const std::string what = p.size() > 1 ? p[1] : "", arg = p.size() > 2 ? p[2] : "";
+    if (what == "lock") {
+        static auto lock = (int (*)())dlsym(dlopen("/System/Library/PrivateFrameworks/login.framework/login", RTLD_LAZY), "SACLockScreenImmediate");
+        if (!lock) return "this macOS has no way to lock the screen from here";
+        lock();
+        return "ok";
+    }
+    if (what == "media") {
+        const int key = arg == "play" ? NX_KEYTYPE_PLAY : arg == "next" ? NX_KEYTYPE_NEXT : arg == "previous" ? NX_KEYTYPE_PREVIOUS : -1;
+        if (key < 0) return "mac media: play, next or previous";
+        for (int state : {NX_KEYDOWN, NX_KEYUP}) {
+            NSEvent* e = [NSEvent otherEventWithType:NSEventTypeSystemDefined location:NSZeroPoint modifierFlags:(NSUInteger)(state << 8) timestamp:0 windowNumber:0 context:nil subtype:8 data1:(key << 16) | (state << 8) data2:-1];
+            CGEventRef ev = e.CGEvent;
+            if (!ev) return "could not send the key";
+            CGEventSetIntegerValueField(ev, kCGEventSourceUserData, OWN_EVENT);
+            CGEventPost(kCGSessionEventTap, ev);
+        }
+        return "ok";
+    }
+    if (what == "brightness") {
+        static void* lib = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY);
+        static auto get = (int (*)(CGDirectDisplayID, float*))dlsym(lib, "DisplayServicesGetBrightness");
+        static auto set = (int (*)(CGDirectDisplayID, float))dlsym(lib, "DisplayServicesSetBrightness");
+        CGDirectDisplayID on[16], display = CGMainDisplayID();
+        uint32_t n = 0;
+        CGGetActiveDisplayList(16, on, &n);
+        for (uint32_t i = 0; i < n; ++i) if (CGDisplayIsBuiltin(on[i])) display = on[i];
+        float now = 0;
+        if (!get || !set || get(display, &now) != 0) return "macOS can't set the brightness of this display";
+        if (arg.empty() || arg == "get") return std::format("{:.0f}", now * 100);
+        const float v = (float)std::atof(arg.c_str()) / 100;
+        const float to = arg.ends_with("+") ? now + v : arg.ends_with("-") ? now - v : v;
+        return set(display, std::clamp(to, 0.01f, 1.f)) == 0 ? "ok" : "macOS can't set the brightness of this display";
+    }
+    return "mac: brightness, lock or media";
+}
+
 std::string MacBackend::platformCommand(const std::string& req) {
     auto parts = splitArgs(req, ' ');
     if (parts[0] == "animstats")
         return std::format("{{\"method\": \"{}\", \"dockPayload\": {}, \"accessibility\": {}, \"last\": {}, \"summary\": {}, \"log\": \"{}\"}}", method(),
                            m_sa.available(true) ? "true" : "false", m_mover.statsJson(), m_anim.lastJson(), m_anim.summary(), m_anim.logPath());
     if (parts[0] == "settings") { openSettings(); return "ok"; }
+    if (parts[0] == "mac") return macCommand(parts);
     if (parts[0] == "animtest") {
         // hyprctl animtest [ax|live|snapshot] [N]: retile the focused workspace N times with one method
         std::string m = parts.size() > 1 ? parts[1] : method();

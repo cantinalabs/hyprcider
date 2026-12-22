@@ -252,7 +252,8 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
     const std::string noWindow = "Window not found";
     const auto words = splitArgs(arg, ' ');
 
-    if (name == "exec" || name == "execr") { m_backend.exec(arg, m_cfg.env()); return "ok"; }
+    if (name == "exec") return execute(arg);
+    if (name == "execr") { m_backend.exec(arg, m_cfg.env()); return "ok"; }
     if (name == "exit") { m_backend.quit(); return "ok"; }
     if (name == "reload") { m_reloadPending = true; return "ok"; }
     if (name == "submap") return setSubmap(arg);

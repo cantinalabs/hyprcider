@@ -188,9 +188,11 @@ void WindowManager::applyRules(Window& w) {
     applyDynamicRules(w);
     std::string size, move, group;
     bool center = false;
-    for (auto& r : m_cfg.windowRules()) {
-        if (!matchRule(r, w)) continue;
-        for (auto& [name, val] : r.effects) {
+    std::vector<const std::vector<std::pair<std::string, std::string>>*> all;
+    for (auto& r : m_cfg.windowRules()) if (matchRule(r, w)) all.push_back(&r.effects);
+    all.push_back(&w.props); // from `exec = [float] kitty`
+    for (auto* effects : all) {
+        for (auto& [name, val] : *effects) {
             const std::string eff = plainName(name);
             const auto args = splitArgs(val, ' ');
             if (eff == "float") w.floating = on(val);

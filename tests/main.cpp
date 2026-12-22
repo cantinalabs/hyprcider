@@ -122,7 +122,8 @@ struct FakeBackend : IBackend {
     void showBorders(const std::vector<Border>& b, const AnimationSpec&) override { borders = b; }
     void notify(const std::string& t, int) override { notes.push_back(t); }
     void hideWindow(WindowID id, const Monitor&) override { hidden.push_back(id); }
-    void exec(const std::string& c, const std::vector<std::pair<std::string, std::string>>&) override { execs.push_back(c); }
+    Started exec(const std::string& c, const std::vector<std::pair<std::string, std::string>>&) override { execs.push_back(c); return {.pid = 0, .app = c.substr(0, c.find(' ')), .at = 0}; }
+    bool startedBy(const Started& s, const Window& w) override { return s.app == w.bundleID; }
     std::vector<std::function<void()>> timers;
     std::vector<std::pair<pid_t, int>> signals;
     std::vector<std::string> sent;
@@ -1769,7 +1770,51 @@ rule = hl.window_rule({ match = { class = "gamma" }, float = true, enabled = fal
     CHECK(bad.c.errors()[0].find(":1:") != std::string::npos && bad.c.errors()[2].find(":3:") != std::string::npos);
 }
 
+static void testExec() {
+    CHECK(parseExec("[workspace 2 silent; float] kitty -e top").cmd == "kitty -e top");
+    CHECK(parseExec("[workspace 2 silent; float] kitty").rules.size() == 2);
+    CHECK(parseExec("[ -f /x ] && kitty").cmd == "[ -f /x ] && kitty");
+    CHECK(withoutLauncher("uwsm app -- firefox --new") == "firefox --new");
+    CHECK(withoutLauncher("uwsm app -s b -- firefox") == "firefox");
+    CHECK(withoutLauncher("uwsm stop") == "uwsm stop");
+    CHECK(withoutLauncher("kitty -- x") == "kitty -- x");
+    CHECK(isMediaTool("wpctl set-volume X 5%+") && isMediaTool("uwsm app -- /usr/bin/playerctl next") && !isMediaTool("kitty"));
+
+    Rig r("exec-once = [float; size 300 200] calc\nexec-once = [float] waybar\nworkspace = 5, on-created-empty:[float] pad\n"
+          "bind = , XF86AudioMute, exec, wpctl set-mute X toggle\nbind = SUPER, XF86AudioMute, exec, wpctl set-mute Y toggle\nbind = , XF86AudioNext, exec, kitty\n");
+    r.wm.startup();
+    CHECK(r.be.execs.size() == 1 && r.be.execs[0] == "calc"); // waybar is Linux's, rules or not
+    r.open(1, "other");
+    r.open(2, "calc");
+    r.open(3, "calc"); // the rules were for the first
+    CHECK(!r.w(1).floating && r.w(2).floating && !r.w(3).floating);
+    CHECK(r.w(2).floatBox.w == 300 && r.w(2).floatBox.h == 200);
+    CHECK(r.d("exec", "[workspace 3 silent; no_anim on; tag +mine] term") == "ok");
+    r.open(4, "term");
+    CHECK(r.w(4).workspace == 3 && r.active() == 1 && r.w(4).noAnim && r.w(4).tags.contains("mine"));
+    r.d("workspace", "5");
+    r.open(5, "pad");
+    CHECK(r.be.execs.back() == "pad" && r.w(5).workspace == 5 && r.w(5).floating);
+    CHECK(r.d("execr", "[float] x") == "ok" && r.be.execs.back() == "[float] x");
+    CHECK(r.wm.mediaKeyIsSystems(0, "xf86audiomute"));            // macOS does the same
+    CHECK(!r.wm.mediaKeyIsSystems(MOD_SUPER, "xf86audiomute"));   // not with SUPER
+    CHECK(!r.wm.mediaKeyIsSystems(0, "xf86audionext"));           // bound to something else
+    CHECK(r.wm.mediaKeyIsSystems(0, "xf86audioraisevolume"));     // not bound
+
+    Rig l("hl.on('hyprland.start', function() hl.exec_cmd('calc', { float = true, workspace = '2 silent' }) hl.exec_cmd('waybar') end)\n"
+          "hl.bind('XF86AudioMute', hl.dsp.exec_cmd('wpctl set-mute X toggle'))\nhl.bind('SUPER + T', hl.dsp.exec_cmd('term', { float = true }))\n", 1, "hyprland.lua");
+    CHECK(l.c.errors().empty());
+    l.wm.startup();
+    CHECK(l.be.execs.size() == 1 && l.be.execs[0] == "calc");
+    l.open(1, "calc");
+    CHECK(l.w(1).floating && l.w(1).workspace == 2);
+    CHECK(l.wm.handleKey(MOD_SUPER, "t", true, false) && l.be.execs.back() == "term");
+    l.open(2, "term");
+    CHECK(l.w(2).floating && l.wm.mediaKeyIsSystems(0, "xf86audiomute"));
+}
+
 int main(int argc, char** argv) {
+    testExec();
     testScrolling();
     testMonocle();
     testLayoutMessages();

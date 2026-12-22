@@ -701,7 +701,7 @@ static const char* LINUX_ONLY[] = {
     "hyprpolkitagent", "lxpolkit", "xdg-desktop-portal-hyprland", "hyprpm", "nwg-dock-hyprland", "walker", "anyrun"};
 
 std::string linuxOnlyReason(const std::string& cmdIn) {
-    std::string cmd = trim(cmdIn), reason;
+    std::string cmd = withoutLauncher(parseExec(cmdIn).cmd), reason;
     // look at the first real program, past env assignments and launch wrappers
     auto words = splitArgs(cmd, ' ');
     for (auto& w : words) {

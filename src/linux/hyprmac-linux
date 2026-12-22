@@ -1,0 +1,291 @@
+#!/bin/sh
+# Stand-ins for the Linux programs Hyprland configs call from their keybindings.
+# One script under many names (see CMakeLists.txt). hyprmac puts them last on the
+# PATH of what it starts, so the real program is used wherever it is installed.
+me=${0##*/}
+fail() { echo "$me: $*" >&2; exit 1; }
+note() { hyprctl -q notify 1 "${2:-4000}" 0 "$1"; }
+has() { for a in $words; do [ "$a" = "$1" ] && return 0; done; return 1; }
+
+pictures() { d=${XDG_SCREENSHOTS_DIR:-${XDG_PICTURES_DIR:-$HOME/Pictures}}; mkdir -p "$d" && echo "$d"; }
+stamp() { date +%Y%m%d_%Hh%Mm%Ss; }
+
+# copy_file FILE: a picture goes to the clipboard as a picture, anything else as text
+copy_file() {
+    case $(head -c 8 "$1" | od -An -tx1 | tr -d ' \n') in
+        89504e470d0a1a0a) kind='«class PNGf»' ;;
+        ffd8ff*) kind='JPEG picture' ;;
+        *) pbcopy < "$1"; return ;;
+    esac
+    osascript -e 'on run argv' -e "set the clipboard to (read (POSIX file (item 1 of argv)) as $kind)" -e 'end run' "$1" > /dev/null
+}
+
+# capture HOW FILE: region, window, screen or X,Y,W,H. Fails when it was called off.
+capture() {
+    case $1 in
+        region) screencapture -i -x "$2" ;;
+        window) screencapture -i -w -o -x "$2" ;;
+        active)
+            id=$(hyprctl activewindow -j | sed -n 's/.*"address": *"0x\([0-9a-f]*\)".*/\1/p' | head -1)
+            [ -n "$id" ] || fail "no window is focused"
+            screencapture -x -o -l "$(printf %d "0x$id")" "$2" ;;
+        screen) screencapture -x "$2" ;;
+        *) screencapture -x -R "$1" "$2" ;;
+    esac
+    [ -s "$2" ]
+}
+
+# percent STEP NOW: what "5%+", "+5%", "5%-", "40%" or "0.4" make of NOW
+percent() {
+    awk -v s="$1" -v now="$2" 'BEGIN {
+        n = s; gsub(/[^0-9.]/, "", n); v = n + 0
+        if (s !~ /%/ && v <= 1.5) v *= 100
+        if (s ~ /\+/) v = now + v; else if (s ~ /-/) v = now - v
+        printf "%d", (v < 0 ? 0 : v > 100 ? 100 : v) + 0.5 }'
+}
+out_volume() { osascript -e 'output volume of (get volume settings)' | sed 's/missing value/100/'; }
+in_volume() { osascript -e 'input volume of (get volume settings)'; }
+out_muted() { [ "$(osascript -e 'output muted of (get volume settings)')" = true ]; }
+mic=${TMPDIR:-/tmp}/hyprmac-mic-volume
+# set_volume out|in STEP
+set_volume() {
+    if [ "$1" = in ]; then osascript -e "set volume input volume $(percent "$2" "$(in_volume)")"
+    else osascript -e "set volume output volume $(percent "$2" "$(out_volume)")"; fi
+}
+# set_mute out|in toggle|1|0. A Mac's microphone has no mute, so its volume goes to 0 and back.
+set_mute() {
+    if [ "$1" = in ]; then
+        now=$(in_volume); [ "$now" -eq 0 ] && was=1 || was=0
+        case $2 in toggle) want=$((1 - was)) ;; 1 | true | yes) want=1 ;; *) want=0 ;; esac
+        [ "$want" = "$was" ] && return
+        if [ "$want" = 1 ]; then echo "$now" > "$mic"; osascript -e 'set volume input volume 0'
+        else osascript -e "set volume input volume $(cat "$mic" 2> /dev/null || echo 75)"; fi
+        return
+    fi
+    case $2 in
+        toggle) if out_muted; then want=false; else want=true; fi ;;
+        1 | true | yes) want=true ;;
+        *) want=false ;;
+    esac
+    osascript -e "set volume output muted $want"
+}
+side() { case $1 in *SOURCE* | *source* | *Capture* | *Mic*) echo in ;; *) echo out ;; esac; }
+
+# brightness ACTION...: brightnessctl's words
+brightness() {
+    action=; step=
+    for a; do case $a in -*[a-z]*) ;; set | s | get | g | max | m | info | i) action=$a ;; *) step=$a ;; esac; done
+    case $action in
+        set | s) case $step in *%*) ;; *) step=$(echo "$step" | awk '{ n = $0; gsub(/[^0-9.]/, "", n); s = $0; gsub(/[0-9.]/, "", s); print n "%" s }') ;; esac
+            case $step in +*) step=${step#+}+ ;; -*) step=${step#-}- ;; esac
+            r=$(hyprctl mac brightness "$step"); [ "$r" = ok ] || fail "$r" ;;
+        max | m) echo 100 ;;
+        *) hyprctl mac brightness get ;;
+    esac
+}
+
+launcher() { open -b com.apple.apps.launcher 2> /dev/null || open -b com.apple.launchpad.launcher; }
+# menu PROMPT: pick one of the lines on stdin
+menu() {
+    items=$(cat); [ -n "$items" ] || exit 1
+    r=$(osascript -e 'on run argv' -e 'activate' -e 'set r to choose from list (paragraphs of (item 1 of argv)) with prompt (item 2 of argv) with title "hyprmac"' \
+        -e 'if r is false then return ""' -e 'return item 1 of r' -e 'end run' "$items" "${1:-Choose:}")
+    [ -n "$r" ] || exit 1
+    printf '%s\n' "$r"
+}
+
+words=$*
+case $me in
+    slurp) echo interactive ;; # grim then asks for the region itself
+    grim)
+        how=screen; file=
+        while [ $# -gt 0 ]; do
+            case $1 in
+                -g) if [ "$2" = interactive ]; then how=region; else how=$(echo "$2" | sed 's/[ x]/,/g'); fi; [ -n "$2" ] || exit 1; shift ;;
+                -o | -s | -t | -q | -l | -w | -T) shift ;;
+                -) file=- ;;
+                -*) ;;
+                *) file=$1 ;;
+            esac
+            shift
+        done
+        [ -n "$file" ] || file=${GRIM_DEFAULT_DIR:-$(pictures)}/$(stamp)_grim.png
+        if [ "$file" = - ]; then
+            t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT
+            capture "$how" "$t/shot.png" || exit 1
+            cat "$t/shot.png"
+        else capture "$how" "$file" || exit 1; fi ;;
+    hyprshot | grimblast)
+        how=region; dir=; file=; copy=1; save=1; quiet=; edit=; raw=
+        if [ "$me" = hyprshot ]; then
+            while [ $# -gt 0 ]; do
+                case $1 in
+                    -m | --mode) case $2 in region) how=region ;; window) [ "$how" = active ] || how=window ;; output) how=screen ;; active) [ "$how" = window ] || [ "$how" = region ] && how=active ;; esac; shift ;;
+                    -o | --output-folder) dir=$2; shift ;;
+                    -f | --filename) file=$2; shift ;;
+                    -t | --notif-timeout | -D | --delay) shift ;;
+                    -s | --silent) quiet=1 ;;
+                    -r | --raw) raw=1; copy=; save= ;;
+                    --clipboard-only) save= ;;
+                esac
+                shift
+            done
+            case " $words " in *" active "*output* | *output*" active "*) how=screen ;; esac
+            dir=${dir:-${HYPRSHOT_DIR:-$(pictures)}}; file=$dir/${file:-$(stamp)_hyprshot.png}
+        else
+            quiet=1
+            while [ $# -gt 0 ]; do
+                case $1 in
+                    -n | --notify) quiet= ;;
+                    -w | --wait | -s | --scale | -t | --filetype) shift ;;
+                    -*[a-z]*) ;;
+                    *) break ;;
+                esac
+                shift
+            done
+            case $1 in copy) save= ;; save) copy= ;; copysave) ;; edit) copy=; edit=1; save= ;; *) fail "copy, save, copysave or edit" ;; esac
+            case ${2:-screen} in active) how=active ;; area) how=region ;; *) how=screen ;; esac
+            file=${3:-$(pictures)/$(stamp)_grimblast.png}
+            [ "$file" = - ] && { raw=1; copy=; save=; }
+        fi
+        t=$(mktemp -d); shot=$t/shot.png
+        capture "$how" "$shot" || { rm -rf "$t"; exit 1; }
+        [ -n "$raw" ] && cat "$shot"
+        [ -n "$copy" ] && copy_file "$shot"
+        if [ -n "$edit" ]; then open -a Preview "$shot"; exit; fi # Preview still needs the file
+        [ -n "$save" ] && { mkdir -p "$(dirname "$file")"; cp "$shot" "$file" || fail "could not write $file"; [ "$me" = grimblast ] && echo "$file"; }
+        rm -rf "$t"
+        [ -n "$quiet" ] || if [ -n "$save" ]; then note "Screenshot saved to $file"; else note "Screenshot copied to the clipboard"; fi ;;
+    swappy | satty)
+        file=
+        while [ $# -gt 0 ]; do case $1 in -f | --filename) file=$2; shift ;; esac; shift; done
+        [ -n "$file" ] || fail "-f FILE is needed"
+        if [ "$file" = - ]; then file=$(mktemp -d)/screenshot.png; cat > "$file"; fi
+        open -a Preview "$file" ;;
+    hyprpicker)
+        rgb=$(osascript -e 'activate' -e 'choose color' 2> /dev/null) || exit 1
+        hex=$(echo "$rgb" | awk -F', *' '{ printf "#%02X%02X%02X", $1 / 257, $2 / 257, $3 / 257 }')
+        echo "$hex"
+        { has -a || has --autocopy; } && printf %s "$hex" | pbcopy ;;
+    wl-copy)
+        text=; some=
+        while [ $# -gt 0 ]; do
+            case $1 in
+                -c | --clear) pbcopy < /dev/null; exit ;;
+                -t | --type | -s | --seat) shift ;;
+                --) shift; [ $# -gt 0 ] && { text=$*; some=1; }; break ;;
+                -*) ;;
+                *) text=$*; some=1; break ;;
+            esac
+            shift
+        done
+        if [ -n "$some" ]; then printf %s "$text" | pbcopy; exit; fi
+        t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT
+        cat > "$t/data"
+        { has -n || has --trim-newline; } && { printf %s "$(cat "$t/data")" | pbcopy; exit; }
+        copy_file "$t/data" ;;
+    wl-paste)
+        { has -w || has --watch; } && fail "--watch has no counterpart on macOS"
+        if has -l || has --list-types; then
+            i=$(osascript -e 'clipboard info')
+            case $i in *PNGf* | *TIFF*) echo image/png ;; esac
+            case $i in *string* | *utf8* | *text*) echo text/plain ;; esac
+            exit
+        fi
+        case $words in *image*)
+            t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT
+            osascript -e 'on run argv' -e 'set d to the clipboard as «class PNGf»' -e 'set f to open for access (POSIX file (item 1 of argv)) with write permission' \
+                -e 'write d to f' -e 'close access f' -e 'end run' "$t/p.png" > /dev/null 2>&1 || fail "no picture on the clipboard"
+            cat "$t/p.png"; exit ;;
+        esac
+        pbpaste ;;
+    xdg-open | gio-open) exec open "$@" ;;
+    notify-send)
+        ms=5000; title=; body=
+        while [ $# -gt 0 ]; do
+            case $1 in
+                -t | --expire-time) ms=$2; shift ;;
+                --expire-time=*) ms=${1#*=} ;;
+                -u | -i | -a | -h | -c | -r | -A | -n | --urgency | --icon | --app-name | --hint | --category | --replace-id) shift ;;
+                --) ;;
+                -*) ;;
+                *) if [ -z "$title" ]; then title=$1; else body=$1; fi ;;
+            esac
+            shift
+        done
+        [ -n "$title" ] || fail "no summary"
+        note "$title${body:+: $body}" "$ms" ;;
+    wpctl)
+        while [ "${2#-}" != "${2:-}" ]; do c=$1; case $2 in -l | --limit) shift 3 ;; *) shift 2 ;; esac; set -- "$c" "$@"; done
+        case $1 in
+            set-volume) set_volume "$(side "$2")" "$3" ;;
+            set-mute) set_mute "$(side "$2")" "$3" ;;
+            get-volume)
+                if [ "$(side "$2")" = in ]; then v=$(in_volume); [ "$v" -eq 0 ] && m=' [MUTED]' || m=
+                else v=$(out_volume); out_muted && m=' [MUTED]' || m=; fi
+                echo "$v" | LC_ALL=C awk -v m="$m" '{ printf "Volume: %.2f%s\n", $1 / 100, m }' ;;
+            *) fail "$1 has no counterpart on macOS" ;;
+        esac ;;
+    pactl)
+        case $1 in
+            set-sink-volume) set_volume out "$3" ;;
+            set-source-volume) set_volume in "$3" ;;
+            set-sink-mute) set_mute out "$3" ;;
+            set-source-mute) set_mute in "$3" ;;
+            get-sink-volume) v=$(out_volume); echo "Volume: front-left: $((v * 65536 / 100)) / $v% / 0.00 dB" ;;
+            get-sink-mute) if out_muted; then echo "Mute: yes"; else echo "Mute: no"; fi ;;
+            get-source-mute) if [ "$(in_volume)" -eq 0 ]; then echo "Mute: yes"; else echo "Mute: no"; fi ;;
+            *) fail "$1 has no counterpart on macOS" ;;
+        esac ;;
+    pamixer)
+        s=out; todo=
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --default-source) s=in ;;
+                -i | --increase) todo="+$2%"; shift ;;
+                -d | --decrease) todo="-$2%"; shift ;;
+                --set-volume) todo="$2%"; shift ;;
+                -t | --toggle-mute) todo=toggle ;;
+                -m | --mute) todo=1 ;;
+                -u | --unmute) todo=0 ;;
+                --get-volume) if [ $s = in ]; then in_volume; else out_volume; fi ;;
+                --get-mute) if out_muted; then echo true; else echo false; fi ;;
+            esac
+            shift
+        done
+        case $todo in '') ;; *%) set_volume $s "$todo" ;; *) set_mute $s "$todo" ;; esac ;;
+    amixer)
+        s=$(side "$words")
+        for a; do case $a in *%*) set_volume "$s" "$a" ;; toggle) set_mute "$s" toggle ;; mute) set_mute "$s" 1 ;; unmute) set_mute "$s" 0 ;; esac; done ;;
+    brightnessctl) brightness "$@" ;;
+    light)
+        case $1 in -A) brightness set "$2%+" ;; -U) brightness set "$2%-" ;; -S) brightness set "$2%" ;; *) brightness get ;; esac ;;
+    playerctl)
+        for a; do
+            case $a in
+                play-pause | play | pause | stop) hyprctl -q mac media play; exit ;;
+                next | previous) hyprctl -q mac media "$a"; exit ;;
+                status | metadata | position | volume) echo "No players found" >&2; exit 1 ;; # macOS doesn't tell
+            esac
+        done ;;
+    hyprlock | swaylock | gtklock | waylock) r=$(hyprctl mac lock); [ "$r" = ok ] || fail "$r" ;;
+    loginctl) case $1 in lock-session | lock-sessions) r=$(hyprctl mac lock); [ "$r" = ok ] || fail "$r" ;; *) fail "$1 has no counterpart on macOS" ;; esac ;;
+    systemctl)
+        for a; do
+            case $a in
+                suspend | hibernate | hybrid-sleep | suspend-then-hibernate) exec pmset sleepnow ;;
+                poweroff) exec osascript -e 'tell application "System Events" to shut down' ;;
+                reboot) exec osascript -e 'tell application "System Events" to restart' ;;
+            esac
+        done
+        fail "macOS has no systemd" ;;
+    pidof) shift $(($# - 1)); exec pgrep -x "$1" ;;
+    rofi | wofi | fuzzel | tofi | bemenu | dmenu | walker | anyrun)
+        case "$me $words" in *dmenu* | bemenu*)
+            p=
+            while [ $# -gt 0 ]; do case $1 in -p | --prompt) p=$2; shift ;; esac; shift; done
+            menu "$p" ;;
+        *) launcher ;;
+        esac ;;
+    *) fail "has no counterpart on macOS" ;;
+esac

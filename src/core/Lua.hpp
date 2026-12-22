@@ -57,6 +57,7 @@ std::optional<std::string> optSelector(lua_State* L, int t, const char* k, std::
 
 void registerDispatchers(lua_State* L);   // puts "dsp" in the table on top
 void registerObjects(lua_State* L);       // hl.get_*, on, timer, notification, ... likewise
+std::string execRules(lua_State* L, int idx); // "[float on; size 800 600] " from a table
 bool isDispatcher(lua_State* L, int idx, std::string& name, std::string& arg); // made by hl.dsp
 int  pushResult(lua_State* L, const std::string& reply);                       // { ok = ... }
 void pushNamedStub(lua_State* L, const std::string& name);

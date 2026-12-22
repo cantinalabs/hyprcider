@@ -35,7 +35,9 @@ class MacBackend final : public IBackend {
     void closeWindow(WindowID id) override;
     void hideWindow(WindowID id, const Monitor& m) override;
     void slideOut(WindowID id, const Monitor& m, const Box& to, const AnimationSpec& spec) override;
-    void exec(const std::string& cmd, const std::vector<std::pair<std::string, std::string>>& env) override;
+    Started exec(const std::string& cmd, const std::vector<std::pair<std::string, std::string>>& env) override;
+    bool startedBy(const Started& what, const Window& w) override;
+    bool onMediaKey(CGEventRef ev);
     void warpCursor(double x, double y) override;
     std::pair<double, double> cursorPos() override;
     std::optional<WindowID> windowAt(double x, double y) override;
