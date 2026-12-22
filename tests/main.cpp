@@ -1420,7 +1420,151 @@ exec-shutdown = bye
     CHECK(err("windowrule = noblur, class:a") == 0);
 }
 
+static bool at(const Window& w, double x, double y, double ww, double h) { return w.target.near(Box{x, y, ww, h}, 1.5); }
+
+static void testScrolling() {
+    Rig r("general:layout = scrolling\nworkspace = 3, layout:master, layoutopt:orientation:right\nworkspace = 4, layoutopt:direction:down\nwindowrule = scrolling_width 0.8, match:class wide\n");
+    CHECK(r.c.errors().empty());
+    r.open(1);
+    CHECK(at(r.w(1), 0, 0, 1000, 800)); // alone it has the whole screen
+    r.open(2);
+    CHECK(at(r.w(1), 0, 0, 500, 800) && at(r.w(2), 500, 0, 500, 800));
+    r.open(3);
+    CHECK(at(r.w(2), 0, 0, 500, 800) && at(r.w(3), 500, 0, 500, 800) && r.w(1).away);
+    CHECK(r.w(1).target.right() <= 2); // just past the edge, not over there somewhere
+    r.d("movefocus", "l");
+    CHECK(r.f() == 2 && r.w(1).away); // still in view: nothing moves
+    r.d("movefocus", "l");
+    CHECK(r.f() == 1 && at(r.w(1), 0, 0, 500, 800) && r.w(3).away && !r.w(1).away);
+    r.d("movefocus", "l"); // round to the other end
+    CHECK(r.f() == 3 && at(r.w(3), 500, 0, 500, 800));
+    CHECK(r.d("layoutmsg", "focus r") == "ok" && r.f() == 1);
+    CHECK(r.d("layoutmsg", "colresize +conf") == "ok" && at(r.w(1), 0, 0, 667, 800));
+    CHECK(r.d("layoutmsg", "colresize 0.5") == "ok" && at(r.w(1), 0, 0, 500, 800));
+    // into the next column, and out again
+    r.be.cursor = {100, 700};
+    r.d("movewindow", "r");
+    CHECK(at(r.w(2), 0, 0, 500, 400) && at(r.w(1), 0, 400, 500, 400) && at(r.w(3), 500, 0, 500, 800));
+    r.d("movewindow", "u");
+    CHECK(at(r.w(1), 0, 0, 500, 400));
+    r.d("resizeactive", "0 80");
+    CHECK(at(r.w(1), 0, 0, 500, 480) && at(r.w(2), 0, 480, 500, 320));
+    CHECK(r.d("layoutmsg", "promote") == "ok" && at(r.w(2), 0, 0, 500, 800) && at(r.w(1), 500, 0, 500, 800) && r.w(3).away);
+    CHECK(r.d("layoutmsg", "swapcol l") == "ok" && at(r.w(1), 0, 0, 500, 800) && at(r.w(2), 500, 0, 500, 800));
+    CHECK(r.d("layoutmsg", "fit all") == "ok" && at(r.w(1), 0, 0, 333, 800) && at(r.w(3), 667, 0, 333, 800));
+    CHECK(r.d("layoutmsg", "consume") == "ok" && at(r.w(2), 167, 400, 333, 400));
+    CHECK(r.d("layoutmsg", "expel") == "ok");
+    CHECK(r.d("layoutmsg", "nonsense") != "ok");
+    r.d("layoutmsg", "colresize all 0.5");
+    // closing makes the others close up
+    r.wm.windowClosed(3);
+    CHECK(!r.w(1).away && !r.w(2).away);
+    r.open(9, "wide");
+    CHECK(std::abs(r.w(9).target.w - 800) < 2 && r.w(9).target.right() <= 1001);
+    // an app that won't get small gets a wider column rather than overlapping
+    r.wm.windowClosed(9);
+    r.d("focuswindow", "address:0x1");
+    r.wm.windowRefused(1, 700, 0);
+    CHECK(std::abs(r.w(1).target.w - 700) < 2 && (r.w(2).away || r.w(2).target.x >= r.w(1).target.right() - 1 || r.w(2).target.right() <= r.w(1).target.x + 1));
+
+    // each workspace has its layout
+    r.d("workspace", "3");
+    r.open(11); r.open(12);
+    CHECK(at(r.w(11), 450, 0, 550, 800) && at(r.w(12), 0, 0, 450, 800));
+    r.d("workspace", "4");
+    r.open(21); r.open(22); r.open(23);
+    CHECK(at(r.w(22), 0, 0, 1000, 400) && at(r.w(23), 0, 400, 1000, 400) && r.w(21).away);
+    // changing the layout takes the windows along
+    r.c.keyword("general:layout", "dwindle");
+    r.wm.retileAll();
+    CHECK(!r.w(21).away && r.w(21).target.w * r.w(21).target.h + r.w(22).target.w * r.w(22).target.h + r.w(23).target.w * r.w(23).target.h > 799000);
+
+    // with a monitor beside this one a column that reaches over the edge is cut off there
+    Rig two("general:layout = scrolling\nscrolling:column_width = 0.6\n", 2);
+    two.open(1); two.open(2);
+    CHECK(at(two.w(2), 400, 0, 600, 800) && at(two.w(1), -200, 0, 600, 800)); // nothing on the left: it may hang out
+    two.d("focuswindow", "address:0x1");
+    CHECK(at(two.w(1), 0, 0, 600, 800) && at(two.w(2), 600, 0, 400, 800)); // the other monitor is on the right
+    two.open(3); two.d("focuswindow", "address:0x1");
+    for (WindowID id : {1, 2, 3}) CHECK(two.w(id).away || two.w(id).target.right() <= 1001);
+    CHECK(two.w(2).away || two.w(3).away);
+    two.d("movefocus", "l");
+    CHECK(two.w(two.f()).workspace == two.w(1).workspace);
+}
+
+static void testMonocle() {
+    Rig r("general:layout = monocle\nworkspace = w[tv1], gapsout:20\n");
+    r.open(1); r.open(2); r.open(3);
+    for (WindowID id : {1, 2, 3}) CHECK(at(r.w(id), 20, 20, 960, 760));
+    CHECK(r.d("layoutmsg", "cyclenext") == "ok" && r.f() == 1);
+    CHECK(r.d("layoutmsg", "cycleprev") == "ok" && r.f() == 3);
+    CHECK(r.d("cyclenext", "prev tiled") == "ok" && r.f() == 2);
+    r.d("movewindow", "l");
+    CHECK(at(r.w(2), 20, 20, 960, 760));
+    CHECK(r.d("layoutmsg", "mfact 1") != "ok");
+}
+
+static void testLayoutMessages() {
+    Rig r("");
+    CHECK(r.d("layoutmsg", "preselect") != "ok");
+    r.open(1);
+    r.d("layoutmsg", "preselect u");
+    r.open(2);
+    CHECK(at(r.w(2), 0, 0, 1000, 400) && at(r.w(1), 0, 400, 1000, 400));
+    r.open(3); // back to normal
+    CHECK(at(r.w(2), 0, 0, 500, 400) && at(r.w(3), 500, 0, 500, 400));
+    CHECK(r.d("splitratio", "+0.2") == "ok" && at(r.w(2), 0, 0, 600, 400));
+    CHECK(r.d("splitratio", "exact 1") == "ok" && at(r.w(2), 0, 0, 500, 400));
+    CHECK(r.d("layoutmsg", "splitratio 0.5 exact") == "ok" && at(r.w(2), 0, 0, 250, 400));
+    CHECK(r.d("layoutmsg", "splitratio x") != "ok");
+    r.d("splitratio", "exact 1");
+    CHECK(r.d("layoutmsg", "rotatesplit") == "ok" && at(r.w(2), 0, 0, 1000, 200) && at(r.w(3), 0, 200, 1000, 200));
+    CHECK(r.d("layoutmsg", "rotatesplit -90") == "ok" && at(r.w(2), 0, 0, 500, 400));
+    CHECK(r.d("layoutmsg", "movetoroot") == "ok" && r.w(3).target.w * r.w(3).target.h > 390000);
+    Rig s("dwindle:smart_split = true\n");
+    s.open(1);
+    s.be.cursor = {500, 20};
+    s.open(2);
+    CHECK(at(s.w(2), 0, 0, 1000, 400));
+    Rig a("layout:single_window_aspect_ratio = 1 1\n");
+    a.open(1);
+    CHECK(at(a.w(1), 100, 0, 800, 800) || a.w(1).target.w == 1000); // 10% on each side is just the tolerance
+    a.c.keyword("layout:single_window_aspect_ratio", "3 4");
+    a.wm.retileAll();
+    CHECK(at(a.w(1), 200, 0, 600, 800));
+    a.open(2);
+    CHECK(at(a.w(1), 0, 0, 500, 800));
+
+    Rig m("general:layout = master\nmaster:mfact = 0.5\n");
+    for (WindowID i : {1, 2, 3, 4}) m.open(i);
+    m.d("focuswindow", "address:0x3");
+    CHECK(m.d("layoutmsg", "focusmaster previous") == "ok" && m.f() == 1);
+    CHECK(m.d("layoutmsg", "focusmaster previous") == "ok" && m.f() == 3);
+    CHECK(m.d("layoutmsg", "swapwithmaster child") == "ok" && m.f() == 1 && at(m.w(3), 0, 0, 500, 800));
+    CHECK(m.d("layoutmsg", "swapwithmaster master") == "ok" && m.f() == 1 && at(m.w(1), 0, 0, 500, 800));
+    CHECK(m.d("layoutmsg", "swapwithmaster ignoremaster") == "ok" && at(m.w(1), 0, 0, 500, 800));
+    m.d("focuswindow", "address:0x4");
+    CHECK(m.d("layoutmsg", "addmaster") == "ok" && at(m.w(4), 0, 400, 500, 400) && at(m.w(1), 0, 0, 500, 400));
+    CHECK(m.d("layoutmsg", "removemaster") == "ok" && at(m.w(1), 0, 0, 500, 800));
+    CHECK(m.d("layoutmsg", "cyclenext noloop") == "ok");
+    CHECK(m.d("layoutmsg", "orientationcenter") == "ok" && at(m.w(1), 250, 0, 500, 800));
+    int left = 0, right = 0;
+    for (WindowID i : {2, 3, 4}) (m.w(i).target.x < 1 ? left : right)++;
+    CHECK(left == 2 && right == 1); // the left side is first
+    CHECK(m.d("layoutmsg", "orientationcycle left top") == "ok" && m.w(1).target.x < 1);
+    m.d("focuswindow", "address:0x1");
+    m.d("layoutmsg", "orientationleft");
+    CHECK(m.d("layoutmsg", "rollnext") == "ok" && m.w(m.f()).target.w == 500 && m.f() != 1);
+    CHECK(m.d("layoutmsg", "rollprev") == "ok" && m.f() == 1);
+    // closing gives the focus to whoever fills the space
+    m.wm.windowClosed(1);
+    CHECK(m.f() && m.w(m.f()).target.x < 1);
+}
+
 int main(int argc, char** argv) {
+    testScrolling();
+    testMonocle();
+    testLayoutMessages();
     testRules();
     testSelectors();
     testMovingAround();

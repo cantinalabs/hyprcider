@@ -215,7 +215,7 @@ static const ActionChoice ACTIONS[] = {
         @[[self label:@"Focus:"], [self check:@"Follows the mouse" option:"input:follow_mouse"]],
         @[[self label:@"Gap between windows:"], [self gap:"general:gaps_in" label:@"Gap between windows"]],
         @[[self label:@"Gap at the screen edge:"], [self gap:"general:gaps_out" label:@"Gap at the screen edge"]],
-        @[[self label:@"Layout:"], [self popup:@[@[@"Dwindle (split the focused window)", @"dwindle"], @[@"Master (one main window, a stack beside it)", @"master"]] option:"general:layout" label:@"Layout"]],
+        @[[self label:@"Layout:"], [self popup:@[@[@"Dwindle (split the focused window)", @"dwindle"], @[@"Master (one main window, a stack beside it)", @"master"], @[@"Scrolling (columns that scroll sideways)", @"scrolling"], @[@"Monocle (one window at a time)", @"monocle"]] option:"general:layout" label:@"Layout"]],
         @[[self label:@"Dwindle:"], [self check:@"Splits keep their direction when resized" option:"dwindle:preserve_split"]],
         @[[self label:@"New windows open:"], [self popup:@[@[@"On the mouse’s side", @"0"], @[@"Left or above", @"1"], @[@"Right or below", @"2"]] option:"dwindle:force_split" label:@"New windows open"]],
         @[[self label:@"Master window width:"], share],

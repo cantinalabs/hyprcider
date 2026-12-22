@@ -218,7 +218,7 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         for (auto& s : e) o += s + "\n";
         return o;
     }
-    if (cmd == "layouts") return json ? R"(["dwindle","master"])" : "dwindle\nmaster\n";
+    if (cmd == "layouts") return json ? R"(["dwindle","master","scrolling","monocle"])" : "dwindle\nmaster\nscrolling\nmonocle\n";
     if (cmd == "animations") {
         std::string o = json ? "[[" : "animations:\n";
         bool first = true;

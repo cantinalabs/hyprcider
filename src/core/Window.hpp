@@ -34,6 +34,8 @@ struct Window {
     float       opacityActive = 1.f, opacityInactive = 1.f;
     bool        noInitialFocus = false, noAnim = false, noFocus = false, noFollowMouse = false, stayFocused = false, keepRatio = false, persistentSize = false;
     int         group = 0;       // shares its tile with the others in this group; 0 = none
+    bool        away = false;    // scrolled off the screen
+    double      scrollWidth = 0; // from a rule: its column's share of the screen in the scrolling layout
     bool        behind = false;  // in a group, but not the one in front
     bool        goThere = false;         // a rule opened it on a workspace, to be shown
     enum { GROUP_SET = 1, GROUP_BARRED = 2, GROUP_LOCK = 4, GROUP_DENY = 8, GROUP_INVADE = 16 };

@@ -227,13 +227,15 @@ Box WindowManager::tileOf(const Window& w) {
 Window* WindowManager::inDirection(const Box& a, int ws, int monitor, char dir, WindowID ignore, bool floating) {
     const bool history = m_cfg.getInt("binds:focus_preferred_method") == 0, others = m_cfg.getInt("binds:window_direction_monitor_fallback");
     const bool fs = std::ranges::any_of(m_windows, [&](auto& p) { return p.second.workspace == ws && p.second.fullscreen; });
-    Window *best = nullptr, *near = nullptr;
+    Window *best = nullptr, *near = nullptr, *here = nullptr; // here: on the same workspace, which goes first when the scrolling layout reaches past the screen
+    double  hereScore = -1;
     double  bestScore = -1, nearScore = 1e18, bestAngle = 7;
     for (auto& [id, w] : m_windows) {
         if (id == ignore || !shows(w) || (!w.fullscreen && w.floating != floating)) continue;
         if (w.monitor == monitor && w.workspace != ws) continue;
         if (fs && w.workspace == ws && !w.fullscreen) continue;
         if (!others && w.monitor != monitor) continue;
+        if (w.away && w.workspace != ws) continue;
         const Box b = tileOf(w);
         if (floating) { // by angle and distance
             const double dx = b.cx() - a.cx(), dy = b.cy() - a.cy(), dist = std::hypot(dx, dy);
@@ -251,13 +253,14 @@ Window* WindowManager::inDirection(const Box& a, int ws, int monitor, char dir, 
         if (std::abs(gap) <= slack && shared > 0) {
             const double score = history ? (double)w.focusSerial : shared;
             if (!best || score > bestScore) { bestScore = score; best = &w; }
+            if (w.workspace == ws && (!here || score > hereScore)) { hereScore = score; here = &w; }
         }
         // An app that wouldn't shrink lies over its neighbours; then the nearest on that side will do.
         const bool beyond = dir == 'l' ? b.cx() < a.cx() - 1 : dir == 'r' ? b.cx() > a.cx() + 1 : dir == 'u' ? b.cy() < a.cy() - 1 : b.cy() > a.cy() + 1;
         if (!beyond || shared <= 0 || gap < -(side ? a.w : a.h) / 2) continue;
         if (const double score = std::max(gap, 0.0) * 10 - shared; score < nearScore) { nearScore = score; near = &w; }
     }
-    return best ? best : near;
+    return here ? here : best ? best : near;
 }
 
 Window* WindowManager::neighbour(const Window& from, char dir) { return inDirection(tileOf(from), from.workspace, from.monitor, dir, from.id, from.floating); }

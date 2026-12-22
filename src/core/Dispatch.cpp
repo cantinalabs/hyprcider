@@ -119,10 +119,16 @@ void WindowManager::moveInDirection(Window& w, char dir, bool silent) {
         return;
     }
     const Box  tile = tileOf(w), &area = m.usable;
-    const bool edge = dir == 'l' ? tile.x <= area.x + 2 : dir == 'r' ? tile.right() >= area.right() - 2 : dir == 'u' ? tile.y <= area.y + 2 : tile.bottom() >= area.bottom() - 2;
+    const auto own  = layoutFor(w.workspace)->moveOwnWay(*this, w, dir);
+    if (own == Layout::Move::Done) {
+        arrange(w.workspace);
+        if (!silent) focus(&w, true);
+        return;
+    }
+    const bool edge = own == Layout::Move::Leave || (dir == 'l' ? tile.x <= area.x + 2 : dir == 'r' ? tile.right() >= area.right() - 2 : dir == 'u' ? tile.y <= area.y + 2 : tile.bottom() >= area.bottom() - 2);
     if (edge) {
         if (Monitor* to = monitorInDirection(m, dir)) moveToWorkspace(w, to->activeSpecial ? to->activeSpecial : to->activeWorkspace, !silent);
-        else if (layoutFor(w.workspace)->movesAtEdge()) goto within;
+        else if (own != Layout::Move::Leave && layoutFor(w.workspace)->movesAtEdge()) goto within;
         return;
     }
 within:
@@ -421,7 +427,14 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         if (Monitor* next = monitorInDirection(m, d)) { focusMonitor(*next); return "ok"; }
         if (m_cfg.getInt("general:no_focus_fallback")) return std::format("Nothing to focus to in direction {}", d);
         // nothing that way: come back in from the other side
-        const Box &a = m.usable, t = tileOf(*from);
+        Box a = m.usable;
+        const Box t = tileOf(*from);
+        if (!from->floating) // the scrolling layout reaches past the screen
+            for (auto* o : tiledOn(from->workspace)) {
+                const Box b = tileOf(*o);
+                const double r = std::max(a.right(), b.right()), d2 = std::max(a.bottom(), b.bottom());
+                a.x = std::min(a.x, b.x); a.y = std::min(a.y, b.y); a.w = r - a.x; a.h = d2 - a.y;
+            }
         const bool side = d == 'l' || d == 'r';
         if (side ? t.x <= a.x + 2 && t.right() >= a.right() - 2 : t.y <= a.y + 2 && t.bottom() >= a.bottom() - 2) return "move does not make sense, would return back";
         const Box edge = d == 'l' ? Box{a.right(), t.y, 1, t.h} : d == 'r' ? Box{a.x - 1, t.y, 1, t.h} : d == 'u' ? Box{t.x, a.bottom(), t.w, 1} : Box{t.x, a.y - 1, t.w, 1};

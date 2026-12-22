@@ -196,6 +196,7 @@ void WindowManager::applyRules(Window& w) {
             if (eff == "float") w.floating = on(val);
             else if (eff == "tile") w.floating = !on(val);
             else if (eff == "pseudo") w.pseudo = on(val);
+            else if (eff == "scrollingwidth") w.scrollWidth = std::atof(val.c_str());
             else if (eff == "fullscreen") w.fullscreen = w.fullscreenClient = on(val) ? 2 : 0;
             else if (eff == "maximize") w.fullscreen = w.fullscreenClient = on(val) ? 1 : 0;
             else if (eff == "fullscreenstate") { w.fullscreen = std::clamp(std::atoi(args[0].c_str()), 0, 2); w.fullscreenClient = args.size() > 1 ? std::atoi(args[1].c_str()) : w.fullscreen; }
@@ -273,9 +274,14 @@ bool WindowManager::matchesWorkspace(const std::string& in, int ws) const {
                 if (p[k] == 't') tiled = 1; else if (p[k] == 'f') tiled = 0; else if (p[k] == 'p') pinned = true; else if (p[k] == 'g') groups = true; else if (p[k] == 'v') seen = true; else return false;
             }
             if (!range(p.substr(k), from, to)) return false;
+            // monocle shows one tile at a time
+            const auto lay = m_layoutOf.find(ws);
+            const bool oneAtATime = lay != m_layoutOf.end() && lay->second == m_monocle.get();
+            WindowID   front = 0;
+            for (auto& [id, w] : m_windows) if (w.workspace == ws && !w.floating && (!front || w.focusSerial > m_windows.at(front).focusSerial)) front = id;
             const long n = std::ranges::count_if(m_windows, [&](auto& x) {
                 const Window& w = x.second;
-                return w.workspace == ws && (tiled < 0 || w.floating != (tiled == 1)) && (!pinned || w.pinned) && (!groups || (w.group && !w.behind)) && (!seen || !w.behind);
+                return w.workspace == ws && (tiled < 0 || w.floating != (tiled == 1)) && (!pinned || w.pinned) && (!groups || (w.group && !w.behind)) && (!seen || (!w.behind && (w.floating || !oneAtATime || w.id == front)));
             });
             if (n < from || n > to) return false;
         } else if (what == 'f') {

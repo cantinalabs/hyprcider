@@ -33,13 +33,14 @@ class Dwindle final : public Layout {
         leaf->wid  = w.id;
         if (!root) { root = std::move(leaf); return; }
 
-        Node* target = nullptr;
-        const bool drop = cursor && cursor->drop;
+        auto&      cfg    = wm.config();
+        Node*      target = nullptr;
+        const bool drop   = cursor && cursor->drop;
         if (drop) target = leafAt(root.get(), cursor->x, cursor->y);
+        else if (cursor && !cfg.getInt("dwindle:use_active_for_splits")) target = leafAt(root.get(), cursor->x, cursor->y);
         else if (focused && focused->workspace == w.workspace && !focused->floating && focused->id != w.id) target = find(root.get(), focused->id);
         if (!target) target = lastLeaf(root.get());
 
-        auto& cfg      = wm.config();
         auto  split    = std::make_unique<Node>();
         split->box     = target->box;
         split->ratio   = std::clamp(cfg.getFloat("dwindle:default_split_ratio"), 0.1, 1.9);
@@ -49,11 +50,26 @@ class Dwindle final : public Layout {
         // force_split 1 puts the new window left/top, 2 right/bottom. 0, and any dropped window, follows
         // the mouse: left/top when the cursor is in that half.
         bool newFirst = force == 1;
-        if (cursor && (force == 0 || drop)) {
+        char& chosen = m_preselect[w.workspace];
+        const char side = m_towards ? m_towards : chosen;
+        if (side) { // layoutmsg preselect, or a window trading places with the one beside it
+            split->splitTop = side == 'u' || side == 'd';
+            split->locked   = !m_towards;
+            newFirst        = side == 'u' || side == 'l';
+            if (!m_towards && !cfg.getInt("dwindle:permanent_direction_override")) chosen = 0;
+        } else if (cursor && (cfg.getInt("dwindle:smart_split") || (drop && cfg.getInt("dwindle:precise_mouse_move")))) {
+            // the quarter of the window the cursor is in, cut along the diagonals
+            const Box& b = split->box;
+            const double dx = cursor->x - b.cx(), dy = cursor->y - b.cy();
+            split->splitTop = std::abs(dy) * b.w >= std::abs(dx) * b.h;
+            split->locked   = true;
+            newFirst        = split->splitTop ? dy <= 0 : dx <= 0;
+        } else if (cursor && (force == 0 || drop)) {
             const Box& b = split->box;
             const double h = split->splitTop ? b.h / 2 : b.h, v = split->splitTop ? b.w : b.w / 2;
             newFirst = cursor->x >= b.x && cursor->x < b.x + v && cursor->y >= b.y && cursor->y < b.y + h;
         }
+        if (newFirst && cfg.getInt("dwindle:split_bias")) split->ratio = 2 - split->ratio;
 
         Node* parent = target->parent;
         std::unique_ptr<Node> targetOwned = parent ? std::move(parent->child[parent->child[0].get() == target ? 0 : 1]) : std::move(root);
@@ -114,9 +130,14 @@ class Dwindle final : public Layout {
         if (!n || !n->parent) return;
         const Box b = n->box;
         const Cursor c{dir == 'l' ? b.x - 1 : dir == 'r' ? b.right() + 1 : b.cx(), dir == 'u' ? b.y - 1 : dir == 'd' ? b.bottom() + 1 : b.cy(), true};
+        // straight at the one window it shares a split with: they trade places
+        const Node* p = n->parent;
+        const bool second = p->child[1].get() == n, vertical = dir == 'u' || dir == 'd', back = dir == 'u' || dir == 'l';
+        if (p->top == vertical && second == back && p->child[second ? 0 : 1]->leaf()) m_towards = dir;
         remove(wm, w);
         arrange(wm, w.workspace, area); // the others close the gap first
         add(wm, w, nullptr, &c);
+        m_towards = 0;
     }
 
     void resizeActive(WindowManager& wm, Window& w, double dx, double dy) override {
@@ -143,8 +164,20 @@ class Dwindle final : public Layout {
     void dragEdges(WindowManager& wm, Window& w, bool left, bool top, double dx, double dy) override {
         Node* n = findOn(w);
         if (!n) return;
-        dragEdge(n, false, left, dx);
-        dragEdge(n, true, top, dy);
+        const bool smart = wm.config().getInt("dwindle:smart_resizing");
+        dragEdge(n, false, left, dx, smart);
+        dragEdge(n, true, top, dy, smart);
+    }
+    std::vector<WindowID> order(int ws) override {
+        std::vector<WindowID> out;
+        auto walk = [&](auto& self, Node* n) -> void {
+            if (!n) return;
+            if (n->leaf()) { out.push_back(n->wid); return; }
+            self(self, n->child[0].get());
+            self(self, n->child[1].get());
+        };
+        if (auto it = m_roots.find(ws); it != m_roots.end()) walk(walk, it->second.get());
+        return out;
     }
 
     std::string toggleSplit(WindowManager& wm, Window& w) override {
@@ -163,29 +196,73 @@ class Dwindle final : public Layout {
     }
 
     std::string message(WindowManager& wm, Window* f, const std::string& msg) override {
+        const auto a = splitArgs(msg, ' ');
+        const std::string arg = a.size() > 1 ? a[1] : "";
+        if (a[0] == "preselect") {
+            if (arg.empty()) return "No direction for preselect";
+            const int ws = f ? f->workspace : wm.focusedMonitor() ? wm.focusedMonitor()->activeWorkspace : 0;
+            m_preselect[ws] = dirOf(arg.substr(0, 1)); // anything else takes it back
+            return "ok";
+        }
         if (!f) return "no focused window";
         if (msg == "togglesplit") return toggleSplit(wm, *f);
         if (msg == "swapsplit") return swapSplit(wm, *f);
-        if (msg.starts_with("preselect")) return "ok"; // accepted; needs a preselect hint we don't draw yet
-        return "unknown dwindle layoutmsg";
+        if (a[0] == "rotatesplit") {
+            Node* n = findOn(*f);
+            if (!n || !n->parent) return "ok";
+            if (!arg.empty() && !std::isdigit((unsigned char)arg.back())) return "Invalid angle argument";
+            Node* p = n->parent;
+            const int turns = ((arg.empty() ? 90 : std::atoi(arg.c_str())) / 90 % 4 + 4) % 4;
+            if (turns == 2 || (turns == 1 && p->top) || (turns == 3 && !p->top)) std::swap(p->child[0], p->child[1]);
+            if (turns % 2) { p->splitTop = !p->top; p->locked = true; }
+            return "ok";
+        }
+        if (a[0] == "movetoroot") { // [window] [unstable]
+            Window* w = arg.empty() ? f : wm.selectWindow(arg);
+            Node*   n = w ? findOn(*w) : nullptr;
+            if (!n || !n->parent || !n->parent->parent) return "can't movetoroot in the current workspace";
+            Node *above = n->parent, *root = above;
+            while (root->parent) { above = root; root = root->parent; }
+            auto& mine  = n->parent->child[n->parent->child[0].get() == n ? 0 : 1];
+            auto& other = root->child[root->child[0].get() == above ? 1 : 0];
+            std::swap(mine, other);
+            std::swap(mine->parent, other->parent);
+            if (a.size() < 3 || a[2] != "unstable") std::swap(root->child[0], root->child[1]); // stays on its side of the screen
+            return "ok";
+        }
+        if (a[0] == "splitratio") { // DELTA, "exact N" or "N exact"
+            const bool exact = std::ranges::find(a, "exact") != a.end();
+            const std::string v = arg == "exact" ? (a.size() > 2 ? a[2] : "") : arg;
+            Node* n = findOn(*f);
+            if (!n || !n->parent) return "cannot alter split ratio on no / single node";
+            char* end = nullptr;
+            const double d = std::strtod(v.c_str(), &end);
+            if (v.empty() || *end) return std::format("failed to parse \"{}\" as a delta", v);
+            n->parent->ratio = std::clamp(exact ? d : n->parent->ratio + d, 0.1, 1.9);
+            return "ok";
+        }
+        return "Unknown dwindle layoutmsg: " + msg;
     }
 
   private:
     // Moves the split line at n's near (left/top) or far edge. An edge on the screen border has no
     // line, so the opposite one moves instead (Hyprland's smart_resizing).
-    static void dragEdge(Node* n, bool vertical, bool nearEdge, double d) {
+    static void dragEdge(Node* n, bool vertical, bool nearEdge, double d, bool smart) {
         if (d == 0) return;
         auto lineAt = [&](bool atNear) -> Node* {
             for (Node* c = n; c->parent; c = c->parent)
                 if (c->parent->top == vertical && (c->parent->child[1].get() == c) == atNear) return c->parent;
             return nullptr;
         };
-        Node* line = lineAt(nearEdge);
-        if (!line) { nearEdge = !nearEdge; line = lineAt(nearEdge); }
+        Node* line = nullptr;
+        if (smart) line = lineAt(nearEdge);
+        else for (Node* p = n->parent; p && !line; p = p->parent) if (p->top == vertical) line = p; // just the closest split
+        if (!line && smart) { nearEdge = !nearEdge; line = lineAt(nearEdge); }
         if (!line) return;
         const double size = vertical ? line->box.h : line->box.w;
         if (size <= 0) return;
         line->ratio = std::clamp(line->used + 2 * d / size, 0.1, 1.9);
+        if (!smart) return;
         d = (line->ratio - line->used) * size / 2;
         // splits between the line and the window: keep the window's other edge where it is
         for (Node* c = n; c->parent != line; c = c->parent) {
@@ -267,6 +344,8 @@ class Dwindle final : public Layout {
     }
 
     std::map<int, std::unique_ptr<Node>> m_roots;
+    std::map<int, char> m_preselect;   // workspace -> side the next window goes to
+    char                m_towards = 0; // the same, for a window that is being moved
 };
 
 } // namespace

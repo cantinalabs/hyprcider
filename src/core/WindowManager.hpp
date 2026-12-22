@@ -3,6 +3,7 @@
 #include "Config.hpp"
 #include "Layout.hpp"
 #include "Window.hpp"
+#include <array>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -99,6 +100,13 @@ class WindowManager {
     Window*      window(WindowID id);
     std::vector<Window*> tiledOn(int workspace);
     Box          applyGaps(const Box& nodeBox, const Box& area) const;
+    Box          layoutArea(int workspace);                 // the room its tiles share, outer gaps included
+    std::array<double, 4> gapsIn(int workspace) const, gapsOut(int workspace) const;
+    std::string  layoutOption(int workspace, const std::string& key, const std::string& option) const; // layoutopt of a workspace rule, or the option
+    // Where to put a window whose place may be off the screen: macOS would show it on the next monitor.
+    Box          inView(const Box& b, Window& w);
+    void         retile(int workspace) { arrange(workspace); }
+    void         focusFromLayout(WindowID id, Layout::Focus how, bool warp);
     // Smallest tile (gaps included) this window fits in. The flags say which edges of the area it touches.
     struct Edges { bool t = false, r = false, b = false, l = false; };
     std::pair<double, double> minTile(WindowID id, Edges e);
@@ -135,7 +143,6 @@ class WindowManager {
     void   applyWorkspaceNames();
     void   createdEmpty(int workspace);
     void   applyReserved();
-    std::array<double, 4> gapsIn(int workspace) const, gapsOut(int workspace) const;
     std::map<std::string, std::pair<double, double>> m_sizes; // persistent_size: class -> size it last had
     int    m_gapsFor = 0;                             // the workspace being laid out
     bool   matchRule(const WindowRule& r, const Window& w) const;
@@ -153,7 +160,7 @@ class WindowManager {
     void   applyTag(Window& w, const std::string& tag);
     void   swapWindows(Window& a, Window& b);
     std::string setProp(Window& w, const std::string& prop, const std::string& value);
-    std::vector<Layout*> allLayouts() { return {m_dwindle.get(), m_master.get()}; }
+    std::vector<Layout*> allLayouts() { return {m_dwindle.get(), m_master.get(), m_scrolling.get(), m_monocle.get()}; }
     int    namedWorkspace(const std::string& name);
     bool   isForeign(int workspace, const Monitor& m) const; // bound to another monitor
     bool   matchesWorkspace(const std::string& selector, int workspace) const;
@@ -181,7 +188,10 @@ class WindowManager {
 
     Config&                    m_cfg;
     IBackend&                  m_backend;
-    std::unique_ptr<Layout>    m_dwindle = makeDwindleLayout(), m_master = makeMasterLayout();
+    std::unique_ptr<Layout>    m_dwindle = makeDwindleLayout(), m_master = makeMasterLayout(), m_scrolling = makeScrollingLayout(), m_monocle = makeMonocleLayout();
+    std::map<int, Layout*>     m_layoutOf;                // the layout that holds a workspace's windows
+    Layout::Focus              m_focusHow = Layout::Focus::Hard;
+    bool                       scrollTo(Window& w);       // lets the layout bring it into view
     std::map<WindowID, Window> m_windows;
     std::vector<Monitor>       m_monitors;
     std::map<int, int>         m_workspaceMonitor;        // ws id -> monitor id
