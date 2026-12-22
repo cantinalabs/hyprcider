@@ -231,6 +231,10 @@ using namespace hm;
         [views addObject:b];
         [views addObject:[self indent:[self hint:c[2]]]];
     }
+    if (now != "ctrl") {
+        [views addObject:[self check:@"Use Control for copy, paste, undo and other ⌘ shortcuts" option:"hyprmac:control_shortcuts"]];
+        [views addObject:[self indent:[self hint:@"Control + C copies, as on Linux. In terminals it still stops a program, and Control + Shift + C copies."]]];
+    }
     NSStackView* p = [self page:@"Choose your Super key" views:views];
     return p;
 }

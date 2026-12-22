@@ -1013,7 +1013,24 @@ bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
         return false;
     }
     const bool repeat = CGEventGetIntegerValueField(ev, kCGKeyboardEventAutorepeat) != 0;
-    return m_wm->handleKey(mods, name, type == kCGEventKeyDown, repeat, us);
+    if (m_wm->handleKey(mods, name, type == kCGEventKeyDown, repeat, us)) return true;
+    controlToCommand(ev, name);
+    return false;
+}
+
+// A Control shortcut no bind wanted: the app gets it as the Command one.
+void MacBackend::controlToCommand(CGEventRef ev, const std::string& key) {
+    CGEventFlags f = CGEventGetFlags(ev);
+    if (!(f & kCGEventFlagMaskControl) || f & kCGEventFlagMaskCommand) return;
+    if (!m_cfg.getInt("hyprmac:control_shortcuts") || m_cfg.getStr("hyprmac:super_key") == "ctrl") return; // as Super, Control leaves Command alone anyway
+    const auto to = controlShortcut(key, f & kCGEventFlagMaskShift, str((__bridge CFStringRef)NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier));
+    if (to == ControlKey::Leave) return;
+    constexpr CGEventFlags LCTL = 0x1, LSHIFT = 0x2, RSHIFT = 0x4, LCMD = 0x8, RCMD = 0x10, RCTL = 0x2000; // which side's key
+    if (f & LCTL) f |= LCMD;
+    if (f & RCTL) f |= RCMD;
+    f = (f & ~(kCGEventFlagMaskControl | LCTL | RCTL)) | kCGEventFlagMaskCommand;
+    if (to == ControlKey::CommandWithoutShift) f &= ~(kCGEventFlagMaskShift | LSHIFT | RSHIFT);
+    CGEventSetFlags(ev, f);
 }
 
 // Volume, brightness and play keys come as another kind of event. macOS keeps those whose bind does the same.

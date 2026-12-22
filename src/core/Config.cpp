@@ -214,6 +214,7 @@ void Config::createParser() {
     m_cfg->addConfigValue("hyprmac:animation_method", CConfigValue{(STRING) "live"}); // live | snapshot (both need the Dock payload, else ax) | ax | none
     m_cfg->addConfigValue("hyprmac:super_key", CConfigValue{(STRING) "cmd"});         // cmd | option | ctrl
     m_cfg->addConfigValue("hyprmac:title_bar_stacking", CConfigValue{(INT)1});        // drop a window on another by its title bar to stack them
+    m_cfg->addConfigValue("hyprmac:control_shortcuts", CConfigValue{(INT)0});         // Ctrl+C, V, Z, ... do what Cmd+C, V, Z, ... do
     m_cfg->addConfigValue("hyprmac:borders", CConfigValue{(INT)1});                   // draw general:border_size and its colours
     m_cfg->addConfigValue("hyprmac:frame_log", CConfigValue{(INT)1});
 

@@ -106,6 +106,7 @@ class MacBackend final : public IBackend {
     void     queueMotion(CGPoint p, bool hovering);
     void     watchConfig();
     void     userMoved(WindowID id, int serial, int wait);
+    void     controlToCommand(CGEventRef ev, const std::string& key); // hyprmac:control_shortcuts
     void     titleDrag(CGPoint p);
     void     titleRelease(CGPoint p);
     std::string method() const;

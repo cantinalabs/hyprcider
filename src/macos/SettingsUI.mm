@@ -55,6 +55,7 @@ static const ActionChoice ACTIONS[] = {
     {"Stack or unstack windows", "togglegroup", "", nullptr},
     {"Next tab in the stack", "changegroupactive", "f", nullptr},
     {"Previous tab in the stack", "changegroupactive", "b", nullptr},
+    {"Go to tab in the stack", "changegroupactive", "", "Tab number"},
     {"Stack with window left", "moveintoorcreategroup", "l", nullptr},
     {"Stack with window right", "moveintoorcreategroup", "r", nullptr},
     {"Stack with window above", "moveintoorcreategroup", "u", nullptr},
@@ -222,11 +223,15 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     NSButton* login = [NSButton checkboxWithTitle:@"Open hyprmac at login" target:nil action:nil];
     onAction(login, ^(NSButton* x) { setOpensAtLogin(x.state == NSControlStateValueOn); [me refresh]; });
     [_refreshers addObject:^{ login.state = opensAtLogin() ? NSControlStateValueOn : NSControlStateValueOff; }];
+    NSButton* control = (NSButton*)[self check:@"Use Control for copy, paste, undo and other ⌘ shortcuts" option:"hyprmac:control_shortcuts"];
+    [_refreshers addObject:^{ control.enabled = [me cfg].getStr("hyprmac:super_key") != "ctrl"; }]; // Control is Super then, and ⌘ is free
     NSView* none = NSGridCell.emptyContentView;
     return [self form:@[
         @[[self label:@"Startup:"], login],
         @[[self label:@"Super key:"], [self popup:@[@[@"Command ⌘", @"cmd"], @[@"Option ⌥", @"option"], @[@"Control ⌃", @"ctrl"]] option:"hyprmac:super_key" label:@"Super key"]],
         @[none, [self hint:@"With Command, shortcuts such as Super + C replace the Mac’s own ⌘C while hyprmac runs. Control and Option keep those."]],
+        @[[self label:@"Control key:"], control],
+        @[none, [self hint:@"Control + C copies, Control + V pastes, Control + Z undoes, and so on for every ⌘ shortcut with a letter, number or sign. In terminals, add Shift: Control + C still stops a program there."]],
         @[[self label:@"Focus:"], [self check:@"Follows the mouse" option:"input:follow_mouse"]],
         @[[self label:@"Gap between windows:"], [self gap:"general:gaps_in" label:@"Gap between windows"]],
         @[[self label:@"Gap at the screen edge:"], [self gap:"general:gaps_out" label:@"Gap at the screen edge"]],
@@ -241,6 +246,41 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     ]];
 }
 
+// The shortcut that goes a tab forward ("f") or back ("b"), if there is one.
+- (const Bind*)tabBind:(char)way {
+    for (auto& b : [self cfg].binds()) {
+        const std::string &d = b.luaRef >= 0 ? b.shownDispatcher : b.dispatcher, &a = b.luaRef >= 0 ? b.shownArg : b.arg;
+        const bool back = a.starts_with("b") || a.starts_with("prev");
+        if (b.enabled && b.submap.empty() && d == "changegroupactive" && !(a.size() && std::isdigit((unsigned char)a[0])) && back == (way == 'b')) return &b;
+    }
+    return nullptr;
+}
+- (NSView*)tabShortcut:(const char*)arg title:(NSString*)title {
+    __weak HMSettings* me = self;
+    const std::string way = arg;
+    NSTextField* now = [self label:@"Not set"];
+    now.accessibilityLabel = title;
+    [now.widthAnchor constraintGreaterThanOrEqualToConstant:130].active = YES;
+    NSButton* set = [self button:@"Set Shortcut…" action:^(id) {
+        const Bind* b = [me tabBind:way[0]];
+        [me askShortcut:title text:@"Record the keys that switch to it:" now:b ? *b : Bind{} store:^(Settings& s, uint32_t mods, const std::string& key) {
+            if (const Bind* old = [me tabBind:way[0]]) s.moveBind(old->mods, old->key, mods, key);
+            else s.addBind(mods, key, "changegroupactive", way);
+        }];
+    }];
+    NSButton* clear = [self button:@"Remove" action:^(id) {
+        if (const Bind* b = [me tabBind:way[0]]) { const Bind old = *b; [me change:[&](Settings& s) { s.removeBind(old.mods, old.key); }]; }
+    }];
+    set.accessibilityLabel   = [title stringByAppendingString:@": set shortcut"];
+    clear.accessibilityLabel = [title stringByAppendingString:@": remove shortcut"];
+    [_refreshers addObject:^{
+        const Bind* b = [me tabBind:way[0]];
+        now.stringValue = b ? ns(shortcutText(b->mods, b->key)) : @"Not set";
+        clear.enabled   = b != nullptr;
+    }];
+    return [NSStackView stackViewWithViews:@[now, set, clear]];
+}
+
 - (NSView*)stackingTab {
     NSView* none = NSGridCell.emptyContentView;
     return [self form:@[
@@ -249,8 +289,10 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
         @[[self label:@"Tabs:"], [self check:@"Show tabs above stacked windows" option:"group:groupbar:enabled"]],
         @[none, [self check:@"Middle-click closes a tab’s window" option:"group:groupbar:middle_click_close"]],
         @[none, [self hint:@"Click a tab to switch to its window, or pull it off the bar to take the window out of the stack."]],
+        @[[self label:@"Next tab:"], [self tabShortcut:"f" title:@"Next tab"]],
+        @[[self label:@"Previous tab:"], [self tabShortcut:"b" title:@"Previous tab"]],
+        @[none, [self hint:@"These switch between the tabs of the stack that has focus. More, such as going to a tab by number, can be added under Keybindings."]],
         @[[self label:@"New windows:"], [self check:@"Join the stack that has focus" option:"group:auto_group"]],
-        @[none, [self hint:@"Shortcuts for switching tabs and stacking without the mouse can be added under Keybindings."]],
     ]];
 }
 
@@ -370,7 +412,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 }
 
 - (void)build {
-    NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 720, 620) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
+    NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 720, 690) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
     w.title              = @"hyprmac Settings";
     w.releasedWhenClosed = NO;
     w.delegate           = self;
@@ -490,8 +532,14 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     const NSInteger r = _binds.selectedRow;
     if (r < 0 || r >= (NSInteger)_shown.size()) return;
     const Bind b = _shown[(size_t)r];
+    [self askShortcut:@"Change shortcut" text:[NSString stringWithFormat:@"New shortcut instead of %@:", ns(shortcutText(b.mods, b.key))] now:b
+                store:^(Settings& s, uint32_t mods, const std::string& key) { s.moveBind(b.mods, b.key, mods, key); }];
+}
+// Records a shortcut in a sheet. Whatever had it before gives it up.
+- (void)askShortcut:(NSString*)title text:(NSString*)text now:(const Bind&)current store:(void (^)(Settings&, uint32_t, const std::string&))store {
+    const Bind b = current;
     auto keys = std::make_shared<std::pair<uint32_t, std::string>>(0, "");
-    NSAlert*     a    = [self alert:@"Change shortcut" text:[NSString stringWithFormat:@"New shortcut instead of %@:", ns(shortcutText(b.mods, b.key))] ok:@"Change"];
+    NSAlert*     a    = [self alert:title text:text ok:@"Change"];
     NSTextField* note = [self hint:@" "];
     __weak NSButton* ok = a.buttons[0];
     ok.enabled = NO;
@@ -507,7 +555,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
         if (resp != NSAlertFirstButtonReturn || (keys->first == b.mods && keys->second == b.key)) return;
         [me change:[&](Settings& s) {
             if (![me takenBy:*keys].empty()) s.removeBind(keys->first, keys->second);
-            s.moveBind(b.mods, b.key, keys->first, keys->second);
+            store(s, keys->first, keys->second);
         }];
     }];
 }

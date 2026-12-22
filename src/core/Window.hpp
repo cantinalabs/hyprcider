@@ -78,6 +78,9 @@ struct Workspace {
 // Linux class names that should match a Mac app, so rules written for
 // `class:^(kitty)$` keep working. Users can extend it with hyprmac:class_alias.
 std::vector<std::string> linuxClassesFor(const std::string& bundleID);
+// hyprmac:control_shortcuts: what Control with this key should be in that app.
+enum class ControlKey { Leave, Command, CommandWithoutShift };
+ControlKey controlShortcut(const std::string& key, bool shift, const std::string& bundleID);
 std::string              preferredClassFor(const std::string& bundleID, const std::string& appName);
 // `exec, firefox` on a Mac: the bundle ID of the app a Linux command name stands for, or "".
 std::string              bundleForLinuxCommand(const std::string& cmd);

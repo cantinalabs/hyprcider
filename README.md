@@ -110,7 +110,12 @@ These are Hyprland's. Super is Command unless you choose another key.
 | Super + M | Quit hyprmac |
 
 With Command as Super, these win over the Mac's own Command + C, V, Q, M and so on while hyprmac runs.
-Choose Control or Option in Settings to keep those.
+There are two ways around that, both in Settings:
+
+- **Use Control for copy, paste, undo and other ⌘ shortcuts.** Control + C copies, Control + V pastes, Control + Z undoes, and
+  so on for every ⌘ shortcut with a letter, number or sign, while Super keeps your Hyprland shortcuts. Shortcuts of your own
+  that use Control win. In terminals add Shift, as on Linux: Control + C still stops a program there.
+- **Choose Control or Option as Super.** Your Hyprland shortcuts move to that key and ⌘ stays the Mac's.
 
 ## Configuration
 
@@ -130,6 +135,7 @@ or the file you name with `-c PATH`. The [Hyprland wiki](https://wiki.hypr.land)
 if tostring(hl.version()):find("hyprmac") then
     hl.config({ hyprmac = {
         super_key          = "cmd",   -- "cmd", "ctrl" or "option"
+        control_shortcuts  = false,   -- Control + C, V, Z, ... do what Command + C, V, Z, ... do
         title_bar_stacking = true,    -- stack windows by dropping one on another by its title bar
         borders            = true,    -- draw general.border_size and its colours
     } })
@@ -530,7 +536,10 @@ Stacks are Hyprland's groups, so its dispatchers work on them as well, whether o
 ```lua
 hl.bind("SUPER + G",   hl.dsp.group.toggle())
 hl.bind("SUPER + Tab", hl.dsp.group.next())
+hl.bind("SUPER + SHIFT + Tab", hl.dsp.group.prev())
 ```
+
+Shortcuts for the next and previous tab can also be set in Settings, under Stacking.
 
 ## Workspaces and macOS Desktops
 

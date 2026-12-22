@@ -1792,6 +1792,17 @@ hl.bind("SUPER + G", function() hl.config({ general = { gaps_out = 50 } }) end)
     NEAR(std::min({r.w(1).target.x, r.w(2).target.x, r.w(3).target.x}), 110);
 }
 
+static void testControlShortcuts() {
+    using enum ControlKey;
+    for (const char* k : {"c", "v", "x", "z", "a", "1", "comma", "minus"}) CHECK(controlShortcut(k, false, "com.apple.Safari") == Command);
+    CHECK(controlShortcut("z", true, "com.apple.Safari") == Command); // redo keeps its Shift
+    for (const char* k : {"tab", "space", "left", "return", "f3", "escape"}) CHECK(controlShortcut(k, false, "com.apple.Safari") == Leave);
+    CHECK(controlShortcut("c", false, "com.apple.Terminal") == Leave);
+    CHECK(controlShortcut("c", true, "com.apple.Terminal") == CommandWithoutShift);
+    CHECK(controlShortcut("c", true, "org.gnu.Emacs") == Leave);
+    CHECK(controlShortcut("c", false, "") == Command);
+}
+
 static void testExec() {
     CHECK(parseExec("[workspace 2 silent; float] kitty -e top").cmd == "kitty -e top");
     CHECK(parseExec("[workspace 2 silent; float] kitty").rules.size() == 2);
@@ -1904,6 +1915,7 @@ int main(int argc, char** argv) {
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
     if (argc > 1) testLuaApi();
     testChangesWhileRunning();
+    testControlShortcuts();
     testBorders();
     testLua(argv[1]);
     testBezier();

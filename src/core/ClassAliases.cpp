@@ -1,5 +1,6 @@
 #include "Window.hpp"
 #include <functional>
+#include <set>
 #include <unordered_map>
 
 namespace hm {
@@ -67,6 +68,20 @@ std::string macAppFor(const std::string& cmd, const std::function<bool(const std
     for (const char* t : {"kitty", "alacritty", "foot", "wezterm", "ghostty", "konsole", "gnome-terminal", "xterm"}) if (cmd == t) return firstOf(TERMINALS);
     for (const char* t : {"hyprlauncher", "rofi", "wofi", "fuzzel", "tofi", "walker", "anyrun", "bemenu", "dmenu"}) if (cmd == t) return firstOf(LAUNCHERS);
     return own;
+}
+
+ControlKey controlShortcut(const std::string& key, bool shift, const std::string& app) {
+    // Control is a key of its own in terminals and Emacs: as on Linux, Ctrl+C stops a program there and Ctrl+Shift+C copies.
+    static const std::set<std::string> TERMINALS = {"com.apple.Terminal", "com.googlecode.iterm2", "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty",
+        "com.github.wez.wezterm", "com.mitchellh.ghostty", "dev.warp.Warp-Stable", "co.zeit.hyper", "org.tabby", "com.raphaelamorim.rio"};
+    // another computer's screen gets the keys as typed
+    static const std::set<std::string> UNTOUCHED = {"org.gnu.Emacs", "com.apple.ScreenSharing", "com.microsoft.rdc.macos", "com.parallels.desktop.console",
+        "com.vmware.fusion", "com.utmapp.UTM", "org.virtualbox.app.VirtualBoxVM", "com.realvnc.vncviewer", "com.carriez.rustdesk"};
+    // Not Tab, Space or the arrows: with Command those belong to macOS, and with Control they mean something already.
+    static const std::set<std::string> SIGNS = {"minus", "equal", "plus", "comma", "period", "slash", "backslash", "semicolon", "apostrophe", "bracketleft", "bracketright", "grave"};
+    if ((key.size() != 1 && !SIGNS.contains(key)) || UNTOUCHED.contains(app)) return ControlKey::Leave;
+    if (TERMINALS.contains(app)) return shift ? ControlKey::CommandWithoutShift : ControlKey::Leave;
+    return ControlKey::Command;
 }
 
 std::string preferredClassFor(const std::string& bundleID, const std::string& appName) {
