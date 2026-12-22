@@ -5,8 +5,10 @@
 #include "core/Backend.hpp"
 #include "core/Config.hpp"
 #import <ApplicationServices/ApplicationServices.h>
+#include <atomic>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 
@@ -34,6 +36,7 @@ class MacBackend final : public IBackend {
     void warpCursor(double x, double y) override;
     std::pair<double, double> cursorPos() override;
     std::optional<WindowID> windowAt(double x, double y) override;
+    bool menuOpen() override;
     void showErrorBar(const std::vector<std::string>& lines) override;
     void notify(const std::string& text, int ms) override;
     void quit() override;
@@ -85,6 +88,10 @@ class MacBackend final : public IBackend {
     std::map<WindowID, Box>           m_expected; // frames we set, so our own moves aren't taken for the user's
     std::set<WindowID>                m_parked;   // hidden with their workspace
     std::map<WindowID, int>           m_moveSerial;
+    // Focus and raise wait for the app to answer. The mouse and keys come in on the main thread, and
+    // macOS cuts them off when that is kept waiting, so ask from here, in order.
+    dispatch_queue_t                  m_axQueue = dispatch_queue_create("hyprmac.focus", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    std::shared_ptr<std::atomic<uint64_t>> m_focusSerial = std::make_shared<std::atomic<uint64_t>>(0);
     std::string                       m_methodOverride;
     uint32_t                          m_lastFlags = 0;
     CGPoint                           m_mouse{};            // newest position, handled at most once per frame

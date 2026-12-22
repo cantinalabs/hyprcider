@@ -385,6 +385,52 @@ static void testMouse(const char* path) { // the stock config's SUPER + left/rig
     CHECK(wm.focusedMonitor()->activeWorkspace != 1 || before != 1);
 }
 
+// What used to make resizing stop: sizes read back halfway through a drag were taken for minimums
+// and pinned the split, a lost button release left the drag stuck, and the gap couldn't be grabbed.
+static void testResizeKeepsWorking() {
+    for (const char* layout : {"dwindle", "master"}) {
+        Config c("../examples/hyprland.lua");
+        c.load();
+        c.keyword("general:layout", layout);
+        FakeBackend be;
+        WindowManager wm(c, be);
+        wm.setMonitors({testMonitor()});
+        wm.windowOpened(mk(1, "a"));
+        wm.windowOpened(mk(2, "b"));
+        const int west = wm.windows().at(1).target.x < wm.windows().at(2).target.x ? 1 : 2, east = 3 - west;
+        auto box = [&](int i) { return wm.windows().at(i).target; };
+        for (int round = 0; round < 6; ++round) {
+            const double by = round % 2 ? 300 : -300, w0 = box(west).w, x = box(west).right() + 3, y = 500; // in the gap
+            CHECK(wm.handleButton(MOD_SUPER, 273, true, x, y));
+            CHECK(wm.dragging());
+            for (int i = 1; i <= 30; ++i) {
+                const Box a = box(west), b = box(east);
+                wm.handleMotion(x + by * i / 30, y);
+                CHECK(be.calls.back().second.interim);
+                wm.windowSettled(west, a); // a slow app still shows the previous size
+                wm.windowSettled(east, b);
+            }
+            wm.handleButton(MOD_SUPER, 273, false, x + by, y);
+            CHECK(!be.calls.back().second.interim && be.calls.back().first.size() == 2); // checked once at the end
+            CHECK(std::abs(box(west).w - w0 - by) < 3);
+            CHECK(wm.windows().at(1).minW == 0 && wm.windows().at(2).minW == 0);
+        }
+        // the release got lost: the next press starts afresh
+        const double x = box(west).right() - 5, w0 = box(west).w;
+        wm.handleButton(MOD_SUPER, 273, true, x, 500);
+        wm.handleMotion(x - 50, 500);
+        CHECK(wm.handleButton(MOD_SUPER, 273, true, x - 50, 500));
+        wm.handleMotion(x - 100, 500);
+        wm.handleButton(MOD_SUPER, 273, false, x - 100, 500);
+        CHECK(std::abs(box(west).w - (w0 - 100)) < 3 && !wm.dragging());
+        // a minimum that turns out wrong is forgotten
+        wm.windowRefused(west, 900, 0);
+        CHECK(wm.windows().at(west).minW == 900);
+        wm.windowSettled(west, Box{box(west).x, box(west).y, 700, box(west).h});
+        CHECK(wm.windows().at(west).minW == 0);
+    }
+}
+
 // First start without a config: Hyprland's own binds, all of them doing something.
 static void testDefaultConfig() {
     char dir[] = "/tmp/hyprmac-test-XXXXXX";
@@ -733,6 +779,7 @@ int main(int argc, char** argv) {
     testMouse("../examples/hyprland.lua");
     testMouseMaster();
     testFollowMouse();
+    testResizeKeepsWorking();
     testDefaultConfig();
     testSettings();
     testWorkspaceAnimation();

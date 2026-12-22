@@ -37,6 +37,7 @@ class IBackend {
     virtual std::pair<double, double> cursorPos() { return {0, 0}; }
     // The window on top at this point: 0 when it is none of ours, nullopt when the platform can't tell.
     virtual std::optional<WindowID> windowAt(double x, double y) { return std::nullopt; }
+    virtual bool menuOpen() { return false; } // an open menu keeps the mouse to itself, even beside it
     virtual void showErrorBar(const std::vector<std::string>& lines) {}
     virtual void notify(const std::string& text, int ms) {}
     virtual void quit() {}

@@ -236,11 +236,10 @@ void MacBackend::onAXEvent(AXUIElementRef el, CFStringRef notif) {
     // moved / resized: ignore our own moves and anything mid-animation; debounce the user's drags
     // (macOS nudges parked windows a little; that isn't the user either)
     if (m_anim.busy(id) || m_mover.busy(id) || m_parked.contains(id)) return;
-    Box now = axFrame(el);
-    if (auto e = m_expected.find(id); e != m_expected.end() && now.near(e->second, 2)) return;
+    if (m_wm->dragging()) return;
     const int serial = ++m_moveSerial[id];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (m_moveSerial[id] != serial || !m_windows.contains(id) || !m_wm || m_parked.contains(id) || m_mover.busy(id)) return;
+        if (m_moveSerial[id] != serial || !m_windows.contains(id) || !m_wm || m_parked.contains(id) || m_mover.busy(id) || m_wm->dragging()) return;
         Box f = this->axFrame(m_windows[id].ax);
         if (auto e = m_expected.find(id); e != m_expected.end() && f.near(e->second, 2)) return;
         m_expected[id] = f;
@@ -330,14 +329,26 @@ void MacBackend::slideOut(WindowID id, const Monitor& m, const Box& to, const An
 void MacBackend::focusWindow(WindowID id) {
     auto it = m_windows.find(id);
     if (it == m_windows.end()) return;
-    AXUIElementSetAttributeValue(it->second.ax, kAXMainAttribute, kCFBooleanTrue);
-    AXUIElementPerformAction(it->second.ax, kAXRaiseAction);
-    if (NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:it->second.pid]; app && !app.active)
-        [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+    AXUIElementRef win = (AXUIElementRef)CFRetain(it->second.ax);
+    const pid_t    pid = it->second.pid;
+    auto           serial = m_focusSerial;
+    const uint64_t mine = ++*serial;
+    dispatch_async(m_axQueue, ^{
+        if (*serial == mine) { // else focus has already moved on
+            AXUIElementSetAttributeValue(win, kAXMainAttribute, kCFBooleanTrue);
+            AXUIElementPerformAction(win, kAXRaiseAction);
+            if (NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid]; app && !app.active)
+                [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+        }
+        CFRelease(win);
+    });
 }
 
 void MacBackend::raiseWindow(WindowID id) {
-    if (auto it = m_windows.find(id); it != m_windows.end()) AXUIElementPerformAction(it->second.ax, kAXRaiseAction);
+    auto it = m_windows.find(id);
+    if (it == m_windows.end()) return;
+    AXUIElementRef win = (AXUIElementRef)CFRetain(it->second.ax);
+    dispatch_async(m_axQueue, ^{ AXUIElementPerformAction(win, kAXRaiseAction); CFRelease(win); });
 }
 
 void MacBackend::closeWindow(WindowID id) {
@@ -517,11 +528,14 @@ bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
     return m_wm->handleButton(mods, 272 + (int)n, down, p.x, p.y);
 }
 
-std::optional<WindowID> MacBackend::windowAt(double x, double y) {
-    // an open menu keeps the mouse to itself, even beside it
+bool MacBackend::menuOpen() {
     NSArray* infos = (__bridge_transfer NSArray*)CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
     for (NSDictionary* d in infos)
-        if ([d[(__bridge id)kCGWindowLayer] intValue] == CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey)) return 0;
+        if ([d[(__bridge id)kCGWindowLayer] intValue] == CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey)) return true;
+    return false;
+}
+
+std::optional<WindowID> MacBackend::windowAt(double x, double y) {
     // The window a click here would reach. Going by the window list instead would find the invisible
     // full-screen overlays macOS keeps on top (Screenshot, Notification Center), which clicks pass through.
     const WindowID hit = (WindowID)[NSWindow windowNumberAtPoint:NSMakePoint(x, primaryHeight() - y) belowWindowWithWindowNumber:0];

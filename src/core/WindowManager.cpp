@@ -356,6 +356,7 @@ void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
         if (list.empty()) return;
         AnimationSpec spec = m_cfg.animation(anim);
         if (!animate) spec.enabled = false;
+        spec.interim = !spec.enabled && m_drag.id && m_drag.started && m_drag.resize;
         m_backend.applyFrames(list, spec);
     };
     run(moves, moveAnim);
@@ -459,7 +460,9 @@ void WindowManager::windowRefused(WindowID id, double minW, double minH) {
 
 void WindowManager::windowSettled(WindowID id, const Box& got) {
     auto* w = window(id);
-    if (!w || got.empty() || !visible(*w)) return;
+    if (!w || got.empty() || !visible(*w) || m_drag.id) return; // mid-drag sizes are already out of date
+    if (got.w < w->minW - 2) w->minW = 0; // so it can be smaller after all
+    if (got.h < w->minH - 2) w->minH = 0;
     if (w->floating) {
         // keep what we remember equal to what is there, or a resize from the left edge would creep
         if (got.w > w->floatBox.w + 2) w->minW = w->floatBox.w = got.w;
@@ -694,6 +697,7 @@ bool WindowManager::handleButton(uint32_t mods, int button, bool pressed, double
         handleKey(mods, key, false, false); // release binds
         return m_heldButtons.erase(button) > 0;
     }
+    if (m_drag.id && m_drag.button == button) endDrag(); // pressed again, so its release never reached us
     if (m_drag.id) return true; // another button while dragging
     m_press = {button, x, y};
     bool consumed = false;
@@ -727,6 +731,7 @@ void WindowManager::handleHover(double x, double y) {
     }
     if (!any) return; // a gap or the desktop: focus stays, as in Hyprland
     if (!other) return;
+    if (m_backend.menuOpen()) return;
     Window* w = windowUnder(x, y);
     if (!w || w->id == m_hover) return;
     m_hover = w->id;
@@ -745,6 +750,17 @@ void WindowManager::raiseFloating(const Window& above) {
 void WindowManager::beginDrag(bool resize) {
     if (!m_press.button || m_drag.id) return;
     Window* w = windowUnder(m_press.x, m_press.y);
+    if (!w) { // the gaps belong to the tiles beside them, as in Hyprland, or the line between two windows couldn't be grabbed
+        double best = 1e9;
+        for (auto& [id, o] : m_windows) {
+            if (!visible(o) || o.floating) continue;
+            const Box& t = o.target;
+            const double dx = std::max({t.x - m_press.x, m_press.x - t.right(), 0.0}), dy = std::max({t.y - m_press.y, m_press.y - t.bottom(), 0.0});
+            const double d = std::max(dx, dy);
+            if (d == 0) { w = nullptr; break; } // inside a tile, but something else lies on top
+            if (d < best && d <= 60) { best = d; w = &o; }
+        }
+    }
     if (!w || w->fullscreen) return;
     focus(w);
     const Box& t = w->target;
@@ -760,6 +776,7 @@ void WindowManager::beginDrag(bool resize) {
 void WindowManager::placeNow(Window& w) {
     AnimationSpec now;
     now.enabled = false;
+    now.interim = m_drag.id == w.id;
     w.target = w.floatBox.round();
     m_backend.applyFrames({FrameChange{.id = w.id, .from = w.frame, .to = w.target}}, now);
     w.frame = w.target;
@@ -808,7 +825,15 @@ void WindowManager::endDrag() {
     const Drag d = m_drag;
     m_drag = {};
     Window* w = window(d.id);
-    if (!w || !d.started || d.resize) return;
+    if (!w || !d.started) return;
+    if (d.resize) { // nothing was checked on the way; now see what the apps made of their final sizes
+        std::vector<FrameChange> all;
+        for (auto& [id, o] : m_windows) if (o.workspace == w->workspace && !o.target.empty()) all.push_back({.id = id, .from = o.target, .to = o.target});
+        AnimationSpec now;
+        now.enabled = false;
+        m_backend.applyFrames(all, now);
+        return;
+    }
     // the workspace under the cursor gets it
     const int old = w->workspace;
     if (Monitor* m = monitorAt(d.x, d.y); m && m->id != w->monitor && !w->pinned) {
