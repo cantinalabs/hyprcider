@@ -1079,11 +1079,16 @@ void WindowManager::reloadConfig() {
     for (auto& h : m_held) h.special.clear();
     auto errs = m_cfg.load();
     m_backend.showErrorBar(errs);
+    applyConfig();
+    emit("configreloaded", "");
+}
+
+void WindowManager::applyConfig() {
+    m_applyPending = false;
     for (auto& [i, w] : m_windows) applyDynamicRules(w);
     applyWorkspaceNames();
     applyReserved();
-    emit("configreloaded", "");
-    for (auto& m : m_monitors) arrangeMonitor(m);
+    retileAll();
 }
 
 void WindowManager::startup() {

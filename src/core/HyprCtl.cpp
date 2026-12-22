@@ -242,7 +242,7 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         auto p = splitArgs(rest, ' ', 2);
         if (p.size() < 2) return "keyword needs NAME VALUE";
         if (auto err = cfg.keyword(p[0], p[1])) return *err;
-        wm.retileAll();
+        wm.applyConfig();
         return "ok";
     }
     if (cmd == "reload") { wm.reloadConfig(); return "ok"; }
@@ -254,7 +254,12 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         const std::string name = wm.submap().empty() ? "default" : wm.submap();
         return json ? "{" + jstr(name) + "}\n" : name + "\n";
     }
-    if (cmd == "eval" || cmd == "repl") return cfg.isLua() ? cfg.evalLua(rest, cmd == "repl") : "eval is only supported with the lua config manager";
+    if (cmd == "eval" || cmd == "repl") {
+        if (!cfg.isLua()) return "eval is only supported with the lua config manager";
+        std::string r = cfg.evalLua(rest, cmd == "repl");
+        wm.flushPending();
+        return r;
+    }
     if (cmd == "status") {
         const char* kind = cfg.isLua() ? "lua" : "hyprlang";
         return json ? std::format("{{\n    \"configProvider\": \"{}\",\n    \"backend\": \"macos\"\n}}\n", kind) : std::format("configProvider: {}\nbackend: macos\n", kind);

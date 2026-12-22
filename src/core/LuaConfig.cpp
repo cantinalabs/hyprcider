@@ -207,9 +207,12 @@ static int hDefineSubmap(lua_State* L) {
     return 0;
 }
 
+static void changed(Config* c) { if (c->wm) c->wm->configChanged(); }
+
 static int hConfig(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
     flatten(L, self(L), 1, "", false);
+    changed(self(L));
     return 0;
 }
 
@@ -295,6 +298,7 @@ static int hWindowRule(lua_State* L) {
         lua_pop(L, 1);
     }
     pushRule(L, c->addRule(r), false);
+    changed(c);
     return 1;
 }
 
@@ -336,6 +340,7 @@ static int hDispatch(lua_State* L) {
 static int hStore(lua_State* L) { // hl.monitor / hl.workspace_rule
     Config* c = self(L);
     std::string what = lua_tostring(L, lua_upvalueindex(1));
+    changed(c);
     if (lua_istable(L, 1) && what == "monitor") {
         for (const char* k : {"reserved", "reserved_area"}) {
             lua_getfield(L, 1, k);

@@ -1772,6 +1772,25 @@ rule = hl.window_rule({ match = { class = "gamma" }, float = true, enabled = fal
     CHECK(bad.c.errors()[0].find(":1:") != std::string::npos && bad.c.errors()[2].find(":3:") != std::string::npos);
 }
 
+static void testChangesWhileRunning() {
+    Rig r(R"(hl.config({ general = { gaps_in = 0, gaps_out = 0, border_size = 0 }, animations = { enabled = false }, dwindle = { force_split = 2 } })
+hl.bind("SUPER + G", function() hl.config({ general = { gaps_out = 50 } }) end)
+)", 1, "hyprland.lua");
+    r.open(1); r.open(2); r.open(3);
+    auto ctl = [&](const std::string& s) { return handleHyprCtl(r.wm, s, {}); };
+    NEAR(r.w(1).target.w, 500);
+    CHECK(ctl("eval hl.config({ general = { layout = 'monocle' } })") == "ok");
+    NEAR(r.w(3).target.w, 1000);
+    CHECK(ctl("eval hl.config({ general = { layout = 'master' } })") == "ok");
+    NEAR(r.w(1).target.w + r.w(2).target.w, 1000);
+    CHECK(r.wm.handleKey(MOD_SUPER, "g", true, false));
+    NEAR(std::min({r.w(1).target.x, r.w(2).target.x, r.w(3).target.x}), 50);
+    CHECK(ctl("eval hl.workspace_rule({ workspace = '1', gaps_out = 10 })") == "ok");
+    NEAR(std::min({r.w(1).target.x, r.w(2).target.x, r.w(3).target.x}), 10);
+    CHECK(ctl("eval hl.monitor({ output = 'eDP-1', reserved = { left = 100 } })") == "ok");
+    NEAR(std::min({r.w(1).target.x, r.w(2).target.x, r.w(3).target.x}), 110);
+}
+
 static void testExec() {
     CHECK(parseExec("[workspace 2 silent; float] kitty -e top").cmd == "kitty -e top");
     CHECK(parseExec("[workspace 2 silent; float] kitty").rules.size() == 2);
@@ -1883,6 +1902,7 @@ int main(int argc, char** argv) {
     testWorkspaceAnimation();
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
     if (argc > 1) testLuaApi();
+    testChangesWhileRunning();
     testBorders();
     testLua(argv[1]);
     testBezier();

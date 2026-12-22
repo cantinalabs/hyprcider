@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace hm {
@@ -79,8 +80,13 @@ class WindowManager {
     void endDrag();
     void reloadConfig();
     void retileAll() { for (auto& m : m_monitors) arrangeMonitor(m); }
-    // hyprland.lua can ask for a reload from inside a bind; it runs once the Lua call returns.
-    void flushPending() { if (m_reloadPending) { m_reloadPending = false; reloadConfig(); } }
+    void applyConfig();                           // options and rules as they are now, on every window
+    // hyprland.lua can ask for a reload, or change options and rules, from inside a bind; that is acted on once the Lua call returns.
+    void configChanged() { m_applyPending = true; }
+    void flushPending() {
+        if (std::exchange(m_reloadPending, false)) reloadConfig();
+        else if (std::exchange(m_applyPending, false)) applyConfig();
+    }
     void quitting();                              // exec-shutdown
     void startup();                               // exec-once etc.
 
@@ -252,7 +258,7 @@ class WindowManager {
     bool                       keyMatches(const Bind& b, const std::string& key, const std::string& phys) const;
     bool                       submapMatches(const Bind& b) const;
     int                        chordMatches(const Bind& b) const;
-    bool                       m_reloadPending = false;
+    bool                       m_reloadPending = false, m_applyPending = false;
     struct Ran { bool ok = true, pass = false; };
     Ran                        runBind(const Bind& b);
     bool                       bindMatches(const Bind& b, uint32_t mods, const std::string& key) const;
