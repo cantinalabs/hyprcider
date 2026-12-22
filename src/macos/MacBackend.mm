@@ -517,20 +517,14 @@ bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
 }
 
 std::optional<WindowID> MacBackend::windowAt(double x, double y) {
-    // front to back; a menu, the Dock or another app's panel on top means "none of ours"
+    // an open menu keeps the mouse to itself, even beside it
     NSArray* infos = (__bridge_transfer NSArray*)CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
-    for (NSDictionary* d in infos) // an open menu keeps the mouse to itself, even beside it
+    for (NSDictionary* d in infos)
         if ([d[(__bridge id)kCGWindowLayer] intValue] == CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey)) return 0;
-    for (NSDictionary* d in infos) {
-        CGRect r;
-        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d[(__bridge id)kCGWindowBounds], &r) || !CGRectContainsPoint(r, CGPointMake(x, y))) continue;
-        if ([d[(__bridge id)kCGWindowAlpha] doubleValue] < 0.05) continue;
-        const WindowID wid = [d[(__bridge id)kCGWindowNumber] unsignedIntValue];
-        if (m_windows.contains(wid)) return wid;
-        if ([d[(__bridge id)kCGWindowLayer] intValue] >= 1000 || ([d[(__bridge id)kCGWindowOwnerPID] intValue] == getpid() && [d[(__bridge id)kCGWindowLayer] intValue] > kCGFloatingWindowLevel)) continue; // screen-wide overlays, our own bars
-        return 0;
-    }
-    return 0;
+    // The window a click here would reach. Going by the window list instead would find the invisible
+    // full-screen overlays macOS keeps on top (Screenshot, Notification Center), which clicks pass through.
+    const WindowID hit = (WindowID)[NSWindow windowNumberAtPoint:NSMakePoint(x, primaryHeight() - y) belowWindowWithWindowNumber:0];
+    return m_windows.contains(hit) ? hit : 0;
 }
 
 bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
