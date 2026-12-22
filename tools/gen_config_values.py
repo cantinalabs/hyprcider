@@ -6,7 +6,7 @@ Usage: tools/gen_config_values.py path/to/ConfigValues.cpp > third_party/hyprlan
 
 Each line becomes HM_VALUE(kind, "name", default) where kind is one of
 INT, FLOAT, STR, VEC2. Colors and bools are INT (hyprlang parses rgba()).
-Gradients, CSS gaps and font weights are STR: hyprmac parses those itself.
+Gradients, CSS gaps and font weights are STR: Hyprcider parses those itself.
 """
 import re, sys
 

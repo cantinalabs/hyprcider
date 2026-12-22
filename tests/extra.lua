@@ -23,6 +23,6 @@ hl.notification.create({ text = "hi", duration = 1000 })
 hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" }) -- does nothing on a mac
 hl.bind("SUPER + H", function() helpers.mark() end)
 
-if tostring(hl.version()):find("hyprmac") then
-    hl.config({ hyprmac = { super_key = "option" } })
+if tostring(hl.version()):find("hyprcider") then
+    hl.config({ hyprcider = { super_key = "option" } })
 end

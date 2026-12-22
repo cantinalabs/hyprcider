@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
                       "          devices dismissnotify dispatch eval getoption getprop globalshortcuts instances keyword kill layers\n"
                       "          layouts locked monitors notify plugin reload repl rollinglog [-f] setcursor seterror setprop splash\n"
                       "          status submap switchxkblayout systeminfo version workspacerules workspaces\n"
-                      "hyprmac:  settings   mac brightness|lock|media   animtest [ax|live|snapshot] [N]   animstats");
+                      "Hyprcider: settings   mac brightness|lock|media   animtest [ax|live|snapshot] [N]   animstats");
             return 0;
         } else args.push_back(a);
     }
@@ -104,7 +104,7 @@ int main(int argc, char** argv) {
     if (const char* sig = std::getenv("HYPRLAND_INSTANCE_SIGNATURE"); sig && *sig && inst < 0) dir = fs::path(runtimeDir()) / "hypr" / sig;
     else {
         auto all = instances();
-        if (all.empty()) { std::fputs("HYPRLAND_INSTANCE_SIGNATURE not set and no hyprmac instance found. Is hyprmac running?\n", stderr); return 2; }
+        if (all.empty()) { std::fputs("HYPRLAND_INSTANCE_SIGNATURE not set and no Hyprcider instance found. Is Hyprcider running?\n", stderr); return 2; }
         if (inst >= (int)all.size()) { std::fputs("no such instance\n", stderr); return 1; }
         dir = inst < 0 ? all.back() : all[(size_t)inst];
     }

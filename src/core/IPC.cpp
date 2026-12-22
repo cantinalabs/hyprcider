@@ -56,7 +56,7 @@ static int listenOn(const std::string& path) {
 
 IPCServer::IPCServer(Handler h, RunOnMain onMain) : m_handler(std::move(h)), m_onMain(std::move(onMain)) {
     std::random_device rd;
-    m_signature = std::format("hyprmac_{}_{:08x}", (long long)std::time(nullptr), rd());
+    m_signature = std::format("hyprcider_{}_{:08x}", (long long)std::time(nullptr), rd());
 }
 
 IPCServer::~IPCServer() { stop(); }
@@ -69,7 +69,7 @@ bool IPCServer::start() {
     m_reqFd = listenOn(m_dir + "/.socket.sock");
     m_evFd  = listenOn(m_dir + "/.socket2.sock");
     if (m_reqFd < 0 || m_evFd < 0) return false;
-    std::ofstream(m_dir + "/hyprland.lock") << getpid() << "\nhyprmac\n";
+    std::ofstream(m_dir + "/hyprland.lock") << getpid() << "\nhyprcider\n";
     if (pipe(m_wake) != 0) return false;
     m_running = true;
     m_thread  = std::thread([this] { serve(); });

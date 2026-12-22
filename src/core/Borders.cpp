@@ -136,7 +136,7 @@ Gradient WindowManager::borderColorOf(const Window& w, bool active) const {
     if (!w.borderColor.empty()) if (auto g = ruleColor(w.borderColor, active); !g.colors.empty()) return g;
     const auto group = m_groups.find(w.group);
     const bool locked = group != m_groups.end() && (group->second.locked || m_groupsLocked);
-    if (!locked && !m_wallpaper.empty() && m_cfg.getStr("hyprmac:border_colors") == "wallpaper") {
+    if (!locked && !m_wallpaper.empty() && m_cfg.getStr("hyprcider:border_colors") == "wallpaper") {
         auto it = m_wallpaper.find(w.monitor);
         if (it == m_wallpaper.end()) it = m_wallpaper.begin(); // couldnt read this one
         return active ? it->second.active : it->second.inactive;
@@ -148,7 +148,7 @@ Gradient WindowManager::borderColorOf(const Window& w, bool active) const {
 
 void WindowManager::updateBorders() {
     std::vector<Border> want;
-    if (m_cfg.getInt("hyprmac:borders"))
+    if (m_cfg.getInt("hyprcider:borders"))
         for (auto& [id, w] : m_windows) {
             const double size = borderSizeOf(w);
             if (size <= 0 || w.behind || w.away || w.hidden || w.fullscreen == 2 || !(w.pinned || laidOut(w.workspace))) continue;

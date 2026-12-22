@@ -186,7 +186,7 @@ void WindowManager::showTab(WindowID id) { if (auto* w = window(id)) focus(w); }
 // the middle stacks and the edges go beside
 WindowManager::Drop WindowManager::dropAt(WindowID id, double x, double y) {
     Window* w = window(id);
-    if (!w || !m_cfg.getInt("hyprmac:title_bar_stacking")) return {};
+    if (!w || !m_cfg.getInt("hyprcider:title_bar_stacking")) return {};
     if (m_groupsLocked && !m_cfg.getInt("binds:ignore_group_lock")) return {};
     for (auto& [i, t] : m_windows) {
         if (t.floating || t.fullscreen || t.behind || !visible(t) || (i == id && !w->group)) continue;

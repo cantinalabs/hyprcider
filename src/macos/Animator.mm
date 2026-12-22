@@ -35,7 +35,7 @@ static std::string patchJson(std::string json, const std::string& key, double v)
 }
 
 Animator::Animator(SAClient& sa, SetFrame setFrame) : m_sa(sa), m_setFrame(std::move(setFrame)) {
-    NSString* dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/hyprmac"];
+    NSString* dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/hyprcider"];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     m_logPath = std::string([dir UTF8String]) + "/animations.jsonl";
 }

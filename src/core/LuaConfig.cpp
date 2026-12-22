@@ -392,7 +392,7 @@ static int hLoad(lua_State* L) { // hl.load
     return 0;
 }
 
-static int hVersion(lua_State* L) { lua_pushstring(L, "0.57.2-hyprmac"); return 1; }
+static int hVersion(lua_State* L) { lua_pushstring(L, "0.57.2-hyprcider"); return 1; }
 static int hPrint(lua_State* L) {
     std::string out;
     for (int i = 1; i <= lua_gettop(L); ++i) out += (i > 1 ? "\t" : "") + luaText(L, i);

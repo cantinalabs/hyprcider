@@ -45,7 +45,7 @@ percent() {
 out_volume() { osascript -e 'output volume of (get volume settings)' | sed 's/missing value/100/'; }
 in_volume() { osascript -e 'input volume of (get volume settings)'; }
 out_muted() { [ "$(osascript -e 'output muted of (get volume settings)')" = true ]; }
-mic=${TMPDIR:-/tmp}/hyprmac-mic-volume
+mic=${TMPDIR:-/tmp}/hyprcider-mic-volume
 # output or input volume
 set_volume() {
     if [ "$1" = in ]; then osascript -e "set volume input volume $(percent "$2" "$(in_volume)")"
@@ -87,7 +87,7 @@ launcher() { open -b com.apple.apps.launcher 2> /dev/null || open -b com.apple.l
 # pick a line from stdin
 menu() {
     items=$(cat); [ -n "$items" ] || exit 1
-    r=$(osascript -e 'on run argv' -e 'activate' -e 'set r to choose from list (paragraphs of (item 1 of argv)) with prompt (item 2 of argv) with title "hyprmac"' \
+    r=$(osascript -e 'on run argv' -e 'activate' -e 'set r to choose from list (paragraphs of (item 1 of argv)) with prompt (item 2 of argv) with title "Hyprcider"' \
         -e 'if r is false then return ""' -e 'return item 1 of r' -e 'end run' "$items" "${1:-Choose:}")
     [ -n "$r" ] || exit 1
     printf '%s\n' "$r"

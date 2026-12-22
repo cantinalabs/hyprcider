@@ -143,7 +143,7 @@ std::shared_ptr<AXMover::Worker> AXMover::worker(pid_t pid) {
     auto& w = m_workers[pid];
     if (!w) {
         w        = std::make_shared<Worker>();
-        w->queue = dispatch_queue_create("hyprmac.mover", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+        w->queue = dispatch_queue_create("hyprcider.mover", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
         w->app   = AXUIElementCreateApplication(pid);
     }
     return w;

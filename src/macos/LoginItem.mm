@@ -3,7 +3,7 @@
 
 namespace hm {
 
-static NSString* const LABEL = @"local.hyprmac.login";
+static NSString* const LABEL = @"local.hyprcider.login";
 static NSString* fileIn(const std::string& dir) { return [NSString stringWithFormat:@"%s/%@.plist", dir.c_str(), LABEL]; }
 
 std::string launchAgentsDir() { return [[NSHomeDirectory() stringByAppendingPathComponent:@"Library/LaunchAgents"] UTF8String]; }
@@ -24,7 +24,7 @@ bool setOpensAtLogin(bool on, const std::string& dir) {
         @"RunAtLoad" : @YES,
         @"LimitLoadToSessionType" : @"Aqua",
         @"ProcessType" : @"Interactive",
-        @"StandardErrorPath" : [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/hyprmac.log"],
+        @"StandardErrorPath" : [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/hyprcider.log"],
     };
     return [agent writeToFile:fileIn(dir) atomically:YES];
 }

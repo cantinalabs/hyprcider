@@ -11,7 +11,7 @@ namespace hm {
 
 SAClient::SAClient() {
     const char* user = getenv("USER");
-    m_path = std::string("/tmp/hyprmac-sa_") + (user ? user : "unknown") + ".socket";
+    m_path = std::string("/tmp/hyprcider-sa_") + (user ? user : "unknown") + ".socket";
 }
 
 bool SAClient::available(bool recheck) {

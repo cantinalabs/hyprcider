@@ -1,12 +1,12 @@
-# hyprmac
+# Hyprcider
 
 [Hyprland](https://hypr.land)'s tiling, keybindings, config and `hyprctl` on macOS.
 
 Bring your `hyprland.lua` or `hyprland.conf` and your Mac windows tile the way
-your Linux ones do. No config yet? hyprmac writes Hyprland's default one and a
+your Linux ones do. No config yet? Hyprcider writes Hyprland's default one and a
 guide walks you through the rest. It works with **System Integrity Protection on**.
 
-> hyprmac is an independent project. It isn't made or endorsed by the Hyprland developers.
+> Hyprcider is an independent project. It isn't made or endorsed by the Hyprland developers.
 
 - [Features](#features)
 - [Installation](#installation)
@@ -50,25 +50,25 @@ Clone this repository, then in its folder:
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure   # optional
-./build/hyprmac
+./build/hyprcider
 ```
 
 To keep it somewhere permanent, install it into a folder of its own:
 
 ```sh
-cmake --install build --prefix ~/.local/opt/hyprmac
-~/.local/opt/hyprmac/hyprmac
+cmake --install build --prefix ~/.local/opt/hyprcider
+~/.local/opt/hyprcider/hyprcider
 ```
 
-Keep that folder together: hyprmac uses the files next to it. For `hyprctl` in your
+Keep that folder together: Hyprcider uses the files next to it. For `hyprctl` in your
 own shell, add the folder to your `PATH`.
 
-**Updating:** pull, build and install again, then restart hyprmac. macOS ties the Accessibility
-permission to the exact build, so after an update remove hyprmac from the Accessibility list and allow it again.
+**Updating:** pull, build and install again, then restart Hyprcider. macOS ties the Accessibility
+permission to the exact build, so after an update remove Hyprcider from the Accessibility list and allow it again.
 
-**Uninstalling:** quit hyprmac, turn off *Open hyprmac at login* in its settings first, then delete its folder.
-What it may have left behind: `~/Library/LaunchAgents/local.hyprmac.login.plist`, `~/Library/Logs/hyprmac.log`,
-`~/Library/Logs/hyprmac/`, and `hyprmac-settings.conf` and `.hyprmac-welcome-done` in `~/.config/hypr`.
+**Uninstalling:** quit Hyprcider, turn off *Open Hyprcider at login* in its settings first, then delete its folder.
+What it may have left behind: `~/Library/LaunchAgents/local.hyprcider.login.plist`, `~/Library/Logs/hyprcider.log`,
+`~/Library/Logs/hyprcider/`, and `hyprcider-settings.conf` and `.hyprcider-welcome-done` in `~/.config/hypr`.
 
 ## First launch
 
@@ -79,12 +79,12 @@ A guide opens and takes you through:
 2. **Your Super key.** Command, Control or Option. The guide shows which Mac shortcuts each one costs you with *your* config.
 3. **The shortcuts to know**, read from your config.
 4. **Choices:** open at login, stacking, focus follows the mouse, borders, animations.
-5. **macOS settings that get in the way**, such as Stage Manager. hyprmac tells you about them and doesn't change them.
+5. **macOS settings that get in the way**, such as Stage Manager. Hyprcider tells you about them and doesn't change them.
 
 The guide is also in the menu bar icon's menu, along with Settings, Reload Config and Quit.
 Quitting leaves your windows where they are and brings back those on hidden workspaces.
 
-To try hyprmac on one app and leave the rest alone: `./build/hyprmac --only-pid PID`.
+To try Hyprcider on one app and leave the rest alone: `./build/hyprcider --only-pid PID`.
 
 ## Default keybindings
 
@@ -107,9 +107,9 @@ These are Hyprland's. Super is Command unless you choose another key.
 | Super + scroll | Next or previous workspace |
 | Super + left drag | Rearrange windows |
 | Super + right drag | Resize windows |
-| Super + M | Quit hyprmac |
+| Super + M | Quit Hyprcider |
 
-With Command as Super, these win over the Mac's own Command + C, V, Q, M and so on while hyprmac runs.
+With Command as Super, these win over the Mac's own Command + C, V, Q, M and so on while Hyprcider runs.
 There are two ways around that, both in Settings:
 
 - **Use Control for copy, paste, undo and other ⌘ shortcuts.** Control + C copies, Control + V pastes, Control + Z undoes, and
@@ -119,21 +119,21 @@ There are two ways around that, both in Settings:
 
 ## Configuration
 
-hyprmac reads the first of these it finds:
+Hyprcider reads the first of these it finds:
 
 1. `~/.config/hypr/hyprland.lua` (current Hyprland)
 2. `~/.config/hypr/hyprland.conf` (older Hyprland)
 
 or the file you name with `-c PATH`. The [Hyprland wiki](https://wiki.hypr.land) describes everything they can hold.
 
-**The settings window** never edits your config. Its changes go to `hyprmac-settings.conf` next to it and apply on top.
+**The settings window** never edits your config. Its changes go to `hyprcider-settings.conf` next to it and apply on top.
 *Undo All Changes* removes them.
 
-**Mac-only options** live under `hyprmac`, a category Hyprland doesn't have. Guard them so the same file still loads on Linux:
+**Mac-only options** live under `hyprcider`, a category Hyprland doesn't have. Guard them so the same file still loads on Linux:
 
 ```lua
-if tostring(hl.version()):find("hyprmac") then
-    hl.config({ hyprmac = {
+if tostring(hl.version()):find("hyprcider") then
+    hl.config({ hyprcider = {
         super_key          = "cmd",   -- "cmd", "ctrl" or "option"
         control_shortcuts  = false,   -- Control + C, V, Z, ... do what Command + C, V, Z, ... do
         title_bar_stacking = true,    -- stack windows by dropping one on another by its title bar
@@ -145,7 +145,7 @@ end
 
 ## Default hyprland.lua
 
-With no config, hyprmac writes this file to `~/.config/hypr/hyprland.lua`, with a few lines about the Super key above it.
+With no config, Hyprcider writes this file to `~/.config/hypr/hyprland.lua`, with a few lines about the Super key above it.
 It is Hyprland's own example config (BSD-3-Clause), unchanged, and also in [`examples/hyprland.lua`](examples/hyprland.lua).
 
 <details>
@@ -530,7 +530,7 @@ Drag a window by its title bar, without holding Super:
 - Drop it near an **edge** to put it beside that window instead.
 - **Click a tab** to switch to its window, **pull it off** the bar to take the window out, **middle-click** it to close the window.
 
-To turn this off, untick *Stack windows by dragging their title bar* in Settings, or set `hyprmac.title_bar_stacking` to `false`.
+To turn this off, untick *Stack windows by dragging their title bar* in Settings, or set `hyprcider.title_bar_stacking` to `false`.
 
 Stacks are Hyprland's groups, so its dispatchers work on them as well, whether or not title bar stacking is on:
 
@@ -544,7 +544,7 @@ Shortcuts for the next and previous tab can also be set in Settings, under Stack
 
 ## Workspaces and macOS Desktops
 
-Workspaces are hyprmac's own, as on Linux: switching is instant and needs no Mission Control. Each macOS Desktop
+Workspaces are Hyprcider's own, as on Linux: switching is instant and needs no Mission Control. Each macOS Desktop
 has its own workspaces and layout, and windows you open there fill that Desktop only.
 
 ## Scripting with hyprctl
@@ -557,12 +557,12 @@ hyprctl getoption general:gaps_in
 hyprctl rollinglog -f
 ```
 
-It finds the running hyprmac by itself, and programs hyprmac starts have `HYPRLAND_INSTANCE_SIGNATURE` set. The event socket
-(`.socket2.sock`) is where Hyprland puts it, under `$XDG_RUNTIME_DIR/hypr/`; macOS doesn't set that variable, so hyprmac
+It finds the running Hyprcider by itself, and programs Hyprcider starts have `HYPRLAND_INSTANCE_SIGNATURE` set. The event socket
+(`.socket2.sock`) is where Hyprland puts it, under `$XDG_RUNTIME_DIR/hypr/`; macOS doesn't set that variable, so Hyprcider
 prints the values to export when it starts.
 
 `hyprctl version` reports the Hyprland version your kind of config belongs to, so scripts pick the right syntax.
-hyprmac adds `settings`, and `mac brightness`, `mac lock` and `mac media`.
+Hyprcider adds `settings`, and `mac brightness`, `mac lock` and `mac media`.
 
 ## What carries over from Linux
 
@@ -578,30 +578,30 @@ A volume, brightness or play key whose bind does what macOS does with it anyway 
 
 ## Limits on macOS
 
-Some of Hyprland can't be done from outside the window server. hyprmac does the closest thing that works.
+Some of Hyprland can't be done from outside the window server. Hyprcider does the closest thing that works.
 
 **With SIP on**
 
-- **Smallest window sizes.** Apps set their own minimum and macOS won't go below it. hyprmac learns each window's minimum and
+- **Smallest window sizes.** Apps set their own minimum and macOS won't go below it. Hyprcider learns each window's minimum and
   gives it that room. If the tiles can't all fit, windows overlap inside the screen with every title bar in reach.
 - **Resize animations.** An app has to redraw itself at every size. Those that keep up are resized frame by frame; slower ones
   (many browsers and terminals) take their new size at once and glide into place.
 - **Opacity, blur, shadows, dimming and rounding** of other apps' windows aren't available, nor are fades and closing animations.
-- **Moving a window to a workspace on another Desktop.** Drag it there in Mission Control and hyprmac tiles it.
+- **Moving a window to a workspace on another Desktop.** Drag it there in Mission Control and Hyprcider tiles it.
 - **Going to a workspace on another Desktop** needs *When switching to an application, switch to a Space with open windows*
   in System Settings > Desktop & Dock.
 - **Workspace slides** need a free side. With a display next to this one, workspaces glide up instead.
 
 **With SIP partly off** there is an experimental payload for the Dock that animates windows without waiting for the app. It is optional,
-hyprmac never changes SIP, and turning SIP off lowers your Mac's protection. See [docs/TESTING.md](docs/TESTING.md).
+Hyprcider never changes SIP, and turning SIP off lowers your Mac's protection. See [docs/TESTING.md](docs/TESTING.md).
 
 ## Troubleshooting
 
-- **Nothing tiles, or keys do nothing.** Check Accessibility. If hyprmac is on in the list but was rebuilt since, remove it and allow it again.
+- **Nothing tiles, or keys do nothing.** Check Accessibility. If Hyprcider is on in the list but was rebuilt since, remove it and allow it again.
   Password fields and some password managers block shortcuts while they are active; that is macOS's secure input.
-- **A window won't tile.** Dialogs, palettes and windows that can't be resized float, as on Linux. `hyprctl clients` shows what hyprmac sees.
+- **A window won't tile.** Dialogs, palettes and windows that can't be resized float, as on Linux. `hyprctl clients` shows what Hyprcider sees.
 - **Windows keep jumping.** Turn off Stage Manager and *Drag windows to screen edges to tile*, and quit other window managers.
-- **A window is out of reach.** Quit hyprmac from its menu or with Ctrl-C: every window comes back on screen.
+- **A window is out of reach.** Quit Hyprcider from its menu or with Ctrl-C: every window comes back on screen.
 - **Something in the config has no effect.** `hyprctl configerrors` lists mistakes, `hyprctl rollinglog` what was skipped and why.
 
 ## Contributing
@@ -633,7 +633,7 @@ third_party/    Lua, hyprlang, hyprutils, Hyprland's option table
 
 ## Licence and thanks
 
-hyprmac is [MIT licensed](LICENSE). It includes hyprlang (LGPL-3.0, built as a replaceable shared library), Lua (MIT), and parts of
+Hyprcider is [MIT licensed](LICENSE). It includes hyprlang (LGPL-3.0, built as a replaceable shared library), Lua (MIT), and parts of
 hyprutils and Hyprland (BSD-3-Clause); see [NOTICE.md](NOTICE.md).
 
 Thanks to [Hyprland](https://github.com/hyprwm/Hyprland) and its contributors, whose design this follows, and to

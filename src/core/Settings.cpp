@@ -8,7 +8,7 @@
 namespace hm {
 
 std::string Settings::pathFor(const std::string& configPath) {
-    return (std::filesystem::path(configPath).parent_path() / "hyprmac-settings.conf").string();
+    return (std::filesystem::path(configPath).parent_path() / "hyprcider-settings.conf").string();
 }
 
 std::vector<std::pair<std::string, std::string>> Settings::parse(const std::string& path) {
@@ -32,7 +32,7 @@ bool Settings::save() const {
     const std::string tmp = m_path + ".new"; // write to a temp file first
     {
         std::ofstream f(tmp);
-        f << "# written by the hyprmac settings window and applied on top of your config\n"
+        f << "# written by the hyprcider settings window and applied on top of your config\n"
              "# delete this file to go back to just your config\n";
         for (auto& [k, v] : m_lines) f << k << " = " << v << "\n";
         if (!f.flush()) return false;
@@ -107,9 +107,9 @@ std::string describeAction(const std::string& d, const std::string& arg) {
         {"killactive", "Close window"}, {"closewindow", "Close window"}, {"togglefloating", "Float or tile window"}, {"setfloating", "Float window"},
         {"settiled", "Tile window"}, {"pseudo", "Keep window's own size in its tile"}, {"centerwindow", "Centre floating window"}, {"pin", "Pin floating window to every workspace"},
         {"togglesplit", "Turn split"}, {"togglegroup", "Stack or unstack windows"}, {"moveoutofgroup", "Take window out of the stack"}, {"swapsplit", "Swap the halves of the split"}, {"cyclenext", arg.starts_with("prev") ? "Focus previous window" : "Focus next window"},
-        {"focuscurrentorlast", "Focus last window"}, {"exit", "Quit hyprmac"}, {"reload", "Reload config"}, {"lua", "Custom Lua function"}, {"pass", "Nothing (not available on the Mac)"}};
+        {"focuscurrentorlast", "Focus last window"}, {"exit", "Quit Hyprcider"}, {"reload", "Reload config"}, {"lua", "Custom Lua function"}, {"pass", "Nothing (not available on the Mac)"}};
     auto side = [&] { auto i = SIDE.find(arg.substr(0, 1)); return i == SIDE.end() ? arg : i->second; };
-    if (d == "exec" || d == "execr") return arg.find("hl.dsp.exit") != std::string::npos ? "Quit hyprmac" : "Run: " + arg;
+    if (d == "exec" || d == "execr") return arg.find("hl.dsp.exit") != std::string::npos ? "Quit Hyprcider" : "Run: " + arg;
     if (d == "workspace") return "Go to " + workspaceWords(arg);
     if (d == "movetoworkspace") return "Move window to " + workspaceWords(arg);
     if (d == "movetoworkspacesilent") return "Send window to " + workspaceWords(arg);

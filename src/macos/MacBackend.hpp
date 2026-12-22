@@ -116,7 +116,7 @@ class MacBackend final : public IBackend {
     Animator                          m_anim;
     GroupBars                         m_bars;
     Borders                           m_borders;
-    void                              checkWallpaper(); // for hyprmac:border_colors
+    void                              checkWallpaper(); // for hyprcider:border_colors
     std::map<int, std::string>        m_wallpapers; // the picture we last looked at
     int                               m_wallpaperTick = 0;
     // title bar drag
@@ -139,7 +139,7 @@ class MacBackend final : public IBackend {
     std::set<WindowID>                m_parked;   // hidden with their workspace
     std::map<WindowID, int>           m_moveSerial;
     // focus waits on the app so keep it off the main thread
-    dispatch_queue_t                  m_axQueue = dispatch_queue_create("hyprmac.focus", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    dispatch_queue_t                  m_axQueue = dispatch_queue_create("hyprcider.focus", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     std::shared_ptr<std::atomic<uint64_t>> m_focusSerial = std::make_shared<std::atomic<uint64_t>>(0);
     std::string                       m_methodOverride;
     std::map<uint16_t, std::string>   m_layoutKeys; // keys that differ from a us layout

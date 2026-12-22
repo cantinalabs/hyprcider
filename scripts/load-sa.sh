@@ -1,5 +1,5 @@
 #!/bin/sh
-# loads hyprmac-sa into dock for the live animations
+# loads hyprcider-sa into dock for the live animations
 # needs sip partly off which you have to do yourself from recovery
 # run csrutil enable --without fs --without debug --without nvram
 # then sudo nvram boot-args=-arm64e_preview_abi and reboot
@@ -7,8 +7,8 @@
 # killall Dock unloads it
 set -eu
 
-DYLIB="${1:-$(cd "$(dirname "$0")/.." && pwd)/build/hyprmac-sa.dylib}"
-SOCK="/tmp/hyprmac-sa_${USER}.socket"
+DYLIB="${1:-$(cd "$(dirname "$0")/.." && pwd)/build/hyprcider-sa.dylib}"
+SOCK="/tmp/hyprcider-sa_${USER}.socket"
 
 if [ ! -f "$DYLIB" ]; then
     echo "Can't find $DYLIB. Build first: cmake --build build" >&2
@@ -28,18 +28,18 @@ if [ "$(uname -m)" = "arm64" ] && ! nvram boot-args 2>/dev/null | grep -q arm64e
 fi
 
 if [ -S "$SOCK" ] && printf 'ping\n' | nc -U -w 1 "$SOCK" 2>/dev/null | grep -q pong; then
-    echo "hyprmac-sa is already loaded in Dock."
+    echo "hyprcider-sa is already loaded in Dock."
     exit 0
 fi
 
 DOCK_PID="$(pgrep -x Dock)"
 echo "Loading $DYLIB into Dock (pid $DOCK_PID)..."
-sudo lldb --batch -p "$DOCK_PID" -o "process load \"$DYLIB\"" -o "process detach" >/tmp/hyprmac-sa-load.log 2>&1 || true
+sudo lldb --batch -p "$DOCK_PID" -o "process load \"$DYLIB\"" -o "process detach" >/tmp/hyprcider-sa-load.log 2>&1 || true
 
 sleep 0.5
 if printf 'ping\n' | nc -U -w 1 "$SOCK" 2>/dev/null | grep -q pong; then
-    echo "Loaded. Restart hyprmac (or run: hyprctl animstats) to pick it up."
+    echo "Loaded. Restart Hyprcider (or run: hyprctl animstats) to pick it up."
 else
-    echo "Dock didn't answer on $SOCK. lldb's output is in /tmp/hyprmac-sa-load.log." >&2
+    echo "Dock didn't answer on $SOCK. lldb's output is in /tmp/hyprcider-sa-load.log." >&2
     exit 1
 fi

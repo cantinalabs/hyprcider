@@ -9,4 +9,4 @@
 | Hyprland 0.57.2 example config | `examples/hyprland.lua` | BSD-3-Clause | Hyprland's default config, written out on first start; also shown in the README. Licence text: `third_party/hyprland-values/LICENSE`. |
 | yabai | (no code copied) | MIT | The animation path (proxy capture, `SLSTransactionSetWindowTransform`, swapping proxies through Dock's connection) follows the approach in yabai's `window_manager.c` and `osax/payload.m`. |
 
-hyprlang is **LGPL-3.0-only**, as its `COPYRIGHT` file says. The rest of hyprmac is MIT; hyprlang is only ever linked dynamically.
+hyprlang is **LGPL-3.0-only**, as its `COPYRIGHT` file says. The rest of Hyprcider is MIT; hyprlang is only ever linked dynamically.

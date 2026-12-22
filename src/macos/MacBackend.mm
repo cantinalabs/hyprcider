@@ -77,7 +77,7 @@ MacBackend::MacBackend(Config& cfg)
 
 std::string MacBackend::method() const {
     if (!m_methodOverride.empty()) return m_methodOverride;
-    auto m = m_cfg.getStr("hyprmac:animation_method");
+    auto m = m_cfg.getStr("hyprcider:animation_method");
     return m.empty() ? "live" : m;
 }
 
@@ -170,7 +170,7 @@ static std::vector<uint32_t> pixelsOf(NSURL* url) {
 
 void MacBackend::checkWallpaper() {
     if (!m_wm) return;
-    if (m_cfg.getStr("hyprmac:border_colors") != "wallpaper") { m_wallpapers.clear(); return; }
+    if (m_cfg.getStr("hyprcider:border_colors") != "wallpaper") { m_wallpapers.clear(); return; }
     int i = 0;
     for (NSScreen* s in NSScreen.screens) {
         const int id  = i++;
@@ -887,7 +887,7 @@ void MacBackend::startEventTap() {
                        CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp) | CGEventMaskBit(kCGEventOtherMouseDragged) |
                        CGEventMaskBit(kCGEventScrollWheel) | CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(NX_SYSDEFINED);
     tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, tapCallback, nullptr);
-    if (!tap) { log(LogLevel::Err, "could not create the key event tap: allow hyprmac in Privacy & Security > Accessibility and Input Monitoring"); return; }
+    if (!tap) { log(LogLevel::Err, "could not create the key event tap: allow Hyprcider in Privacy & Security > Accessibility and Input Monitoring"); return; }
     CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(nullptr, tap, 0);
     CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
     CFRelease(src);
@@ -896,7 +896,7 @@ void MacBackend::startEventTap() {
 
 uint32_t MacBackend::modsFrom(CGEventFlags f) const {
     // super is cmd unless super_key says otherwise
-    const std::string superKey = m_cfg.getStr("hyprmac:super_key");
+    const std::string superKey = m_cfg.getStr("hyprcider:super_key");
     const bool cmd = f & kCGEventFlagMaskCommand, opt = f & kCGEventFlagMaskAlternate, ctl = f & kCGEventFlagMaskControl;
     uint32_t mods = 0;
     if (f & kCGEventFlagMaskShift) mods |= MOD_SHIFT;
@@ -963,7 +963,7 @@ bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
     if (type == kCGEventLeftMouseDown) {
         m_leftHeld = true;
         m_title    = {};
-        if (!ours && m_cfg.getInt("hyprmac:title_bar_stacking")) {
+        if (!ours && m_cfg.getInt("hyprcider:title_bar_stacking")) {
             m_title = {.id = windowAt(p.x, p.y).value_or(0), .down = p};
             if (m_title.id) SLSGetWindowBounds(SLSMainConnectionID(), m_title.id, &m_title.was);
         }
@@ -1051,7 +1051,7 @@ std::string MacBackend::keyNameFor(uint16_t code) {
 }
 
 std::string MacBackend::asSuper(const std::string& k) const {
-    const std::string super = m_cfg.getStr("hyprmac:super_key");
+    const std::string super = m_cfg.getStr("hyprcider:super_key");
     if ((super != "option" && super != "ctrl") || k.size() < 6) return k;
     const std::string side = k.substr(k.size() - 2), real = super == "option" ? "alt" : "control";
     if (k == real + side) return "super" + side;
@@ -1095,7 +1095,7 @@ bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
 void MacBackend::controlToCommand(CGEventRef ev, const std::string& key) {
     CGEventFlags f = CGEventGetFlags(ev);
     if (!(f & kCGEventFlagMaskControl) || f & kCGEventFlagMaskCommand) return;
-    if (!m_cfg.getInt("hyprmac:control_shortcuts") || m_cfg.getStr("hyprmac:super_key") == "ctrl") return; // ctrl is super so cmd still works
+    if (!m_cfg.getInt("hyprcider:control_shortcuts") || m_cfg.getStr("hyprcider:super_key") == "ctrl") return; // ctrl is super so cmd still works
     const auto to = controlShortcut(key, f & kCGEventFlagMaskShift, str((__bridge CFStringRef)NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier));
     if (to == ControlKey::Leave) return;
     constexpr CGEventFlags LCTL = 0x1, LSHIFT = 0x2, RSHIFT = 0x4, LCMD = 0x8, RCMD = 0x10, RCTL = 0x2000; // left and right bits
@@ -1123,7 +1123,7 @@ bool MacBackend::onMediaKey(CGEventRef ev) {
 }
 
 CGEventFlags MacBackend::flagsFor(uint32_t mods) const {
-    const std::string super = m_cfg.getStr("hyprmac:super_key");
+    const std::string super = m_cfg.getStr("hyprcider:super_key");
     CGEventFlags f = 0;
     if (mods & MOD_SHIFT) f |= kCGEventFlagMaskShift;
     if (mods & MOD_CAPS) f |= kCGEventFlagMaskAlphaShift;

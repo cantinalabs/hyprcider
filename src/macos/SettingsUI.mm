@@ -66,7 +66,7 @@ static const ActionChoice ACTIONS[] = {
     {"Show or hide the scratchpad", "togglespecialworkspace", "", nullptr},
     {"Move window to the scratchpad", "movetoworkspace", "special", nullptr},
     {"Reload config", "reload", "", nullptr},
-    {"Quit hyprmac", "exit", "", nullptr},
+    {"Quit Hyprcider", "exit", "", nullptr},
 };
 
 static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@HM_COFFEE_URL]]; }
@@ -103,7 +103,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     if (!s.save()) {
         NSAlert* a = [NSAlert new];
         a.messageText     = @"The change couldn’t be saved";
-        a.informativeText = [NSString stringWithFormat:@"hyprmac can’t write to %@.", ns(Settings::pathFor([self cfg].path()))];
+        a.informativeText = [NSString stringWithFormat:@"Hyprcider can’t write to %@.", ns(Settings::pathFor([self cfg].path()))];
         [a beginSheetModalForWindow:self.window completionHandler:nil];
         return;
     }
@@ -220,16 +220,16 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
         pct.stringValue   = [NSString stringWithFormat:@"%.0f%%", mfact.doubleValue];
     }];
     NSStackView* share = [NSStackView stackViewWithViews:@[mfact, pct]];
-    NSButton* login = [NSButton checkboxWithTitle:@"Open hyprmac at login" target:nil action:nil];
+    NSButton* login = [NSButton checkboxWithTitle:@"Open Hyprcider at login" target:nil action:nil];
     onAction(login, ^(NSButton* x) { setOpensAtLogin(x.state == NSControlStateValueOn); [me refresh]; });
     [_refreshers addObject:^{ login.state = opensAtLogin() ? NSControlStateValueOn : NSControlStateValueOff; }];
-    NSButton* control = (NSButton*)[self check:@"Use Control for copy, paste, undo and other ⌘ shortcuts" option:"hyprmac:control_shortcuts"];
-    [_refreshers addObject:^{ control.enabled = [me cfg].getStr("hyprmac:super_key") != "ctrl"; }]; // ctrl is super so cmd is free
+    NSButton* control = (NSButton*)[self check:@"Use Control for copy, paste, undo and other ⌘ shortcuts" option:"hyprcider:control_shortcuts"];
+    [_refreshers addObject:^{ control.enabled = [me cfg].getStr("hyprcider:super_key") != "ctrl"; }]; // ctrl is super so cmd is free
     NSView* none = NSGridCell.emptyContentView;
     return [self form:@[
         @[[self label:@"Startup:"], login],
-        @[[self label:@"Super key:"], [self popup:@[@[@"Command ⌘", @"cmd"], @[@"Option ⌥", @"option"], @[@"Control ⌃", @"ctrl"]] option:"hyprmac:super_key" label:@"Super key"]],
-        @[none, [self hint:@"With Command, shortcuts such as Super + C replace the Mac’s own ⌘C while hyprmac runs. Control and Option keep those."]],
+        @[[self label:@"Super key:"], [self popup:@[@[@"Command ⌘", @"cmd"], @[@"Option ⌥", @"option"], @[@"Control ⌃", @"ctrl"]] option:"hyprcider:super_key" label:@"Super key"]],
+        @[none, [self hint:@"With Command, shortcuts such as Super + C replace the Mac’s own ⌘C while Hyprcider runs. Control and Option keep those."]],
         @[[self label:@"Control key:"], control],
         @[none, [self hint:@"Control + C copies, Control + V pastes, Control + Z undoes, and so on for every ⌘ shortcut with a letter, number or sign. In terminals, add Shift: Control + C still stops a program there."]],
         @[[self label:@"Focus:"], [self check:@"Follows the mouse" option:"input:follow_mouse"]],
@@ -283,10 +283,10 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     onAction(first, soon(storeActive)); onAction(second, soon(storeActive)); onAction(rest, soon(storeRest));
     onAction(blend, storeActive);
     NSButton* reset = [self button:@"Use the Config’s Colours" action:^(id) {
-        [me change:[&](Settings& s) { for (const char* o : {ACTIVE, INACTIVE, "group:col.border_active", "group:col.border_inactive", "hyprmac:border_colors"}) s.unset(o); }];
+        [me change:[&](Settings& s) { for (const char* o : {ACTIVE, INACTIVE, "group:col.border_active", "group:col.border_inactive", "hyprcider:border_colors"}) s.unset(o); }];
     }];
     [_refreshers addObject:^{
-        const bool own = [me cfg].getStr("hyprmac:border_colors") != "wallpaper";
+        const bool own = [me cfg].getStr("hyprcider:border_colors") != "wallpaper";
         const auto on  = parseGradient([me cfg].getStr(ACTIVE)).colors, off = parseGradient([me cfg].getStr(INACTIVE)).colors;
         // leave the one being picked alone
         if (!first.active && !on.empty()) first.color = color(on[0]);
@@ -299,9 +299,9 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     }];
     NSView* none = NSGridCell.emptyContentView;
     NSView* v = [self form:@[
-        @[[self label:@"Borders:"], [self check:@"Draw a coloured border around windows" option:"hyprmac:borders"]],
+        @[[self label:@"Borders:"], [self check:@"Draw a coloured border around windows" option:"hyprcider:borders"]],
         @[[self label:@"Border width:"], [self gap:"general:border_size" label:@"Border width"]],
-        @[[self label:@"Colours:"], [self popup:@[@[@"Choose them here", @"config"], @[@"Match the wallpaper", @"wallpaper"]] option:"hyprmac:border_colors" label:@"Border colours"]],
+        @[[self label:@"Colours:"], [self popup:@[@[@"Choose them here", @"config"], @[@"Match the wallpaper", @"wallpaper"]] option:"hyprcider:border_colors" label:@"Border colours"]],
         @[none, [self hint:@"Matching picks the strongest colours of your wallpaper, for each display on its own, and follows along when you change it."]],
         @[[self label:@"Active window:"], [NSStackView stackViewWithViews:@[first, blend, second]]],
         @[[self label:@"Other windows:"], rest],
@@ -350,7 +350,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 - (NSView*)stackingTab {
     NSView* none = NSGridCell.emptyContentView;
     return [self form:@[
-        @[[self label:@"Stacking:"], [self check:@"Stack windows by dragging their title bar" option:"hyprmac:title_bar_stacking"]],
+        @[[self label:@"Stacking:"], [self check:@"Stack windows by dragging their title bar" option:"hyprcider:title_bar_stacking"]],
         @[none, [self hint:@"Drop a window on the middle of another to stack them: both share the tile, with a tab each. Drop it near an edge to put it beside that window instead. Dropped anywhere else, it goes back."]],
         @[[self label:@"Tabs:"], [self check:@"Show tabs above stacked windows" option:"group:groupbar:enabled"]],
         @[none, [self check:@"Middle-click closes a tab’s window" option:"group:groupbar:middle_click_close"]],
@@ -479,7 +479,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 
 - (void)build {
     NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 720, 690) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
-    w.title              = @"hyprmac Settings";
+    w.title              = @"Hyprcider Settings";
     NSColorPanel.sharedColorPanel.showsAlpha = YES;
     w.releasedWhenClosed = NO;
     w.delegate           = self;
@@ -497,7 +497,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     where.maximumNumberOfLines = 2;
     [_refreshers addObject:^{
         const std::string p = [me cfg].path();
-        where.stringValue = [NSString stringWithFormat:@"Changes apply at once. They are kept in hyprmac-settings.conf, on top of %@, which is never edited.", ns(p).lastPathComponent];
+        where.stringValue = [NSString stringWithFormat:@"Changes apply at once. They are kept in hyprcider-settings.conf, on top of %@, which is never edited.", ns(p).lastPathComponent];
     }];
     NSButton* undo = [self button:@"Undo All Changes…" action:^(id) { [me undoAll]; }];
     [_refreshers addObject:^{ undo.enabled = !Settings(Settings::pathFor([me cfg].path())).empty(); }];
@@ -761,10 +761,10 @@ void installMenuBarItem(WindowManager& wm, MacBackend& backend) {
     NSApp.mainMenu = main;
 
     g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    NSImage* img = [NSImage imageWithSystemSymbolName:@"rectangle.split.2x1" accessibilityDescription:@"hyprmac"];
+    NSImage* img = [NSImage imageWithSystemSymbolName:@"rectangle.split.2x1" accessibilityDescription:@"Hyprcider"];
     [img setTemplate:YES];
     g_item.button.image   = img;
-    g_item.button.toolTip = @"hyprmac";
+    g_item.button.toolTip = @"Hyprcider";
     NSMenu* m = [NSMenu new];
     [m addItem:entry(@"Settings…", ^(id) { openSettings(); })];
     [m addItem:entry(@"Welcome Guide…", ^(id) { showGuide(*w, *b); })];
@@ -778,7 +778,7 @@ void installMenuBarItem(WindowManager& wm, MacBackend& backend) {
     [m addItem:entry(@"Reload Config", ^(id) { w->reloadConfig(); })];
     [m addItem:NSMenuItem.separatorItem];
     if (*HM_COFFEE_URL) { [m addItem:entry(@"Buy Me a Coffee", ^(id) { openCoffee(); })]; [m addItem:NSMenuItem.separatorItem]; }
-    [m addItem:entry(@"Quit hyprmac", ^(id) { b->quit(); })];
+    [m addItem:entry(@"Quit Hyprcider", ^(id) { b->quit(); })];
     g_item.menu = m;
 }
 

@@ -1,4 +1,4 @@
-// hyprmac main
+// hyprcider main
 #include "MacBackend.hpp"
 #include "SettingsUI.hpp"
 #include "Welcome.hpp"
@@ -36,7 +36,7 @@ static bool onlyInstance() {
     const std::string dir = IPCServer::runtimeDir() + "/hypr";
     std::error_code   ec;
     std::filesystem::create_directories(dir, ec);
-    const int fd = open((dir + "/hyprmac.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    const int fd = open((dir + "/hyprcider.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     return fd < 0 || flock(fd, LOCK_EX | LOCK_NB) == 0;
 }
 
@@ -56,7 +56,7 @@ static std::pair<WindowManager*, MacBackend*> start(Options& o) {
     static WindowManager wm(cfg, backend);
     backend.attach(&wm);
     backend.onlyPids = o.onlyPids;
-    if (cfg.getStr("hyprmac:animation_method") == "snapshot" && !CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
+    if (cfg.getStr("hyprcider:animation_method") == "snapshot" && !CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
 
     HyprCtlExtras extras;
     extras.platformCommand = [](const std::string& r) { return backend.platformCommand(r); };
@@ -67,7 +67,7 @@ static std::pair<WindowManager*, MacBackend*> start(Options& o) {
     backend.signature  = ipc.signature();
     backend.runtimeDir = IPCServer::runtimeDir();
     setenv("HYPRLAND_INSTANCE_SIGNATURE", ipc.signature().c_str(), 1);
-    std::printf("hyprmac running. For hyprctl and scripts in other shells:\n");
+    std::printf("Hyprcider running. For hyprctl and scripts in other shells:\n");
     if (!getenv("XDG_RUNTIME_DIR")) std::printf("  export XDG_RUNTIME_DIR=%s\n", IPCServer::runtimeDir().c_str());
     std::printf("  export HYPRLAND_INSTANCE_SIGNATURE=%s\n", ipc.signature().c_str());
     std::fflush(stdout);
@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
             else if (a == "--only-pid" && i + 1 < argc) o.onlyPids.insert(std::atoi(argv[++i]));
             else if (a == "-v" || a == "--verbose") g_logLevel = LogLevel::Trace;
             else if (a == "-h" || a == "--help") {
-                std::puts("hyprmac [-c PATH] [-v] [--only-pid PID]\n  Tiles macOS windows from your Hyprland config.\n  Default: ~/.config/hypr/hyprland.lua, else ~/.config/hypr/hyprland.conf\n  --only-pid: manage just this app's windows, to try something out (repeatable)");
+                std::puts("hyprcider [-c PATH] [-v] [--only-pid PID]\n  Tiles macOS windows from your Hyprland config.\n  Default: ~/.config/hypr/hyprland.lua, else ~/.config/hypr/hyprland.conf\n  --only-pid: manage just this app's windows, to try something out (repeatable)");
                 return 0;
             }
         }
@@ -113,19 +113,19 @@ int main(int argc, char** argv) {
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
 
         if (o.onlyPids.empty() && !onlyInstance()) {
-            std::fprintf(stderr, "hyprmac is already running. Quit it from its menu bar icon first.\n");
+            std::fprintf(stderr, "Hyprcider is already running. Quit it from its menu bar icon first.\n");
             return 1;
         }
         // guide on first launch
         // skipped with -c and --only-pid
-        const std::string marker  = std::filesystem::path(o.cfgPath).parent_path().string() + "/.hyprmac-welcome-done";
+        const std::string marker  = std::filesystem::path(o.cfgPath).parent_path().string() + "/.hyprcider-welcome-done";
         const bool        trying  = o.ownPath || !o.onlyPids.empty();
         const bool        trusted = AXIsProcessTrusted();
         if (trying && !trusted) {
             AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES});
-            std::fprintf(stderr, "hyprmac needs Accessibility access to move windows.\n"
-                                 "Allow it in System Settings > Privacy & Security > Accessibility (for your terminal, or for hyprmac),\n"
-                                 "then run hyprmac again.\n");
+            std::fprintf(stderr, "Hyprcider needs Accessibility access to move windows.\n"
+                                 "Allow it in System Settings > Privacy & Security > Accessibility (for your terminal, or for Hyprcider),\n"
+                                 "then run Hyprcider again.\n");
             return 1;
         }
         const bool guide = !trying && !std::filesystem::exists(marker);

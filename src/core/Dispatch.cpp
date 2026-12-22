@@ -151,7 +151,7 @@ void WindowManager::moveWorkspaceToMonitor(int ws, Monitor& to) {
     Monitor& from = monitorFor(ws);
     if (from.id == to.id) return;
     if (elsewhere(ws)) {
-        m_backend.notify(std::format("Workspace {} is on another Desktop. macOS doesn't let hyprmac move windows from there.", workspaceName(ws)), 5000);
+        m_backend.notify(std::format("Workspace {} is on another Desktop. macOS doesn't let Hyprcider move windows from there.", workspaceName(ws)), 5000);
         return;
     }
     const bool special = isSpecialId(ws), active = from.activeWorkspace == ws, mine = m_focusedMonitor == from.id;

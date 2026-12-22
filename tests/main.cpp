@@ -61,7 +61,7 @@ static void testConfig() {
     NEAR(g[0], 20);
     CHECK(c.getInt("decoration:rounding") == 10);
     CHECK(c.getStr("general:col.active_border").find("45deg") != std::string::npos);
-    CHECK(c.getStr("hyprmac:animation_method") == "live");
+    CHECK(c.getStr("hyprcider:animation_method") == "live");
 
     // binds
     int ws = 0, resize = 0;
@@ -140,7 +140,7 @@ struct TempConfig {
     std::filesystem::path dir;
     std::string file;
     TempConfig(const std::string& text, const char* name = "hyprland.conf") {
-        char t[] = "/tmp/hyprmac-test-XXXXXX";
+        char t[] = "/tmp/hyprcider-test-XXXXXX";
         dir  = mkdtemp(t);
         file = (dir / name).string();
         std::FILE* f = std::fopen(file.c_str(), "w");
@@ -627,14 +627,14 @@ static void testStacks() {
         auto win = [&](int i) -> const Window& { return wm.windows().at(i); };
         for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, i == 3 ? "c" : "a"));
         const Box one = win(1).target;
-        c.keyword("hyprmac:title_bar_stacking", "0");
+        c.keyword("hyprcider:title_bar_stacking", "0");
         // turned off
         CHECK(wm.dropAt(3, one.cx(), one.cy()).kind == Drop::Back);
         const Box three = win(3).target;
         wm.titleDrop(3, Box{300, 300, three.w, three.h}, one.cx(), one.cy());
         CHECK(win(3).target == three && win(3).group == 0 && be.bars.empty());
 
-        c.keyword("hyprmac:title_bar_stacking", "1");
+        c.keyword("hyprcider:title_bar_stacking", "1");
         CHECK(wm.dropAt(3, one.cx(), one.cy()).kind == Drop::Stack && wm.dropAt(3, one.cx(), one.cy()).target == 1);
         CHECK(wm.dropAt(3, three.cx(), three.cy()).kind == Drop::Back); // on itself
         wm.titleDrop(3, Box{300, 300, three.w, three.h}, one.cx(), one.cy());
@@ -683,7 +683,7 @@ static void testStacks() {
     // beside then apart then floating
     Config c("../examples/hyprland.lua");
     c.load();
-    c.keyword("hyprmac:title_bar_stacking", "1");
+    c.keyword("hyprcider:title_bar_stacking", "1");
     BarBackend be;
     WindowManager wm(c, be);
     wm.setMonitors({testMonitor()});
@@ -756,7 +756,7 @@ static void testStacks() {
 
 // first start without a config
 static void testDefaultConfig() {
-    char dir[] = "/tmp/hyprmac-test-XXXXXX";
+    char dir[] = "/tmp/hyprcider-test-XXXXXX";
     CHECK(mkdtemp(dir));
     const std::string path = std::string(dir) + "/hypr/hyprland.lua";
     CHECK(writeDefaultConfig(path));
@@ -765,7 +765,7 @@ static void testDefaultConfig() {
     CHECK(c.load().empty());
     stock.load();
     CHECK(c.binds().size() == stock.binds().size());
-    CHECK(c.getStr("hyprmac:super_key") == "cmd");
+    CHECK(c.getStr("hyprcider:super_key") == "cmd");
     FakeBackend be;
     WindowManager wm(c, be);
     wm.setMonitors({testMonitor()});
@@ -820,7 +820,7 @@ static void testFollowMouse() {
 // settings file
 static void testSettings() {
     for (const char* ext : {".lua", ".conf"}) {
-        char dir[] = "/tmp/hyprmac-test-XXXXXX";
+        char dir[] = "/tmp/hyprcider-test-XXXXXX";
         CHECK(mkdtemp(dir));
         const std::string path = std::string(dir) + "/hyprland" + ext;
         std::filesystem::copy_file(std::string("../examples/hyprland") + ext, path);
@@ -832,7 +832,7 @@ static void testSettings() {
         CHECK(s.empty());
         s.set("general:gaps_in", "3");
         s.set("general:gaps_in", "9"); // replaces the old value
-        s.set("hyprmac:super_key", "option");
+        s.set("hyprcider:super_key", "option");
         s.setAnimation("windowsMove", true, 2.5, "easeOutQuint", "");
         s.moveBind(MOD_SUPER, "v", MOD_SUPER | MOD_ALT, "v");
         s.removeBind(MOD_SUPER, "c");
@@ -842,7 +842,7 @@ static void testSettings() {
         CHECK(s.save() && s.lines().size() == 8);
         CHECK(c.load().empty());
         NEAR(c.getGaps("general:gaps_in")[0], 9);
-        CHECK(c.getStr("hyprmac:super_key") == "option");
+        CHECK(c.getStr("hyprcider:super_key") == "option");
         NEAR(c.animation("windowsMove").durationMs, 250);
         auto find = [&](uint32_t m, const std::string& k) { return std::ranges::find_if(c.binds(), [&](const Bind& b) { return b.mods == m && b.key == k; }); };
         CHECK(c.binds().size() == binds);
@@ -865,7 +865,7 @@ static void testSettings() {
         again.clear(); // undo everything
         CHECK(again.save() && !std::filesystem::exists(Settings::pathFor(path)));
         c.load();
-        CHECK(c.binds().size() == binds && c.getStr("hyprmac:super_key") != "option");
+        CHECK(c.binds().size() == binds && c.getStr("hyprcider:super_key") != "option");
         CHECK(std::filesystem::file_size(path) == size);
         std::filesystem::remove_all(dir);
     }
@@ -873,7 +873,7 @@ static void testSettings() {
     lua.load();
     std::vector<std::string> words;
     for (auto& b : lua.binds()) words.push_back(shortcutText(b.mods, b.key) + ": " + describeAction(b.shownDispatcher, b.shownArg));
-    for (const char* w : {"Super + C: Close window", "Super + M: Quit hyprmac", "Super + Shift + 3: Move window to workspace 3", "Super + Left: Focus window left",
+    for (const char* w : {"Super + C: Close window", "Super + M: Quit Hyprcider", "Super + Shift + 3: Move window to workspace 3", "Super + Left: Focus window left",
                           "Super + Left click: Drag to move window", "Super + Right click: Drag to resize window", "Super + S: Show or hide the scratchpad \"magic\""})
         CHECK(std::ranges::find(words, w) != words.end());
 }
@@ -1062,7 +1062,7 @@ static void testLua(const char* hyprctlPath) {
     for (auto& e : xe) std::fprintf(stderr, "  extra.lua error: %s\n", e.c_str());
     CHECK(xe.empty());
     CHECK(x.getInt("decoration:rounding") == 7); // from hl.load
-    CHECK(x.getStr("hyprmac:super_key") == "option"); // mac only options
+    CHECK(x.getStr("hyprcider:super_key") == "option"); // mac only options
     NEAR(x.getGaps("general:gaps_in")[1], 6);
     FakeBackend be2;
     WindowManager wm2(x, be2);
@@ -1601,7 +1601,7 @@ static void testBorders() {
     r.d("workspace", "1");
     r.wm.windowClosed(2);
     CHECK(!line(2) && line(4));
-    r.c.keyword("hyprmac:borders", "0");
+    r.c.keyword("hyprcider:borders", "0");
     r.wm.retileAll();
     CHECK(r.be.borders.empty());
 }
@@ -1818,14 +1818,14 @@ static void testWallpaperColors() {
     const auto gray = colorsFrom(std::vector<uint32_t>(100, 0x777777));
     CHECK(gray.active.colors == (std::vector<uint32_t>{0xeed8d8d8, 0xee9a9a9a}));
 
-    Rig r("general:border_size = 2\ngeneral:col.active_border = rgb(ff0000)\nhyprmac:border_colors = wallpaper\n", 2);
+    Rig r("general:border_size = 2\ngeneral:col.active_border = rgb(ff0000)\nhyprcider:border_colors = wallpaper\n", 2);
     r.open(1);
     CHECK(r.be.borders[0].color.colors == std::vector<uint32_t>{0xffff0000}); // nothing read yet
     r.wm.wallpaperChanged(1, p);
     CHECK(r.be.borders[0].color == c.active); // borrowed from the other monitor
     r.wm.wallpaperChanged(0, std::vector<uint32_t>(100, 0x00ff00));
     CHECK(r.be.borders[0].color == one.active);
-    r.c.keyword("hyprmac:border_colors", "config");
+    r.c.keyword("hyprcider:border_colors", "config");
     r.wm.retileAll();
     CHECK(r.be.borders[0].color.colors == std::vector<uint32_t>{0xffff0000});
 }

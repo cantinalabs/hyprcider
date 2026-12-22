@@ -158,7 +158,7 @@ static std::string handle(const std::string& line) {
     std::string        cmd;
     in >> cmd;
     const int cid = SLSMainConnectionID();
-    if (cmd == "ping") return "pong hyprmac-sa " + std::to_string(kVersion);
+    if (cmd == "ping") return "pong hyprcider-sa " + std::to_string(kVersion);
     if (cmd == "hide" || cmd == "show") {
         int n = 0;
         in >> n;
@@ -230,10 +230,10 @@ static void* serve(void* arg) {
     return nullptr;
 }
 
-__attribute__((constructor)) static void hyprmacSaLoad() {
+__attribute__((constructor)) static void hyprciderSaLoad() {
     const char* user = getenv("USER");
     if (!user) return;
-    std::string path = std::string("/tmp/hyprmac-sa_") + user + ".socket";
+    std::string path = std::string("/tmp/hyprcider-sa_") + user + ".socket";
     int         fd   = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return;
     sockaddr_un a{};
@@ -247,5 +247,5 @@ __attribute__((constructor)) static void hyprmacSaLoad() {
     pthread_t t;
     pthread_create(&t, nullptr, serve, (void*)(intptr_t)fd);
     pthread_detach(t);
-    NSLog(@"[hyprmac-sa] listening on %s", path.c_str());
+    NSLog(@"[hyprcider-sa] listening on %s", path.c_str());
 }

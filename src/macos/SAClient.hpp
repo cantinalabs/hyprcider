@@ -3,7 +3,7 @@
 #include <string>
 
 namespace hm {
-// talks to hyprmac-sa in dock
+// talks to hyprcider-sa in dock
 class SAClient {
   public:
     SAClient();

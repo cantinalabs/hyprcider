@@ -868,7 +868,7 @@ void WindowManager::switchWorkspace(Monitor& asked, int id) {
 void WindowManager::moveToWorkspace(Window& w, int id, bool follow) {
     if (w.workspace == id) return;
     if (elsewhere(id)) {
-        m_backend.notify(std::format("Workspace {} is on another Desktop. macOS doesn't let hyprmac move windows there; drag it over in Mission Control.", workspaceName(id)), 5000);
+        m_backend.notify(std::format("Workspace {} is on another Desktop. macOS doesn't let Hyprcider move windows there; drag it over in Mission Control.", workspaceName(id)), 5000);
         return;
     }
     settleOnDesktop(id);

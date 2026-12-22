@@ -205,11 +205,11 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
 
     // scripts check this to pick their syntax
     const char* version = cfg.isLua() ? "0.57.2" : "0.54.0";
-    const std::string about = std::format("Hyprland {0} built from branch hyprmac at commit hyprmac  (hyprmac 0.1.0 for macOS).\nDate: \nTag: v{0}, commits: 0\n\nno flags were set\n", version);
+    const std::string about = std::format("Hyprland {0} built from branch hyprcider at commit hyprcider  (Hyprcider 0.1.0 for macOS).\nDate: \nTag: v{0}, commits: 0\n\nno flags were set\n", version);
 
     if (cmd == "version") {
         if (json)
-            return std::format(R"({{"branch": "hyprmac", "commit": "hyprmac", "version": "{0}", "dirty": false, "commit_message": "hyprmac 0.1.0 for macOS", "commit_date": "", "tag": "v{0}", "commits": "0", "buildAquamarine": "", "buildHyprlang": "0.6.8", "buildHyprutils": "0.14.5", "buildHyprcursor": "", "buildHyprgraphics": "", "systemAquamarine": "", "systemHyprlang": "0.6.8", "systemHyprutils": "0.14.5", "systemHyprcursor": "", "systemHyprgraphics": "", "abiHash": "", "flags": [], "hyprmac": "0.1.0"}})", version);
+            return std::format(R"({{"branch": "hyprcider", "commit": "hyprcider", "version": "{0}", "dirty": false, "commit_message": "Hyprcider 0.1.0 for macOS", "commit_date": "", "tag": "v{0}", "commits": "0", "buildAquamarine": "", "buildHyprlang": "0.6.8", "buildHyprutils": "0.14.5", "buildHyprcursor": "", "buildHyprgraphics": "", "systemAquamarine": "", "systemHyprlang": "0.6.8", "systemHyprutils": "0.14.5", "systemHyprcursor": "", "systemHyprgraphics": "", "abiHash": "", "flags": [], "hyprcider": "0.1.0"}})", version);
         return about;
     }
     if (cmd == "clients") return list(wm.windows(), [&](auto& x) { return client(wm, x.second, json); });
@@ -304,7 +304,7 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         auto [x, y] = wm.backend().cursorPos();
         return json ? std::format("{{\"x\": {:.0f}, \"y\": {:.0f}}}", x, y) : std::format("{:.0f}, {:.0f}", x, y);
     }
-    if (cmd == "splash") return "hyprmac: your hyprland.conf, on a Mac";
+    if (cmd == "splash") return "Hyprcider: your hyprland.conf, on a Mac";
     if (cmd == "devices") {
         // macos has one pointer and one keyboard
         const auto k = wm.backend().keyboardLayouts();

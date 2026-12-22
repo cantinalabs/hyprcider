@@ -144,7 +144,7 @@ using namespace hm;
     if (s.save()) { _wm->reloadConfig(); return; }
     NSAlert* a = [NSAlert new];
     a.messageText     = @"The change couldn’t be saved";
-    a.informativeText = [NSString stringWithFormat:@"hyprmac can’t write to %@.", ns(Settings::pathFor(_wm->config().path()))];
+    a.informativeText = [NSString stringWithFormat:@"Hyprcider can’t write to %@.", ns(Settings::pathFor(_wm->config().path()))];
     [a beginSheetModalForWindow:self.window completionHandler:nil];
 }
 - (NSButton*)check:(NSString*)title option:(const char*)option {
@@ -161,11 +161,11 @@ using namespace hm;
     HMTiles* tiles = [HMTiles new];
     [tiles.widthAnchor constraintEqualToConstant:540].active = YES;
     [tiles.heightAnchor constraintEqualToConstant:190].active = YES;
-    return [self page:@"Welcome to hyprmac" views:@[
+    return [self page:@"Welcome to Hyprcider" views:@[
         tiles,
-        [self text:@"hyprmac brings Hyprland’s tiling to the Mac. Windows share the screen without overlapping: open one and the others make room, close one and they fill the space."],
+        [self text:@"Hyprcider brings Hyprland’s tiling to the Mac. Windows share the screen without overlapping: open one and the others make room, close one and they fill the space."],
         [self text:@"You move between windows and workspaces with the keyboard, from the same config file Hyprland uses."],
-        [self hint:_wm ? @"" : [NSString stringWithFormat:@"%@, hyprmac arranges the windows you have open. Quitting it leaves them where they are.", _ask.permission ? @"After the next step" : @"When you continue"]],
+        [self hint:_wm ? @"" : [NSString stringWithFormat:@"%@, Hyprcider arranges the windows you have open. Quitting it leaves them where they are.", _ask.permission ? @"After the next step" : @"When you continue"]],
     ]];
 }
 
@@ -185,15 +185,15 @@ using namespace hm;
     look();
     [_poll invalidate];
     _poll = [NSTimer scheduledTimerWithTimeInterval:0.7 repeats:YES block:^(NSTimer*) { look(); }];
-    return [self page:@"Let hyprmac move your windows" views:@[
+    return [self page:@"Let Hyprcider move your windows" views:@[
         [self text:@"macOS only lets an app move other apps’ windows, and see the shortcuts you press, once you allow it under Accessibility."],
-        [self text:terminal ? @"Turn on the terminal app you started hyprmac from: macOS gives the permission to that app." : @"Turn on hyprmac in the list. If it’s there and already on, but hyprmac was rebuilt or updated since, remove it with the minus button and allow it again."],
+        [self text:terminal ? @"Turn on the terminal app you started Hyprcider from: macOS gives the permission to that app." : @"Turn on Hyprcider in the list. If it’s there and already on, but Hyprcider was rebuilt or updated since, remove it with the minus button and allow it again."],
         [self button:@"Open Accessibility Settings" action:^(id) {
             AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES}); // adds us to the list
             [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
         }],
         row,
-        [self hint:@"hyprmac sends nothing anywhere. It works with System Integrity Protection on."],
+        [self hint:@"Hyprcider sends nothing anywhere. It works with System Integrity Protection on."],
     ]];
 }
 - (void)permissionIs:(bool)ok {
@@ -214,24 +214,24 @@ using namespace hm;
     NSString* cmd  = [self lost:{{"c", "Copy"}, {"v", "Paste"}, {"x", "Cut"}, {"z", "Undo"}, {"a", "Select All"}, {"s", "Save"}, {"q", "Quit"}, {"w", "Close"}, {"t", "New Tab"}, {"f", "Find"}, {"n", "New"}, {"p", "Print"}, {"r", "Reload"}} sign:@"⌘"];
     NSString* ctrl = [self lost:{{"c", "stop a program"}, {"z", "suspend it"}, {"d", "end of input"}, {"r", "search history"}, {"a", "start of line"}, {"e", "end of line"}, {"v", "insert a control character"}} sign:@"⌃"];
     NSArray* choices = @[
-        @[@"Command ⌘", @"cmd", cmd.length ? [NSString stringWithFormat:@"Sits where Super does on a PC keyboard. While hyprmac runs, your shortcuts replace the Mac’s own %@.", cmd] : @"Sits where Super does on a PC keyboard. Your shortcuts don’t collide with the Mac’s common ones."],
+        @[@"Command ⌘", @"cmd", cmd.length ? [NSString stringWithFormat:@"Sits where Super does on a PC keyboard. While Hyprcider runs, your shortcuts replace the Mac’s own %@.", cmd] : @"Sits where Super does on a PC keyboard. Your shortcuts don’t collide with the Mac’s common ones."],
         @[@"Control ⌃", @"ctrl", ctrl.length ? [NSString stringWithFormat:@"Copy, paste and the other ⌘ shortcuts stay. In a terminal you lose %@.", ctrl] : @"Copy, paste and the other ⌘ shortcuts stay."],
         @[@"Option ⌥", @"option", @"Both ⌘ and ⌃ shortcuts stay. Special characters typed with Option are lost on the keys your shortcuts use."],
     ];
     NSMutableArray* views = [NSMutableArray arrayWithObject:[self text:@"Every shortcut in a Hyprland config starts with the Super key. Which key should that be on this Mac? All your shortcuts move along, and you can change it later in Settings."]];
-    const std::string now = _wm->config().getStr("hyprmac:super_key");
+    const std::string now = _wm->config().getStr("hyprcider:super_key");
     __weak HMWelcome* me = self;
     for (NSArray* c in choices) {
         NSButton* b = [NSButton radioButtonWithTitle:c[0] target:nil action:nil];
         b.state = now == [c[1] UTF8String] ? NSControlStateValueOn : NSControlStateValueOff;
         b.font  = [NSFont systemFontOfSize:NSFont.systemFontSize weight:NSFontWeightMedium];
         const std::string value = [c[1] UTF8String];
-        onAction(b, ^(id) { [me change:[&](Settings& s) { s.set("hyprmac:super_key", value); }]; });
+        onAction(b, ^(id) { [me change:[&](Settings& s) { s.set("hyprcider:super_key", value); }]; });
         [views addObject:b];
         [views addObject:[self indent:[self hint:c[2]]]];
     }
     if (now != "ctrl") {
-        [views addObject:[self check:@"Use Control for copy, paste, undo and other ⌘ shortcuts" option:"hyprmac:control_shortcuts"]];
+        [views addObject:[self check:@"Use Control for copy, paste, undo and other ⌘ shortcuts" option:"hyprcider:control_shortcuts"]];
         [views addObject:[self indent:[self hint:@"Control + C copies, as on Linux. In terminals it still stops a program, and Control + Shift + C copies."]]];
     }
     NSStackView* p = [self page:@"Choose your Super key" views:views];
@@ -240,14 +240,14 @@ using namespace hm;
 
 - (NSView*)basicsPage {
     const Config& cfg = _wm->config();
-    const std::string super = cfg.getStr("hyprmac:super_key");
+    const std::string super = cfg.getStr("hyprcider:super_key");
     const std::string sign  = super == "ctrl" ? "Control" : super == "option" ? "Option" : "Command";
     struct Want { const char *dispatcher, *arg, *text; bool mouse; };
     static const Want WANT[] = {
         {"exec", "", nullptr, false}, {"killactive", "", "Close the window", false}, {"movefocus", "l", "Focus the window to the left (and so on)", false},
         {"workspace", "1", "Go to workspace 1 (and so on)", false}, {"movetoworkspace", "1", "Take the window to workspace 1", false},
         {"togglefloating", "", "Let the window float, or tile it again", false}, {"togglesplit", "", "Turn the split", false},
-        {"movewindow", "", "Drag to rearrange windows", true}, {"resizewindow", "", "Drag to resize windows", true}, {"exit", "", "Quit hyprmac", false}};
+        {"movewindow", "", "Drag to rearrange windows", true}, {"resizewindow", "", "Drag to resize windows", true}, {"exit", "", "Quit Hyprcider", false}};
     NSMutableArray* rows = [NSMutableArray new];
     for (auto& w : WANT)
         for (auto& b : cfg.binds()) {
@@ -273,21 +273,21 @@ using namespace hm;
     g.columnSpacing = 18;
     [g.widthAnchor constraintLessThanOrEqualToConstant:540].active = YES;
     return [self page:@"The shortcuts to know" views:@[
-        [self text:@"These come from your config. Try them now: hyprmac is running."], g,
+        [self text:@"These come from your config. Try them now: Hyprcider is running."], g,
         [self hint:@"All of them are in Settings, under Keybindings, where you can also change them."]]];
 }
 
 - (NSView*)choicesPage {
-    NSButton* login = [NSButton checkboxWithTitle:@"Open hyprmac at login" target:nil action:nil];
+    NSButton* login = [NSButton checkboxWithTitle:@"Open Hyprcider at login" target:nil action:nil];
     login.state = opensAtLogin() ? NSControlStateValueOn : NSControlStateValueOff;
     onAction(login, ^(NSButton* x) { if (!setOpensAtLogin(x.state == NSControlStateValueOn)) x.state = opensAtLogin() ? NSControlStateValueOn : NSControlStateValueOff; });
     return [self page:@"Set it up your way" views:@[
-        login, [self indent:[self hint:@"Opened that way, hyprmac needs its own Accessibility permission and asks for it at the next login."]],
-        [self check:@"Stack windows by dragging their title bar" option:"hyprmac:title_bar_stacking"],
+        login, [self indent:[self hint:@"Opened that way, Hyprcider needs its own Accessibility permission and asks for it at the next login."]],
+        [self check:@"Stack windows by dragging their title bar" option:"hyprcider:title_bar_stacking"],
         [self indent:[self hint:@"Drop a window on the middle of another and both share the tile, with a tab each. Off, a dragged window goes back to its tile."]],
         [self check:@"Focus follows the mouse" option:"input:follow_mouse"],
         [self indent:[self hint:@"The window under the pointer gets the keyboard without a click, as in Hyprland."]],
-        [self check:@"Draw a coloured border around windows" option:"hyprmac:borders"],
+        [self check:@"Draw a coloured border around windows" option:"hyprcider:borders"],
         [self check:@"Animate windows" option:"animations:enabled"],
     ]];
 }
@@ -303,7 +303,7 @@ using namespace hm;
         @[@"Tile by dragging windows to screen edges", @(on(@"EnableTilingByEdgeDrag", @"com.apple.WindowManager", true)), @"It gets in the way of dragging windows between tiles."],
         @[@"Automatically rearrange Spaces", @(on(@"mru-spaces", @"com.apple.dock", true)), @"It changes the order of your Desktops."],
     ];
-    NSMutableArray* views = [NSMutableArray arrayWithObject:[self text:@"A few macOS features arrange windows too. hyprmac works best with them off. It doesn’t change them for you."]];
+    NSMutableArray* views = [NSMutableArray arrayWithObject:[self text:@"A few macOS features arrange windows too. Hyprcider works best with them off. It doesn’t change them for you."]];
     for (NSArray* a in all) {
         const bool bad = [a[1] boolValue];
         NSImageView* i = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:bad ? @"exclamationmark.triangle.fill" : @"checkmark.circle.fill" accessibilityDescription:bad ? @"On" : @"Off"]];
@@ -321,13 +321,13 @@ using namespace hm;
 - (NSInteger)current { return _at; }
 
 - (NSView*)donePage {
-    NSImageView* icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"rectangle.split.2x1" accessibilityDescription:@"The hyprmac icon"]];
+    NSImageView* icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"rectangle.split.2x1" accessibilityDescription:@"The Hyprcider icon"]];
     icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:34 weight:NSFontWeightRegular];
     icon.contentTintColor = NSColor.controlAccentColor;
     return [self page:@"You’re set" views:@[
         icon,
-        [self text:@"hyprmac stays in the menu bar under this icon. Settings, your config file, this guide and Quit are all in its menu."],
-        [self text:[NSString stringWithFormat:@"Your config is %@. Save it and hyprmac picks up the change right away.", ns(_wm->config().path()).stringByAbbreviatingWithTildeInPath]],
+        [self text:@"Hyprcider stays in the menu bar under this icon. Settings, your config file, this guide and Quit are all in its menu."],
+        [self text:[NSString stringWithFormat:@"Your config is %@. Save it and Hyprcider picks up the change right away.", ns(_wm->config().path()).stringByAbbreviatingWithTildeInPath]],
         [self button:@"Open Settings…" action:^(id) { openSettings(); }],
     ]];
 }
@@ -369,7 +369,7 @@ using namespace hm;
 
 - (void)build {
     NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 470) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:YES];
-    w.title              = @"hyprmac";
+    w.title              = @"Hyprcider";
     w.releasedWhenClosed = NO;
     w.delegate           = self;
     w.level              = NSFloatingWindowLevel;
@@ -403,7 +403,7 @@ using namespace hm;
     [_poll invalidate];
     _poll = nil;
     if (!_wm && ![self start]) { // cant do anything without it
-        log(LogLevel::Warn, "hyprmac can't move windows without Accessibility access; start it again to allow it");
+        log(LogLevel::Warn, "Hyprcider can't move windows without Accessibility access; start it again to allow it");
         [NSApp terminate:nil];
         return;
     }
