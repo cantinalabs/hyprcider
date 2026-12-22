@@ -1,5 +1,4 @@
-// Minimal <print> for standard libraries that lack it (GCC 13's libstdc++).
-// Only used when CMake finds no <print>; Xcode 16's libc++ has the real one.
+// small print header for compilers that dont have one yet
 #pragma once
 #include <cstdio>
 #include <format>

@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 #ifndef MSG_NOSIGNAL
-#define MSG_NOSIGNAL 0 // macOS: SO_NOSIGPIPE is set per socket instead
+#define MSG_NOSIGNAL 0 // set per socket on macos
 #endif
 
 namespace hm {
@@ -97,7 +97,7 @@ void IPCServer::broadcast(const std::string& name, const std::string& data) {
     std::erase_if(m_evClients, [&](int fd) {
         ssize_t n = send(fd, line.data(), line.size(), MSG_NOSIGNAL);
         if (n == (ssize_t)line.size()) return false;
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false; // slow reader: drop this line, keep client
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false; // slow reader so drop the line
         close(fd);
         return true;
     });
@@ -125,8 +125,7 @@ void IPCServer::serve() {
             std::string req;
             char        buf[8192];
             pollfd      p{c, POLLIN, 0};
-            // hyprctl and socat send the whole request in one write and then wait,
-            // so read until the peer pauses (or closes).
+            // clients write once then wait so read until they pause
             while (poll(&p, 1, req.empty() ? 1000 : 20) > 0) {
                 ssize_t n = read(c, buf, sizeof(buf));
                 if (n <= 0) break;

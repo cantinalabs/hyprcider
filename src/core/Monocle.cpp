@@ -1,4 +1,4 @@
-// Monocle: every window has the whole screen, and the focused one is in front.
+// monocle layout every window gets the full screen
 #include "Layout.hpp"
 #include "WindowManager.hpp"
 #include <algorithm>
@@ -32,7 +32,7 @@ class Monocle final : public Layout {
     bool fitsMinimums() const override { return true; }
     bool cycles() const override { return true; }
     bool focused(WindowManager&, Window& w, Focus) override { m_shown[w.workspace] = w.id; return false; }
-    Move moveOwnWay(WindowManager&, Window&, char) override { return Move::Leave; } // there is nowhere to go here
+    Move moveOwnWay(WindowManager&, Window&, char) override { return Move::Leave; } // nowhere to go
     std::string message(WindowManager& wm, Window* f, const std::string& msg) override {
         const auto a = splitArgs(msg, ' ');
         if (a[0] != "cyclenext" && a[0] != "cycleprev") return "Unknown monocle layoutmsg: " + a[0];

@@ -12,7 +12,7 @@
 #include <mach/mach_time.h>
 #include <memory>
 
-#pragma clang diagnostic ignored "-Wdeprecated-declarations" // CVDisplayLink: still what yabai uses
+#pragma clang diagnostic ignored "-Wdeprecated-declarations" // yabai uses this too
 
 namespace hm {
 
@@ -73,7 +73,7 @@ void Animator::record(const std::string& json) {
 void Animator::finished(const std::vector<WindowID>& ids, const std::string& json) {
     for (auto id : ids) m_busy.erase(id);
     if (!json.empty()) record(json);
-    // retargets that came in while these windows were moving start now, from where the windows are
+    // start the ones that came in meanwhile
     std::vector<FrameChange> next;
     for (auto it = m_pending.begin(); it != m_pending.end();) {
         if (m_busy.contains(it->first)) { ++it; continue; }
@@ -112,7 +112,7 @@ std::string Animator::summary() const {
     return o + "}";
 }
 
-// ------------------------------------------------------------------ live method
+// live
 void Animator::runLive(const std::vector<FrameChange>& c, const AnimationSpec& spec) {
     const uint64_t t0 = mach_absolute_time();
     std::vector<WindowID> ids;
@@ -121,8 +121,7 @@ void Animator::runLive(const std::vector<FrameChange>& c, const AnimationSpec& s
     if (m_sa.send(hide, 200) != "ok") { for (auto id : ids) m_busy.erase(id); snap(c); return; }
 
     for (auto& ch : c) m_setFrame(ch.id, ch.to);
-    // Apps resize asynchronously. Wait (briefly) for WindowServer to report the new frames,
-    // so the first transform is computed against the real final size.
+    // wait for the real frames before the first transform
     const int cid = SLSMainConnectionID();
     for (int i = 0; i < 40; ++i) {
         bool all = true;
@@ -160,14 +159,14 @@ void Animator::runLive(const std::vector<FrameChange>& c, const AnimationSpec& s
     });
 }
 
-// ------------------------------------------------------------------ snapshot method
+// snapshot
 namespace {
 struct Proxy {
     uint32_t     wid = 0, proxy = 0;
     CGImageRef   image = nullptr;
     CGContextRef ctx   = nullptr;
-    CGRect       frame{};   // proxy window's own frame (= the captured window's frame)
-    Box          from, to;  // animated on-screen rectangle
+    CGRect       frame{};   // frame of the proxy
+    Box          from, to;  // rect on screen
 };
 struct SnapAnim {
     int                cid = 0;
@@ -226,7 +225,7 @@ void Animator::runSnapshot(const std::vector<FrameChange>& c, const AnimationSpe
         if (SLSGetWindowBounds(main, ch.id, &p.frame) != kCGErrorSuccess || p.frame.size.width < 1) continue;
         p.from = ch.from.empty() ? fromCG(p.frame) : ch.from;
         uint32_t   wid = ch.id;
-        CFArrayRef imgs = SLSHWCaptureWindowList(main, &wid, 1, (1 << 11) | (1 << 8)); // needs Screen Recording permission
+        CFArrayRef imgs = SLSHWCaptureWindowList(main, &wid, 1, (1 << 11) | (1 << 8)); // needs screen recording
         if (!imgs || CFArrayGetCount(imgs) == 0) { if (imgs) CFRelease(imgs); continue; }
         p.image = (CGImageRef)CFRetain(CFArrayGetValueAtIndex(imgs, 0));
         CFRelease(imgs);
@@ -252,7 +251,7 @@ void Animator::runSnapshot(const std::vector<FrameChange>& c, const AnimationSpe
         CGContextClearRect(p.ctx, local);
         CGContextDrawImage(p.ctx, local, p.image);
         CGContextFlush(p.ctx);
-        // start at `from` (differs from the captured frame for opening animations)
+        // start at from
         CFTypeRef tx = SLSTransactionCreate(a->cid);
         SLSTransactionSetWindowTransform(tx, p.proxy, 0, 0, hmPlaceIn(p.frame, toCG(p.from)));
         SLSTransactionCommit(tx, 0);
@@ -263,7 +262,7 @@ void Animator::runSnapshot(const std::vector<FrameChange>& c, const AnimationSpe
     std::string swapIn = std::format("swap_in {}", a->list.size());
     for (auto& p : a->list) swapIn += std::format(" {} {}", p.proxy, p.wid);
     const bool swapped = !a->list.empty() && m_sa.send(swapIn, 200) == "ok";
-    for (auto& ch : c) m_setFrame(ch.id, ch.to); // real windows take their final frame once, while hidden
+    for (auto& ch : c) m_setFrame(ch.id, ch.to); // set the real frame once while hidden
     SLSReenableUpdate(a->cid);
     if (!swapped) {
         for (auto& p : a->list) destroyProxy(a->cid, p);
@@ -283,7 +282,7 @@ void Animator::runSnapshot(const std::vector<FrameChange>& c, const AnimationSpe
     CVDisplayLinkSetOutputCallback(a->link, snapTick, a.get());
     CVDisplayLinkStart(a->link);
 
-    // Poll for the end on the main queue; the tick thread never touches AppKit or our state.
+    // poll on main since the tick thread cant touch appkit
     auto poll = std::make_shared<std::function<void()>>();
     *poll = [this, a, ids, poll]() {
         if (!a->done) {
@@ -306,7 +305,7 @@ void Animator::runSnapshot(const std::vector<FrameChange>& c, const AnimationSpe
         a->stats.endJumpPx = worst;
         finished(ids, a->stats.json());
         auto self = poll;
-        dispatch_async(dispatch_get_main_queue(), ^{ *self = nullptr; }); // break the self-reference after we return
+        dispatch_async(dispatch_get_main_queue(), ^{ *self = nullptr; }); // break the cycle after we return
     };
     dispatch_async(dispatch_get_main_queue(), ^{ (*poll)(); });
 }

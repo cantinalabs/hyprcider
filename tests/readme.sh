@@ -1,5 +1,5 @@
 #!/bin/sh
-# The hyprland.lua shown in the README is the one hyprmac writes (examples/hyprland.lua, less its two-line header).
+# the config in the readme has to match the example
 cd "$1" || exit 1
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 sed -n '/^<summary>Show the whole file/,/^<\/details>/p' README.md | sed -n '/^```lua$/,/^```$/p' | sed '1d;$d' > "$t/readme"

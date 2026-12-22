@@ -3,7 +3,7 @@
 #include <string>
 
 namespace hm {
-// macOS virtual key code (ANSI layout) -> Hyprland/xkb key name, lower case.
+// mac key codes to xkb names
 inline std::string usKeyName(uint16_t code) {
     switch (code) {
         case 0x00: return "a"; case 0x01: return "s"; case 0x02: return "d"; case 0x03: return "f"; case 0x04: return "h";

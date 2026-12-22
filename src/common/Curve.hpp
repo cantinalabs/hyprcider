@@ -1,7 +1,6 @@
 #pragma once
-// An easing curve sampled at even time steps: s[0] = 0 at t = 0, s.back() = 1 at t = 1.
-// Beziers and Hyprland 0.57's springs are both sent this way, so the daemon and the
-// Dock payload need no curve maths of their own. Springs can overshoot past 1.
+// easing curve sampled at even steps from 0 to 1
+// springs can go past 1
 #include <cstddef>
 #include <vector>
 

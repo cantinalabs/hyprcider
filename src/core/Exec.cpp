@@ -1,4 +1,4 @@
-// Starting programs: `exec = [workspace 2 silent; float] kitty`, and the launch wrappers Linux configs use.
+// exec rules and launch wrappers
 #include "Log.hpp"
 #include "WindowManager.hpp"
 #include <algorithm>
@@ -9,7 +9,7 @@ static std::string firstWord(const std::string& s) { return s.substr(0, s.find_f
 static std::string afterFirst(const std::string& s) { const auto p = s.find_first_of(" \t"); return p == std::string::npos ? "" : trim(s.substr(p)); }
 static std::string baseName(const std::string& s) { return s.substr(s.rfind('/') + 1); }
 
-// `[float; size 800 600] kitty`. What isn't made of window rules stays shell: `[ -f x ] && y`.
+// anything that isnt a rule stays shell
 ExecRequest parseExec(const std::string& line) {
     ExecRequest r{.cmd = trim(line), .rules = {}};
     const auto end = r.cmd.find(']');
@@ -28,7 +28,7 @@ ExecRequest parseExec(const std::string& line) {
     return r;
 }
 
-// `uwsm app -- firefox` is firefox: systemd isn't there to keep an eye on it.
+// no systemd here so skip uwsm
 std::string withoutLauncher(const std::string& line) {
     const std::string cmd = trim(line), first = baseName(firstWord(cmd));
     std::string       rest = afterFirst(cmd);
@@ -40,7 +40,7 @@ std::string withoutLauncher(const std::string& line) {
         const std::string flag = firstWord(rest);
         rest = afterFirst(rest);
         if (flag == "--") break;
-        if (flag == "-s" || flag == "-a" || flag == "-u" || flag == "-t" || flag == "-p") rest = afterFirst(rest); // these take a value
+        if (flag == "-s" || flag == "-a" || flag == "-u" || flag == "-t" || flag == "-p") rest = afterFirst(rest); // flags that take a value
     }
     return rest.empty() ? cmd : rest;
 }
@@ -59,7 +59,7 @@ std::string WindowManager::execute(const std::string& line) {
     return "ok";
 }
 
-// The rules of the exec that brought this window, if one did. They are for its first window only.
+// only for the first window
 std::vector<std::pair<std::string, std::string>> WindowManager::takeExecRules(const Window& w) {
     const auto now = std::chrono::steady_clock::now();
     std::erase_if(m_starting, [&](auto& s) { return s.until < now; });

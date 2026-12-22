@@ -1,6 +1,5 @@
-// The live side of hyprland.lua: hl.get_*, the objects they give back, hl.on, hl.timer and
-// hl.notification. An object only holds an id and looks things up when a field is read, so it
-// never goes stale; once the thing is gone its fields are nil, as in Hyprland.
+// queries objects events and timers for lua
+// objects only hold an id so they never go stale
 #include "Log.hpp"
 #include "Lua.hpp"
 #include "WindowManager.hpp"
@@ -15,7 +14,7 @@ static const char *WINDOW = "HL.Window", *WORKSPACE = "HL.Workspace", *MONITOR =
 
 struct Obj {
     long long id = 0;
-    std::shared_ptr<const Window>  window;    // events about something that went: what it was like
+    std::shared_ptr<const Window>  window;    // copy of something that is gone
     std::shared_ptr<const Monitor> monitor;
     bool                           gone = false;
 };
@@ -44,12 +43,12 @@ static int pair(lua_State* L, const char* a, double x, const char* b, double y) 
     lua_setfield(L, -2, b);
     return 1;
 }
-static void append(lua_State* L) { lua_rawseti(L, -2, (lua_Integer)lua_rawlen(L, -2) + 1); } // what is on top, to the table below it
+static void append(lua_State* L) { lua_rawseti(L, -2, (lua_Integer)lua_rawlen(L, -2) + 1); } // sets the top value on the table below
 
-struct LuaApi { // WindowManager's friend
+struct LuaApi { // friend of WindowManager
     static WindowManager* wm(lua_State* L) { return self(L)->wm; }
 
-    // ---- windows
+    // windows
     static int window(lua_State* L, const Window* w) { return w ? push(L, WINDOW, (long long)w->id) : none(L); }
     static int windowIndex(lua_State* L) {
         const Obj&        o = arg(L, WINDOW);
@@ -90,9 +89,9 @@ struct LuaApi { // WindowManager's friend
         if (k == "active") return put(L, w->id == m->m_focused);
         if (k == "layout") { list(L); put(L, w->floating ? "floating" : m->layoutFor(w->workspace)->name()); lua_setfield(L, -2, "name"); return 1; }
         if (k == "content_type") return put(L, "none");
-        // X11, Wayland and window swallowing don't exist on a Mac
+        // no x11 or swallowing on a mac
         if (k == "xwayland" || k == "inhibiting_idle" || k == "pin_fullscreened" || k == "allowed_over_fullscreen" || k == "tearing_hint") return put(L, false);
-        // ours, for configs shared between a Mac and Linux
+        // lets shared configs tell it is a mac
         if (k == "bundle_id") return put(L, w->bundleID);
         if (k == "app_name") return put(L, w->appName);
         return none(L);
@@ -102,14 +101,14 @@ struct LuaApi { // WindowManager's friend
         return s && wm(L) ? wm(L)->selectWindow(*s) : nullptr;
     }
 
-    // ---- workspaces
+    // workspaces
     static int workspace(lua_State* L, int id) { return id ? push(L, WORKSPACE, id) : none(L); }
     static std::optional<Workspace> find(lua_State* L, int id) {
         if (!wm(L)) return std::nullopt;
         for (auto& w : wm(L)->workspaces()) if (w.id == id) return w;
         return std::nullopt;
     }
-    static std::string addressable(const WindowManager& m, int id) { // what a dispatcher finds it by
+    static std::string addressable(const WindowManager& m, int id) { // what dispatchers look it up by
         return id > 0 ? std::to_string(id) : isSpecialId(id) ? m.workspaceName(id) : "name:" + m.workspaceName(id);
     }
     static int workspaceIndex(lua_State* L) {
@@ -157,7 +156,7 @@ struct LuaApi { // WindowManager's friend
         if (wm(L)) for (auto& [id, w] : wm(L)->m_windows) if (w.workspace == ws && w.group && seen.insert(w.group).second) { push(L, GROUP, w.group); append(L); }
         return 1;
     }
-    // One that exists; asking for it doesn't make it.
+    // only if it exists
     static int workspaceArg(lua_State* L, int idx) {
         const auto s = workspaceSelector(L, idx);
         if (!s || !wm(L) || !wm(L)->focusedMonitor()) return 0;
@@ -169,7 +168,7 @@ struct LuaApi { // WindowManager's friend
         return find(L, id) ? id : 0;
     }
 
-    // ---- monitors
+    // monitors
     static int monitor(lua_State* L, const Monitor* m) { return m ? push(L, MONITOR, m->id) : none(L); }
     static int monitorIndex(lua_State* L) {
         const Obj         o = arg(L, MONITOR);
@@ -229,7 +228,7 @@ struct LuaApi { // WindowManager's friend
         if (mon->activeWorkspace != id) m->switchWorkspace(*mon, id);
         return 0;
     }
-    static int setSpecial(lua_State* L) { // nothing: closes it
+    static int setSpecial(lua_State* L) { // nil closes it
         WindowManager* m = wm(L);
         Monitor* mon = m ? m->monitorById((int)arg(L, MONITOR).id) : nullptr;
         if (!mon) return 0;
@@ -239,7 +238,7 @@ struct LuaApi { // WindowManager's friend
         return 0;
     }
 
-    // ---- groups
+    // groups
     static int groupIndex(lua_State* L) {
         const int         id = (int)arg(L, GROUP).id;
         const std::string k  = luaL_checkstring(L, 2);
@@ -279,11 +278,11 @@ struct LuaApi { // WindowManager's friend
         if (!m || !w || w->group != (int)arg(L, GROUP).id) return put(L, false);
         const WindowID had = m->m_focused;
         const bool     ok  = m->groupDispatch("moveoutofgroup", "", w) == "ok";
-        if (Window* f = m->window(had); f && had != m->m_focused) m->focus(f); // the dispatcher goes along with it
+        if (Window* f = m->window(had); f && had != m->m_focused) m->focus(f);
         return put(L, ok);
     }
 
-    // ---- hl.get_*
+    // get functions
     static int getWindows(lua_State* L) {
         if (!lua_isnoneornil(L, 1) && !lua_istable(L, 1)) return luaMistake(L, "hl.get_windows: expected no args or a table of filters");
         std::optional<std::string> cls, title, tag;
@@ -361,7 +360,7 @@ struct LuaApi { // WindowManager's friend
         return 1;
     }
     static int getSubmap(lua_State* L) { return put(L, wm(L) ? wm(L)->m_submap : std::string()); }
-    static int getDevices(lua_State* L) { // macOS shows us one of each, whatever is plugged in
+    static int getDevices(lua_State* L) { // macos only shows one of each
         list(L);
         for (const char* type : {"pointer", "keyboard"}) {
             lua_newtable(L);
@@ -379,7 +378,7 @@ struct LuaApi { // WindowManager's friend
         return put(L, wm(L) && (wm(L)->m_downKeys.contains(k) || wm(L)->m_downMods.contains(k)));
     }
 
-    // ---- keybinds and rules
+    // binds and rules
     static int keybindIndex(lua_State* L) {
         const std::string k = luaL_checkstring(L, 2);
         const auto serial   = (uint64_t)arg(L, KEYBIND).id;
@@ -438,7 +437,7 @@ struct LuaApi { // WindowManager's friend
         return none(L);
     }
 
-    // ---- timers
+    // timers
     static void arm(Config* cfg, long long id) {
         auto& t = cfg->lua()->timers.at(id);
         cfg->later(t.ms, [weak = std::weak_ptr(cfg->lua()), id, serial = ++t.serial] {
@@ -448,11 +447,11 @@ struct LuaApi { // WindowManager's friend
             const int  ref  = it->second.ref;
             const bool once = !it->second.repeat;
             Config*    cfg  = st->cfg;
-            if (!once) arm(cfg, id); // first, so that set_timeout from inside it holds
+            if (!once) arm(cfg, id); // arm first so set_timeout inside works
             lua_State* L = cfg->luaState();
             lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
             luaCall(L, 0, 0, 1000, "hl.timer callback");
-            // it may have been set going again from inside
+            // it may have been rearmed inside
             if (auto now = st->timers.find(id); once && now != st->timers.end() && now->second.serial == serial) { luaL_unref(L, LUA_REGISTRYINDEX, ref); st->timers.erase(now); }
             if (cfg->wm) cfg->wm->flushPending();
         });
@@ -505,7 +504,7 @@ struct LuaApi { // WindowManager's friend
         return none(L);
     }
 
-    // ---- events
+    // events
     static int on(lua_State* L) {
         static const std::set<std::string> KNOWN = {
             "window.open", "window.open_early", "window.close", "window.destroy", "window.kill", "window.active", "window.urgent", "window.title", "window.class", "window.pin",
@@ -535,7 +534,7 @@ struct LuaApi { // WindowManager's friend
         return none(L);
     }
 
-    // ---- notifications
+    // notifications
     static double leftOf(const LuaState::Notification& n) {
         return n.paused ? n.left : n.left - std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - n.since).count();
     }
@@ -640,7 +639,7 @@ struct LuaApi { // WindowManager's friend
         return none(L);
     }
 
-    // ---- == and tostring
+    // equality and tostring
     template <const char** TYPE> static int equal(lua_State* L) {
         const auto *a = (Obj*)luaL_testudata(L, 1, *TYPE), *b = (Obj*)luaL_testudata(L, 2, *TYPE);
         return put(L, a && b && a->id == b->id);
@@ -661,7 +660,7 @@ struct LuaApi { // WindowManager's friend
         setFn(L, "__eq", equal<TYPE>);
         setFn(L, "__tostring", text<TYPE>);
         put(L, false);
-        lua_setfield(L, -2, "__metatable"); // not for configs to change
+        lua_setfield(L, -2, "__metatable"); // read only
         lua_pop(L, 1);
     }
     static void registerTypes(lua_State* L) {
@@ -682,7 +681,7 @@ struct LuaApi { // WindowManager's friend
 void pushKeybind(lua_State* L, uint64_t serial) { push(L, KEYBIND, (long long)serial); }
 void pushRule(lua_State* L, uint64_t serial, bool workspace) { push(L, workspace ? WORKSPACE_RULE : WINDOW_RULE, (long long)serial); }
 
-// ------------------------------------------------------------------ selectors
+// selectors
 std::optional<std::string> windowSelector(lua_State* L, int idx) {
     if (auto* o = (Obj*)luaL_testudata(L, idx, WINDOW)) return "address:" + addressOf((WindowID)o->id);
     if (lua_isstring(L, idx)) return luaText(L, idx);
@@ -725,14 +724,14 @@ void registerObjects(lua_State* L) {
     lua_setfield(L, -2, "notification");
 }
 
-// ------------------------------------------------------------------ handing out events
+// sending events
 static void deliver(Config& cfg, const LuaState::Event& e) {
     const auto st = cfg.lua();
     std::vector<long long> to;
     for (auto& [id, s] : st->subs) if (s.event == e.name) to.push_back(id);
     lua_State* L = cfg.luaState();
     for (long long id : to) {
-        auto it = st->subs.find(id); // an earlier one may have removed it
+        auto it = st->subs.find(id); // an earlier handler may have removed it
         if (it == st->subs.end()) continue;
         lua_rawgeti(L, LUA_REGISTRYINDEX, it->second.ref);
         const int n = e.args ? e.args(L) : 0;
@@ -746,7 +745,7 @@ bool Config::luaListens(const std::string& event) const {
 
 void Config::luaEventNow(const std::string& name) { if (luaListens(name)) deliver(*this, {name, nullptr}); }
 
-// Handlers run a moment later: what tells of the event is often halfway through moving windows about.
+// run handlers later since we may be mid move
 void Config::luaEvent(const std::string& name, std::function<int(lua_State*)> args) {
     if (!luaListens(name)) return;
     m_luaLife->queue.push_back({name, std::move(args)});
@@ -770,7 +769,7 @@ void WindowManager::emit(const std::string& n, const std::string& d) {
     auto send = [&](const char* name, std::function<int(lua_State*)> args) { m_cfg.luaEvent(name, std::move(args)); };
     const auto a  = splitArgs(d, ',', 3);
     auto       id = [&](size_t i) { return i < a.size() ? std::atoi(a[i].c_str()) : 0; };
-    // a copy goes along, for windows that are gone by the time it is read
+    // pass a copy in case the window is gone by then
     auto aboutWindow = [&]() -> std::function<int(lua_State*)> {
         const WindowID w = (WindowID)std::strtoul(a[0].c_str(), nullptr, 16);
         const Window*  now = window(w) ? window(w) : m_gone.id == w ? &m_gone : nullptr;

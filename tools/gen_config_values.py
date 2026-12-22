@@ -11,7 +11,7 @@ Gradients, CSS gaps and font weights are STR: hyprmac parses those itself.
 import re, sys
 
 src = open(sys.argv[1], encoding="utf-8").read()
-# the description may be several adjacent string literals across lines
+# descriptions can span several strings
 pat = re.compile(r'MS<(\w+)>\(\s*"([^"]+)"\s*,\s*((?:"(?:[^"\\]|\\.)*"\s*)+),\s*')
 KIND = {"Int": "INT", "Bool": "INT", "Color": "INT", "Float": "FLOAT", "String": "STR",
         "Vec2": "VEC2", "CssGap": "STR", "Gradient": "STR", "FontWeight": "STR"}

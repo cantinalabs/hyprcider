@@ -1,5 +1,4 @@
-// hl.dsp.*: each call gives back a function that does the thing when a bind or hl.dispatch runs it.
-// It keeps the dispatcher's name, its argument and the window as text, and hyprland.conf's dispatchers do the work.
+// hl.dsp builds closures that call the normal dispatchers
 #include "Lua.hpp"
 
 namespace hm {
@@ -39,7 +38,7 @@ static int make(lua_State* L, const std::string& name, const std::string& arg = 
     return 1;
 }
 
-// `window = ...` in the table it was called with
+// the window field if there is one
 static std::string onWindow(lua_State* L) { return lua_istable(L, 1) ? optSelector(L, 1, "window", windowSelector).value_or("") : ""; }
 
 static char direction(const std::string& s) {
@@ -58,7 +57,7 @@ static std::string number(double v) { return v == (long long)v ? std::to_string(
 #define DSP(fn) static int fn(lua_State* L)
 #define NEED_TABLE(what) if (!lua_istable(L, 1)) return luaMistake(L, what ": expected a table")
 
-// ------------------------------------------------------------------ hl.dsp
+// hl.dsp
 DSP(dExec) { return make(L, "exec", execRules(L, 2) + luaL_checkstring(L, 1)); }
 DSP(dExecRaw) { return make(L, "execr", luaL_checkstring(L, 1)); }
 DSP(dExit) { return make(L, "exit"); }
@@ -100,7 +99,7 @@ DSP(dFocus) {
     return luaMistake(L, "hl.dsp.focus: unrecognized arguments. Expected one of: direction, monitor, workspace, window, urgent_or_last, last");
 }
 
-// ------------------------------------------------------------------ hl.dsp.window
+// windows
 DSP(wClose) { return make(L, "killactive", "", onWindow(L)); }
 DSP(wKill) { return make(L, "forcekillactive", "", onWindow(L)); }
 DSP(wSignal) {
@@ -196,7 +195,7 @@ DSP(wCycle) {
     }
     return make(L, "cyclenext", a, onWindow(L));
 }
-DSP(wResize) { // without a size: for a mouse bind
+DSP(wResize) { // no size means a mouse bind
     if (lua_isnoneornil(L, 1)) return make(L, "mouse", "resizewindow");
     NEED_TABLE("hl.dsp.window.resize");
     const auto x = optNum(L, 1, "x"), y = optNum(L, 1, "y");
@@ -205,7 +204,7 @@ DSP(wResize) { // without a size: for a mouse bind
     return luaMistake(L, "hl.dsp.window.resize: unrecognized arguments. Expected x and y, or keep_aspect_ratio");
 }
 
-// ------------------------------------------------------------------ hl.dsp.group, workspace, cursor
+// groups workspaces and cursor
 DSP(gToggle) { return make(L, "togglegroup", "", onWindow(L)); }
 DSP(gNext) { return make(L, "changegroupactive", "f", onWindow(L)); }
 DSP(gPrev) { return make(L, "changegroupactive", "b", onWindow(L)); }

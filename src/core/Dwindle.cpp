@@ -1,5 +1,5 @@
-// Dwindle: Hyprland's default layout. Each new window splits the focused
-// window's node in two, side by side when the node is wider than tall.
+// dwindle layout
+// each new window splits the focused one
 #include "Layout.hpp"
 #include "WindowManager.hpp"
 #include <algorithm>
@@ -13,12 +13,12 @@ namespace {
 struct Node {
     Node*                 parent = nullptr;
     std::unique_ptr<Node> child[2];
-    WindowID              wid      = 0; // leaf when non-zero
-    bool                  splitTop = false; // children stacked top/bottom
-    bool                  locked   = false; // togglesplit pinned the direction
-    double                ratio    = 1.0;   // Hyprland's split ratio, 0.1 .. 1.9; child 0 gets ratio/2
-    bool                  top      = false; // the direction in use: splitTop unless only the other one fits
-    double                used     = 1.0;   // the ratio in use after minimum sizes
+    WindowID              wid      = 0; // set on leaves
+    bool                  splitTop = false; // split top and bottom
+    bool                  locked   = false; // fixed by togglesplit
+    double                ratio    = 1.0;   // 0.1 to 1.9
+    bool                  top      = false; // direction actually used
+    double                used     = 1.0;   // ratio after minimum sizes
     Box                   box;
     bool                  leaf() const { return wid != 0; }
 };
@@ -47,18 +47,18 @@ class Dwindle final : public Layout {
         const double mult = std::max(0.01, cfg.getFloat("dwindle:split_width_multiplier"));
         split->splitTop = split->box.h * mult > split->box.w;
         const int force = (int)cfg.getInt("dwindle:force_split");
-        // force_split 1 puts the new window left/top, 2 right/bottom. 0, and any dropped window, follows
-        // the mouse: left/top when the cursor is in that half.
+        // force_split 1 is left or top and 2 is right or bottom
+        // 0 follows the mouse
         bool newFirst = force == 1;
         char& chosen = m_preselect[w.workspace];
         const char side = m_towards ? m_towards : chosen;
-        if (side) { // layoutmsg preselect, or a window trading places with the one beside it
+        if (side) { // preselect or a swap with the neighbour
             split->splitTop = side == 'u' || side == 'd';
             split->locked   = !m_towards;
             newFirst        = side == 'u' || side == 'l';
             if (!m_towards && !cfg.getInt("dwindle:permanent_direction_override")) chosen = 0;
         } else if (cursor && (cfg.getInt("dwindle:smart_split") || (drop && cfg.getInt("dwindle:precise_mouse_move")))) {
-            // the quarter of the window the cursor is in, cut along the diagonals
+            // which quarter the cursor is in
             const Box& b = split->box;
             const double dx = cursor->x - b.cx(), dy = cursor->y - b.cy();
             split->splitTop = std::abs(dy) * b.w >= std::abs(dx) * b.h;
@@ -124,18 +124,18 @@ class Dwindle final : public Layout {
         if (na && nb) std::swap(na->wid, nb->wid);
     }
 
-    // Out of the tree and back in just beyond its edge, which is what Hyprland does: it splits the tile there.
+    // take it out and put it back past its edge
     void moveInDirection(WindowManager& wm, Window& w, Window* beside, char dir, const Box& area) override {
         Node* n = findOn(w);
         if (!n || !n->parent) return;
         const Box b = n->box;
         const Cursor c{dir == 'l' ? b.x - 1 : dir == 'r' ? b.right() + 1 : b.cx(), dir == 'u' ? b.y - 1 : dir == 'd' ? b.bottom() + 1 : b.cy(), true};
-        // straight at the one window it shares a split with: they trade places
+        // swap when they share a split
         const Node* p = n->parent;
         const bool second = p->child[1].get() == n, vertical = dir == 'u' || dir == 'd', back = dir == 'u' || dir == 'l';
         if (p->top == vertical && second == back && p->child[second ? 0 : 1]->leaf()) m_towards = dir;
         remove(wm, w);
-        arrange(wm, w.workspace, area); // the others close the gap first
+        arrange(wm, w.workspace, area); // close the gap first
         add(wm, w, nullptr, &c);
         m_towards = 0;
     }
@@ -201,7 +201,7 @@ class Dwindle final : public Layout {
         if (a[0] == "preselect") {
             if (arg.empty()) return "No direction for preselect";
             const int ws = f ? f->workspace : wm.focusedMonitor() ? wm.focusedMonitor()->activeWorkspace : 0;
-            m_preselect[ws] = dirOf(arg.substr(0, 1)); // anything else takes it back
+            m_preselect[ws] = dirOf(arg.substr(0, 1));
             return "ok";
         }
         if (!f) return "no focused window";
@@ -217,7 +217,7 @@ class Dwindle final : public Layout {
             if (turns % 2) { p->splitTop = !p->top; p->locked = true; }
             return "ok";
         }
-        if (a[0] == "movetoroot") { // [window] [unstable]
+        if (a[0] == "movetoroot") {
             Window* w = arg.empty() ? f : wm.selectWindow(arg);
             Node*   n = w ? findOn(*w) : nullptr;
             if (!n || !n->parent || !n->parent->parent) return "can't movetoroot in the current workspace";
@@ -227,10 +227,10 @@ class Dwindle final : public Layout {
             auto& other = root->child[root->child[0].get() == above ? 1 : 0];
             std::swap(mine, other);
             std::swap(mine->parent, other->parent);
-            if (a.size() < 3 || a[2] != "unstable") std::swap(root->child[0], root->child[1]); // stays on its side of the screen
+            if (a.size() < 3 || a[2] != "unstable") std::swap(root->child[0], root->child[1]); // stay on its side of the screen
             return "ok";
         }
-        if (a[0] == "splitratio") { // DELTA, "exact N" or "N exact"
+        if (a[0] == "splitratio") {
             const bool exact = std::ranges::find(a, "exact") != a.end();
             const std::string v = arg == "exact" ? (a.size() > 2 ? a[2] : "") : arg;
             Node* n = findOn(*f);
@@ -245,8 +245,7 @@ class Dwindle final : public Layout {
     }
 
   private:
-    // Moves the split line at n's near (left/top) or far edge. An edge on the screen border has no
-    // line, so the opposite one moves instead (Hyprland's smart_resizing).
+    // screen edges cant move so move the other side
     static void dragEdge(Node* n, bool vertical, bool nearEdge, double d, bool smart) {
         if (d == 0) return;
         auto lineAt = [&](bool atNear) -> Node* {
@@ -256,7 +255,7 @@ class Dwindle final : public Layout {
         };
         Node* line = nullptr;
         if (smart) line = lineAt(nearEdge);
-        else for (Node* p = n->parent; p && !line; p = p->parent) if (p->top == vertical) line = p; // just the closest split
+        else for (Node* p = n->parent; p && !line; p = p->parent) if (p->top == vertical) line = p; // only the closest split
         if (!line && smart) { nearEdge = !nearEdge; line = lineAt(nearEdge); }
         if (!line) return;
         const double size = vertical ? line->box.h : line->box.w;
@@ -264,7 +263,7 @@ class Dwindle final : public Layout {
         line->ratio = std::clamp(line->used + 2 * d / size, 0.1, 1.9);
         if (!smart) return;
         d = (line->ratio - line->used) * size / 2;
-        // splits between the line and the window: keep the window's other edge where it is
+        // keep the far edge where it is
         for (Node* c = n; c->parent != line; c = c->parent) {
             Node* p = c->parent;
             if (p->top != vertical) continue;
@@ -273,7 +272,7 @@ class Dwindle final : public Layout {
         }
     }
     static Node* leafAt(Node* n, double x, double y) {
-        while (n && !n->leaf()) { // the half the point is in, or the nearer one
+        while (n && !n->leaf()) { // the half the point is in
             const Box& a = n->child[0]->box;
             n = n->child[(n->top ? y >= a.bottom() : x >= a.right()) ? 1 : 0].get();
         }
@@ -300,7 +299,7 @@ class Dwindle final : public Layout {
         else (child ? e.l : e.r) = false;
         return e;
     }
-    // Room a subtree needs. flexible: the least it could need if its splits may still turn.
+    // smallest room a subtree needs
     static Need need(WindowManager& wm, Node* n, Edges e, bool flexible) {
         if (n->leaf()) { auto [w, h] = wm.minTile(n->wid, e); return {w, h}; }
         auto in = [&](bool top) {
@@ -318,8 +317,7 @@ class Dwindle final : public Layout {
             return;
         }
         if (!preserve && !n->locked) n->splitTop = n->box.h * mult > n->box.w;
-        // Apps with a minimum size: keep Hyprland's split if everything fits after moving the split
-        // line, even if that means turning a deeper split; else turn this one, unless the user chose it.
+        // keep the split if it fits otherwise turn it
         Need na, nb;
         auto fits = [&](bool top, bool flexible) {
             na = need(wm, n->child[0].get(), sideOf(e, top, 0), flexible);
@@ -329,7 +327,7 @@ class Dwindle final : public Layout {
         n->top = n->splitTop;
         if (!fits(n->splitTop, false) && !fits(n->splitTop, true)) {
             if (!n->locked && (fits(!n->splitTop, false) || fits(!n->splitTop, true))) n->top = !n->splitTop;
-            else fits(n->splitTop, true); // nothing fits: share by need, and let them overlap
+            else fits(n->splitTop, true); // nothing fits so share by need and overlap
         }
         const double size = n->top ? n->box.h : n->box.w, r = n->ratio / 2.0;
         const double first = shareOut(size, {r, 1 - r}, n->top ? std::vector{na.h, nb.h} : std::vector{na.w, nb.w})[0];
@@ -344,8 +342,8 @@ class Dwindle final : public Layout {
     }
 
     std::map<int, std::unique_ptr<Node>> m_roots;
-    std::map<int, char> m_preselect;   // workspace -> side the next window goes to
-    char                m_towards = 0; // the same, for a window that is being moved
+    std::map<int, char> m_preselect;   // side for the next window
+    char                m_towards = 0; // same but for a moved window
 };
 
 } // namespace

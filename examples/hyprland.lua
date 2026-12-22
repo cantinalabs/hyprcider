@@ -1,5 +1,5 @@
--- Hyprland's own example config (hyprwm/Hyprland v0.57.2, example/hyprland.lua, BSD-3-Clause),
--- copied unchanged below this header as the test fixture for hyprland.lua support.
+-- example config from hyprland v0.57.2 bsd 3 clause
+-- unchanged below this line
 -- This is an example Hyprland Lua config file.
 -- Refer to the wiki for more information.
 -- https://wiki.hypr.land/configuring/

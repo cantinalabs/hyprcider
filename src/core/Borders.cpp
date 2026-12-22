@@ -1,10 +1,10 @@
-// Which windows get a coloured border, how thick and in what colours. Drawing it is the platform's job.
+// decides which windows get a border and its color
 #include "WindowManager.hpp"
 #include <algorithm>
 
 namespace hm {
 
-// rgba(33ccffee), rgb(33ccff), rgba(51, 204, 255, 0.9), 0xAARRGGBB, or that as a plain number (from Lua)
+// rgba rgb hex or a plain number from lua
 std::optional<uint32_t> parseColor(const std::string& in) {
     const std::string s = trim(in);
     try {
@@ -29,7 +29,7 @@ std::optional<uint32_t> parseColor(const std::string& in) {
     return std::nullopt;
 }
 
-// "COLOR [COLOR...] [45deg]"
+// colors with an optional angle
 Gradient parseGradient(const std::string& in) {
     Gradient g;
     std::string word;
@@ -47,7 +47,7 @@ Gradient parseGradient(const std::string& in) {
     return g;
 }
 
-// A rule's border_color: one gradient for both, two colours (active, inactive), or two gradients that each end in an angle.
+// one gradient for both or active and inactive
 static Gradient ruleColor(const std::string& in, bool active) {
     const Gradient all = parseGradient(in);
     const size_t   deg = in.find("deg"), again = deg == std::string::npos ? deg : in.find("deg", deg + 3);

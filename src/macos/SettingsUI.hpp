@@ -2,7 +2,7 @@
 namespace hm {
 class WindowManager;
 class MacBackend;
-// The menu bar icon (Settings, Reload, Open Config File, Quit) and the settings window behind it.
+// menu bar icon and settings window
 void installMenuBarItem(WindowManager& wm, MacBackend& backend);
 void openSettings();
 } // namespace hm

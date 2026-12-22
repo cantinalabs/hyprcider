@@ -6,7 +6,7 @@
 
 namespace hm {
 
-using WindowID = uint32_t; // CGWindowID on macOS
+using WindowID = uint32_t; // cgwindowid
 
 struct Box {
     double x = 0, y = 0, w = 0, h = 0;
@@ -28,9 +28,9 @@ inline Box lerp(const Box& a, const Box& b, double t) {
     return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.w + (b.w - a.w) * t, a.h + (b.h - a.h) * t};
 }
 
-// Hyprland-style address string, e.g. "0x1a2b".
+// address like hyprland prints it
 inline std::string addressOf(WindowID id) { return std::format("0x{:x}", id); }
 
-inline std::string hexAddr(WindowID id) { return std::format("{:x}", id); } // socket2 leaves out the 0x
+inline std::string hexAddr(WindowID id) { return std::format("{:x}", id); } // socket2 has no 0x
 
 } // namespace hm

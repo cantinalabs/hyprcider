@@ -26,9 +26,9 @@ class MacBackend final : public IBackend {
     void shutdown();
     std::string platformCommand(const std::string& req);
     std::string signature, runtimeDir;
-    std::set<pid_t> onlyPids; // --only-pid: leave every other app alone (for trying things out)
+    std::set<pid_t> onlyPids; // only touch this app for testing
 
-    // IBackend
+    // backend interface
     void applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec) override;
     void focusWindow(WindowID id) override;
     void raiseWindow(WindowID id) override;
@@ -57,7 +57,7 @@ class MacBackend final : public IBackend {
     void sendKey(uint32_t mods, const std::string& key, WindowID to, int state) override;
     void setDisplays(bool on) override;
 
-    // called from C callbacks
+    // called from c callbacks
     void onAXEvent(AXUIElementRef el, CFStringRef notif);
     bool onKey(CGEventType type, CGEventRef ev);
     bool onMouse(CGEventType type, CGEventRef ev);
@@ -67,8 +67,8 @@ class MacBackend final : public IBackend {
     void appActivated(pid_t pid);
     void refreshMonitors();
     CFMachPortRef tap = nullptr;
-    // The settings window: while it records a shortcut the next key goes to keyCapture and nowhere else;
-    // while it has the keyboard, binds rest, so Cmd+C there copies instead of closing a window behind it.
+    // for the settings window
+    // binds are off while it has the keyboard
     std::function<void(uint32_t mods, const std::string& key)> keyCapture;
     std::function<bool()>                                      ownWindowHasKeys;
 
@@ -80,10 +80,8 @@ class MacBackend final : public IBackend {
     void     trackWindow(AXUIElementRef win, pid_t pid, uint64_t desktop = 0);
     std::map<WindowID, AXUIElementRef> elementsFor(pid_t pid, const std::set<WindowID>& wanted);
     void     untrack(WindowID id);
-    // Apps don't report every window that goes or comes: many only hide the window you close, tabs
-    // swap one window for another, some start too slowly to be asked. So compare what we tile with
-    // what macOS says is on each Desktop, twice a second and right after anything that hints at a
-    // change. Desktops out of sight are included: they are laid out before the user gets there.
+    // apps dont report every change
+    // so compare with what macos lists twice a second
     void     reconcile();
     void     reconcileSoon();
     void     refreshDesktops();
@@ -94,19 +92,19 @@ class MacBackend final : public IBackend {
     Box      axFrame(AXUIElementRef win) { return AXMover::read(win); }
     AXUIElementRef appFor(pid_t pid) { auto it = m_apps.find(pid); return it == m_apps.end() ? nullptr : it->second; }
     const Monitor* monitorAt(const Box& b);
-    bool     throughDock(); // animate with the Dock payload rather than Accessibility
+    bool     throughDock(); // use the dock payload
     void     settled(WindowID id, const Box& asked, const Box& got, bool refused);
     void     startEventTap();
     uint32_t modsFrom(CGEventFlags f) const;
-    CGEventFlags flagsFor(uint32_t mods) const;       // the other way round
-    std::string  keyNameFor(uint16_t code);           // what Hyprland calls it on the keyboard layout in use
+    CGEventFlags flagsFor(uint32_t mods) const;       // the other way
+    std::string  keyNameFor(uint16_t code);           // key name on the current layout
     void         readLayout();
-    std::string  asSuper(const std::string& modifier) const; // the key hyprmac:super_key makes of this one
+    std::string  asSuper(const std::string& modifier) const; // what super_key turns this key into
     void     flushMotion();
     void     queueMotion(CGPoint p, bool hovering);
     void     watchConfig();
     void     userMoved(WindowID id, int serial, int wait);
-    void     controlToCommand(CGEventRef ev, const std::string& key); // hyprmac:control_shortcuts
+    void     controlToCommand(CGEventRef ev, const std::string& key); // for control_shortcuts
     void     titleDrag(CGPoint p);
     void     titleRelease(CGPoint p);
     std::string method() const;
@@ -118,7 +116,8 @@ class MacBackend final : public IBackend {
     Animator                          m_anim;
     GroupBars                         m_bars;
     Borders                           m_borders;
-    // A window being dragged by its own title bar. macOS moves it; we watch where it is let go.
+    // title bar drag
+    // macos moves the window and we watch where it lands
     struct TitleDrag { WindowID id = 0; CGPoint down{}; CGRect was{}; bool started = false; };
     TitleDrag                         m_title;
     bool                              m_leftHeld = false;
@@ -126,26 +125,25 @@ class MacBackend final : public IBackend {
     std::map<WindowID, Tracked>       m_windows;
     std::map<pid_t, AXObserverRef>    m_observers;
     std::map<pid_t, AXUIElementRef>   m_apps;
-    std::map<WindowID, Box>           m_expected; // frames we set, so our own moves aren't taken for the user's
+    std::map<WindowID, Box>           m_expected; // frames we set ourselves
     struct Presence { bool seen = false; int missing = 0; CFAbsoluteTime since = 0; };
     std::map<WindowID, Presence>      m_presence;
-    std::map<WindowID, int>           m_untaken;  // on screen, but not (yet) a window we tile: times looked at
+    std::map<WindowID, int>           m_untaken;  // seen but not tiled yet
     bool                              m_soon = false;
     std::set<uint64_t>                m_desktops;       // showing now
-    std::vector<Window>*              m_batch = nullptr; // set while windows that were there already are collected
+    std::vector<Window>*              m_batch = nullptr; // set while picking up open windows
     CFAbsoluteTime                    m_desktopSince = 0;
     std::set<WindowID>                m_parked;   // hidden with their workspace
     std::map<WindowID, int>           m_moveSerial;
-    // Focus and raise wait for the app to answer. The mouse and keys come in on the main thread, and
-    // macOS cuts them off when that is kept waiting, so ask from here, in order.
+    // focus waits on the app so keep it off the main thread
     dispatch_queue_t                  m_axQueue = dispatch_queue_create("hyprmac.focus", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     std::shared_ptr<std::atomic<uint64_t>> m_focusSerial = std::make_shared<std::atomic<uint64_t>>(0);
     std::string                       m_methodOverride;
-    std::map<uint16_t, std::string>   m_layoutKeys; // where the layout differs from a US keyboard
-    CGPoint                           m_mouse{};            // newest position, handled at most once per frame
+    std::map<uint16_t, std::string>   m_layoutKeys; // keys that differ from a us layout
+    CGPoint                           m_mouse{};            // handled once per frame
     bool                              m_mouseQueued = false, m_hovering = false;
     CFAbsoluteTime                    m_mouseHandled = 0;
-    void*                             m_errorPanel = nullptr; // NSPanel*, bridged
+    void*                             m_errorPanel = nullptr; // nspanel
     void*                             m_notifyPanel = nullptr;
     uint64_t                          m_notifySerial = 0;
     void*                             m_configSource = nullptr;

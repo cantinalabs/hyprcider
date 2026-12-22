@@ -10,16 +10,14 @@
 
 namespace hm {
 
-// Moves and animates windows with nothing but Accessibility, so it works with
-// SIP fully on. Every app gets its own serial queue: each display refresh the
-// queue sets the next frame of the app's moving windows. A slow app only drops
-// its own frames, and the main thread (keys, mouse) never waits for an app.
+// moves windows with just accessibility so it works with sip on
+// one queue per app so a slow app only slows itself
 class AXMover {
   public:
-    // Runs on the main queue once a window has stopped: what we asked for and what the app did.
-    // refused: it is bigger because the app has a minimum size, not because it rounds or is slow.
+    // called when a window stops
+    // refused means it hit its minimum size
     using Settled = std::function<void(WindowID, const Box& asked, const Box& got, bool refused)>;
-    // Also on the main queue: a window that is about to shrink can't get below these (0 = it can).
+    // smallest size it can shrink to or 0
     using Refused = std::function<void(WindowID, double minW, double minH)>;
     AXMover(Settled s, Refused r) : m_settled(std::move(s)), m_refused(std::move(r)) {}
 
@@ -27,26 +25,26 @@ class AXMover {
         WindowID           id  = 0;
         pid_t              pid = 0;
         AXUIElementRef     win = nullptr, app = nullptr;
-        Box                from, to;       // an empty `from` starts at `to`
-        Box                bounds;         // the usable part of the monitor `to` is on
-        std::optional<Box> park;           // jump here (position only) when the move ends
+        Box                from, to;       // empty from means start at to
+        Box                bounds;         // usable area of the target monitor
+        std::optional<Box> park;           // jump here at the end
         double             hz = 60;
-        bool               report = true;  // check the final size and call Settled
+        bool               report = true;  // check the size when done
     };
-    // Starts, retargets (from wherever the window is now) or, with spec disabled, places at once.
+    // start or retarget a move
     void        start(const Target& t, const AnimationSpec& spec);
     bool        busy(WindowID id);
     void        forget(WindowID id);
-    void        finishAll(int timeoutMs);  // jump every move to its end and wait for it
-    // Check a window somebody else placed.
+    void        finishAll(int timeoutMs);  // finish everything now
+    // check a window something else placed
     void        verify(WindowID id, pid_t pid, AXUIElementRef win, const Box& asked, const Box& bounds);
-    // Runs f while no window is halfway through a resize the screen isn't showing yet. False: it never came to that.
+    // run f between resizes
     static bool whileSteady(const std::function<void()>& f);
-    std::function<void()> stepped; // from any thread, after windows were moved a step
+    std::function<void()> stepped; // can be called from any thread
     std::string statsJson();
 
     static Box  read(AXUIElementRef win);
-    static void place(AXUIElementRef win, AXUIElementRef app, const Box& b, const Box& bounds); // synchronous
+    static void place(AXUIElementRef win, AXUIElementRef app, const Box& b, const Box& bounds); // blocks
 
   private:
     struct Item {
@@ -57,14 +55,14 @@ class AXMover {
         uint64_t           start = 0, gen = 0;
         std::optional<Box> park;
         bool               active = false, report = true;
-        Box                sent; // last frame given to the app
+        Box                sent; // last frame we sent
         bool               hasSent = false;
-        bool               plan = false;             // decide first how to get to `to`
-        bool               once = false;             // sized already: only the position still moves
-        bool               ours = false;             // `from` is where we put it, not a made-up starting point
-        bool               fast = false, late = false; // follows each frame; answers only after a while
-        Box                asked, gave;              // the last size asked for, and what the app made of it
-        double             okW = 1e9, okH = 1e9;     // smallest size it is known to accept
+        bool               plan = false;             // still picking how to move it
+        bool               once = false;             // only the position is left
+        bool               ours = false;             // from is a real position
+        bool               fast = false, late = false; // app keeps up with every frame
+        Box                asked, gave;              // last size asked and what we got
+        double             okW = 1e9, okH = 1e9;     // smallest size it took
     };
     struct Worker {
         dispatch_queue_t         queue = nil;
@@ -72,7 +70,7 @@ class AXMover {
         std::map<WindowID, Item> items;
         bool                     running = false;
         double                   hz = 60;
-        int                      heavy = 0; // frames in a row that took too long
+        int                      heavy = 0; // slow frames in a row
     };
     void run(std::shared_ptr<Worker> w);
     struct Plan { bool once = false, fast = false; Box from, at; double okW = 1e9, okH = 1e9; };

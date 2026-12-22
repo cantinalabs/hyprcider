@@ -22,9 +22,9 @@ extern char** environ;
 namespace hm {
 
 static MacBackend* g_backend = nullptr;
-constexpr int64_t OWN_EVENT = 0x68797072; // marks keys we send, so our own binds leave them alone
+constexpr int64_t OWN_EVENT = 0x68797072; // marks our own key events
 
-// ------------------------------------------------------------------ helpers
+// helpers
 static std::string str(CFStringRef s) {
     if (!s) return "";
     char buf[1024];
@@ -48,7 +48,7 @@ static bool axBool(AXUIElementRef el, CFStringRef attr) {
 static double primaryHeight() { return NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0; }
 static Box flip(NSRect r) { return {r.origin.x, primaryHeight() - r.origin.y - r.size.height, r.size.width, r.size.height}; }
 
-// ------------------------------------------------------------------ C callbacks
+// c callbacks
 static void axCallback(AXObserverRef, AXUIElementRef el, CFStringRef notif, void*) {
     if (g_backend) g_backend->onAXEvent(el, notif);
 }
@@ -65,7 +65,7 @@ static CGEventRef tapCallback(CGEventTapProxy, CGEventType type, CGEventRef ev, 
     return (key ? g_backend->onKey(type, ev) : g_backend->onMouse(type, ev)) ? nullptr : ev;
 }
 
-// ------------------------------------------------------------------ setup
+// setup
 MacBackend::MacBackend(Config& cfg)
     : m_cfg(cfg), m_mover([this](WindowID id, const Box& asked, const Box& got, bool refused) { settled(id, asked, got, refused); },
                               [this](WindowID id, double w, double h) { if (m_wm && !m_parked.contains(id)) m_wm->windowRefused(id, w, h); }), m_anim(m_sa, [this](WindowID id, const Box& b) { setFrame(id, b); }) {
@@ -88,7 +88,7 @@ void MacBackend::refreshMonitors() {
         m.id = idx++;
         CGDirectDisplayID did = [s.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
         m.builtin     = CGDisplayIsBuiltin(did);
-        m.name        = m.builtin ? "eDP-1" : "DP-" + std::to_string(ext++); // Hyprland-style connector names
+        m.name        = m.builtin ? "eDP-1" : "DP-" + std::to_string(ext++); // hyprland style names
         m.description = [s.localizedName UTF8String] ?: "";
         m.full        = flip(s.frame);
         m.usable      = flip(s.visibleFrame);
@@ -115,11 +115,11 @@ static std::vector<uint64_t> desktopsOf(WindowID id) {
     return out;
 }
 
-// Which Desktop each monitor shows. A full-screen app has one to itself, where there is nothing to
-// tile: the monitor then keeps the Desktop it had.
+// which desktop each monitor shows
+// fullscreen apps have their own so keep the last one
 void MacBackend::refreshDesktops() {
     if (!m_wm) return;
-    std::map<std::string, std::pair<uint64_t, bool>> now; // display -> Desktop, ordinary?
+    std::map<std::string, std::pair<uint64_t, bool>> now; // display to desktop
     NSArray* displays = CFBridgingRelease(SLSCopyManagedDisplaySpaces(SLSMainConnectionID()));
     std::set<uint64_t> showing;
     for (NSDictionary* d in displays) {
@@ -131,7 +131,7 @@ void MacBackend::refreshDesktops() {
     }
     if (now.empty()) return;
     if (showing != m_desktops) { m_desktops = showing; m_desktopSince = CFAbsoluteTimeGetCurrent(); }
-    const auto monitors = m_wm->monitors(); // a copy: desktopChanged lays windows out
+    const auto monitors = m_wm->monitors(); // copy since desktopChanged changes it
     int i = 0;
     for (NSScreen* s in NSScreen.screens) {
         const int id = i++;
@@ -142,7 +142,7 @@ void MacBackend::refreshDesktops() {
             CFRelease(u);
         }
         auto it = now.find(uuid);
-        if (it == now.end()) it = now.find("Main"); // "Displays have separate Spaces" is off: they share one
+        if (it == now.end()) it = now.find("Main"); // displays share one desktop
         if (it != now.end() && it->second.second) m_wm->desktopChanged(id, it->second.first);
     }
 }
@@ -155,7 +155,7 @@ void MacBackend::start() {
     m_bars.close  = [this](WindowID id) { if (m_cfg.getInt("group:groupbar:middle_click_close")) closeWindow(id); };
     m_bars.drop   = [this](WindowID id, double x, double y) { if (m_wm) m_wm->tabDrop(id, x, y); };
 
-    // Restore any window a previous crash left hidden or scaled.
+    // fix windows left hidden by a crash
     NSArray* infos = (__bridge_transfer NSArray*)CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
     std::vector<WindowID> all;
     for (NSDictionary* d in infos) if ([d[(__bridge id)kCGWindowLayer] intValue] == 0) all.push_back([d[(__bridge id)kCGWindowNumber] unsignedIntValue]);
@@ -165,8 +165,8 @@ void MacBackend::start() {
     m_batch = &there;
     for (NSRunningApplication* app in NSWorkspace.sharedWorkspace.runningApplications)
         if (app.activationPolicy == NSApplicationActivationPolicyRegular) watchApp(app.processIdentifier);
-    for (pid_t pid : onlyPids) watchApp(pid); // asked for by name, so even one without a Dock icon
-    reconcile(); // the other Desktops
+    for (pid_t pid : onlyPids) watchApp(pid); // asked for by name so allow it without a dock icon
+    reconcile(); // other desktops
     m_batch = nullptr;
     m_wm->windowsFound(std::move(there));
 
@@ -206,24 +206,24 @@ void MacBackend::shutdown() {
     std::vector<WindowID> ids;
     for (auto& [id, t] : m_windows) ids.push_back(id);
     m_anim.restoreAll(ids);
-    // bring parked windows back on screen so nothing is lost when hyprmac stops
+    // bring hidden windows back before quitting
     if (m_wm && !m_wm->monitors().empty()) {
         const Box u = m_wm->monitors().front().usable;
-        for (auto& [id, e] : std::map<WindowID, Box>(m_expected)) { // a copy: setFrame writes to it
+        for (auto& [id, e] : std::map<WindowID, Box>(m_expected)) { // copy since setFrame changes it
             if (m_parked.contains(id)) setFrame(id, Box{u.x + 40, u.y + 40, std::min(e.w, u.w - 80), std::min(e.h, u.h - 80)});
         }
     }
-    m_mover.finishAll(1500); // moves are asynchronous and we are about to exit
+    m_mover.finishAll(1500); // wait for the moves to finish
 }
 
-// ------------------------------------------------------------------ apps and windows
+// apps and windows
 void MacBackend::watchApp(pid_t pid) {
     if (m_observers.contains(pid) || pid == getpid() || (!onlyPids.empty() && !onlyPids.contains(pid))) return;
     AXObserverRef obs = nullptr;
     if (AXObserverCreate(pid, axCallback, &obs) != kAXErrorSuccess) return;
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     AXUIElementSetMessagingTimeout(app, 0.5); // asked on the main thread
-    if (AXObserverAddNotification(obs, app, kAXWindowCreatedNotification, nullptr) != kAXErrorSuccess) { // still starting up: see tryWatch
+    if (AXObserverAddNotification(obs, app, kAXWindowCreatedNotification, nullptr) != kAXErrorSuccess) { // still starting
         CFRelease(obs);
         CFRelease(app);
         return;
@@ -239,7 +239,7 @@ void MacBackend::watchApp(pid_t pid) {
     }
 }
 
-// An app that has only just been launched may not answer yet. Ask again soon rather than once late.
+// new apps may not answer yet so try again soon
 void MacBackend::tryWatch(pid_t pid, int attempt) {
     watchApp(pid);
     if (m_observers.contains(pid) || attempt >= 60 || kill(pid, 0) != 0) return;
@@ -264,12 +264,12 @@ void MacBackend::trackWindow(AXUIElementRef win, pid_t pid, uint64_t desktop) {
     if (axString(win, kAXRoleAttribute) != "AXWindow" || axBool(win, kAXMinimizedAttribute)) return;
     const std::string sub = axString(win, kAXSubroleAttribute);
     const bool standard   = sub == "AXStandardWindow";
-    if (!standard && sub != "AXDialog" && sub != "AXFloatingWindow") return; // sheets, popovers, tooltips
+    if (!standard && sub != "AXDialog" && sub != "AXFloatingWindow") return; // sheets popovers and tooltips
 
-    // On another Desktop: reconcile knows which.
+    // reconcile finds out which desktop
     if (const auto on = desktopsOf(wid); !desktop && !on.empty() && !m_desktops.empty() && std::ranges::none_of(on, [&](uint64_t d) { return m_desktops.contains(d); })) return;
 
-    // Exactly where another window of the app is? That is a new tab. Wait and see which of the two stays.
+    // same spot as another window so its probably a tab
     const Box frame = axFrame(win);
     if (m_untaken[wid] < 4)
         for (auto& [id, t] : m_windows)
@@ -315,16 +315,15 @@ void MacBackend::reconcileSoon() {
 
 void MacBackend::reconcile() {
     if (!m_wm || m_wm->dragging()) return;
-    // behind the lock screen, or while another user has the screen, nothing can be told
+    // cant tell while the screen is locked
     NSDictionary* session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
     if (!session || [session[@"CGSSessionScreenIsLocked"] boolValue] || ![session[(__bridge NSString*)kCGSessionOnConsoleKey] boolValue]) return;
 
     refreshDesktops();
     if (m_desktops.empty()) return;
-    // Which windows are on which Desktop. Only those that show there: not minimised, not a tab in the
-    // background, not hidden. This holds for every Desktop, also while macOS slides from one to another.
+    // windows per desktop without minimized or hidden ones
     std::map<WindowID, std::vector<uint64_t>> on;
-    std::set<uint64_t> ordinary; // not taken by a full-screen app
+    std::set<uint64_t> ordinary; // not a fullscreen app
     NSArray* displays = CFBridgingRelease(SLSCopyManagedDisplaySpaces(SLSMainConnectionID()));
     for (NSDictionary* d in displays)
         for (NSDictionary* sp in d[@"Spaces"]) {
@@ -332,7 +331,7 @@ void MacBackend::reconcile() {
             if ([sp[@"type"] intValue] == 0) ordinary.insert(desk);
             uint64_t set = 0, clear = 0;
             CFArrayRef list = SLSCopyWindowsWithOptionsAndTags(SLSMainConnectionID(), 0, (__bridge CFArrayRef) @[@(desk)], 2, &set, &clear);
-            if (!list) return; // no answer is not the same as no windows
+            if (!list) return; // no answer doesnt mean no windows
             NSArray* ids = CFBridgingRelease(list);
             for (NSNumber* n in ids) on[n.unsignedIntValue].push_back(desk);
         }
@@ -349,7 +348,7 @@ void MacBackend::reconcile() {
         CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d[(__bridge NSString*)kCGWindowBounds], &r);
         const bool sizeable = [d[(__bridge NSString*)kCGWindowLayer] intValue] == 0 && [d[(__bridge NSString*)kCGWindowAlpha] doubleValue] > 0 && r.size.width > 60 && r.size.height > 60;
         if (!sizeable && !m_windows.contains(id)) continue;
-        uint64_t desk = where->second.front(); // on all Desktops: count it to the one in view
+        uint64_t desk = where->second.front(); // on all desktops so use the current one
         for (uint64_t x : where->second) if (m_desktops.contains(x)) desk = x;
         shown[id] = {[d[(__bridge NSString*)kCGWindowOwnerPID] intValue], Box{r.origin.x, r.origin.y, r.size.width, r.size.height}, desk};
     }
@@ -364,18 +363,18 @@ void MacBackend::reconcile() {
         const uint64_t home = w ? m_wm->desktopOf(w->workspace) : 0;
         auto s = shown.find(id);
         if (s == shown.end()) {
-            if (!p.seen && now - p.since < 3) continue; // reported before it is shown
+            if (!p.seen && now - p.since < 3) continue; // reported before its shown
             if (++p.missing >= 2) gone.push_back(id);
             continue;
         }
         p.seen = true;
         const auto&    where = on[id];
         const uint64_t desk  = s->second.desktop;
-        // two monitors can show a Desktop each; between those we move windows ourselves
+        // we move windows between two visible desktops
         const bool right = !home || std::ranges::find(where, home) != where.end() || (m_desktops.contains(home) && m_desktops.contains(desk)) || m_mover.busy(id);
         if (right) { p.missing = 0; continue; }
         if (++p.missing < 2) continue;
-        if (!ordinary.contains(desk)) { gone.push_back(id); continue; } // full screen: it has that Desktop to itself
+        if (!ordinary.contains(desk)) { gone.push_back(id); continue; } // fullscreen has its own desktop
         const Monitor* m = m_desktops.contains(desk) ? monitorAt(s->second.frame) : nullptr;
         moved.push_back({id, m && m->desktop == desk ? m->id : w->monitor, desk});
     }
@@ -384,7 +383,7 @@ void MacBackend::reconcile() {
         m_wm->windowOnDesktop(mv.id, mv.monitor, mv.desktop);
     }
 
-    // Windows we don't know: a tab that came to the front, one the app didn't report, or on another Desktop.
+    // windows we dont know yet
     std::erase_if(m_untaken, [&](auto& u) { return !shown.contains(u.first); });
     std::map<pid_t, std::set<WindowID>> wanted;
     for (auto& [id, s] : shown) {
@@ -403,7 +402,7 @@ void MacBackend::reconcile() {
                 return w.second.pid == pid && !shown.contains(w.first) && m_presence[w.first].seen && m_expected.contains(w.first) && m_expected[w.first].near(s.frame, 3);
             });
             if (old == m_windows.end() || !m_wm->window(old->first)) {
-                // one that was there before we looked just takes its place; a new one makes an entrance
+                // only new ones animate
                 const bool found = m_batch || justArrived || !m_desktops.contains(s.desktop);
                 auto* outer = m_batch;
                 if (found && !m_batch) m_batch = &there;
@@ -424,11 +423,10 @@ void MacBackend::reconcile() {
         }
     }
     if (!there.empty()) m_wm->windowsFound(std::move(there));
-    for (auto id : gone) untrack(id); // does nothing for those just replaced
+    for (auto id : gone) untrack(id); // skips the ones just replaced
 }
 
-// The Accessibility side of these windows (retained). An app only lists the windows on the Desktop in
-// view, but it numbers what it has ever handed out, and those numbers work for the others too.
+// apps only list windows on the current desktop but ids work for the rest
 std::map<WindowID, AXUIElementRef> MacBackend::elementsFor(pid_t pid, const std::set<WindowID>& wanted) {
     std::map<WindowID, AXUIElementRef> out;
     CFTypeRef v = nullptr;
@@ -441,12 +439,12 @@ std::map<WindowID, AXUIElementRef> MacBackend::elementsFor(pid_t pid, const std:
         }
         CFRelease(v);
     }
-    bool search = false; // a few times is enough: numbers only appear when something asks for a window
+    bool search = false; // ids are rare so a few tries are enough
     for (WindowID id : wanted) search |= !out.contains(id) && m_untaken[id] <= 3;
     const auto began = CFAbsoluteTimeGetCurrent();
     for (uint64_t n = 0; search && n < 2000 && out.size() < wanted.size() && CFAbsoluteTimeGetCurrent() - began < 0.06; ++n) {
         uint8_t       token[20] = {};
-        const int32_t magic = 0x636f636f; // 'coco'
+        const int32_t magic = 0x636f636f; // coco
         memcpy(token, &pid, 4);
         memcpy(token + 8, &magic, 4);
         memcpy(token + 12, &n, 8);
@@ -455,7 +453,7 @@ std::map<WindowID, AXUIElementRef> MacBackend::elementsFor(pid_t pid, const std:
         CFRelease(data);
         if (!el) break;
         uint32_t wid = 0;
-        // buttons and text answer with their window's number as well
+        // buttons have window ids too
         if (_AXUIElementGetWindow(el, &wid) == kAXErrorSuccess && wanted.contains(wid) && !out.contains(wid) && axString(el, kAXRoleAttribute) == "AXWindow") out[wid] = el;
         else CFRelease(el);
     }
@@ -501,8 +499,7 @@ void MacBackend::onAXEvent(AXUIElementRef el, CFStringRef notif) {
     if (CFEqual(notif, kAXUIElementDestroyedNotification) || CFEqual(notif, kAXWindowMiniaturizedNotification)) { untrack(id); return; }
     if (CFEqual(notif, kAXTitleChangedNotification)) { m_wm->windowTitleChanged(id, axString(el, kAXTitleAttribute)); return; }
     m_borders.poke();
-    // moved / resized: ignore our own moves and anything mid-animation; debounce the user's drags
-    // (macOS nudges parked windows a little; that isn't the user either)
+    // ignore our own moves and wait for drags to end
     if (m_anim.busy(id) || m_mover.busy(id) || m_parked.contains(id)) return;
     if (m_wm->dragging()) return;
     userMoved(id, ++m_moveSerial[id], 350);
@@ -510,7 +507,7 @@ void MacBackend::onAXEvent(AXUIElementRef el, CFStringRef notif) {
 
 void MacBackend::userMoved(WindowID id, int serial, int wait) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (m_moveSerial[id] == serial && m_leftHeld) { this->userMoved(id, serial, 100); return; } // not let go yet
+        if (m_moveSerial[id] == serial && m_leftHeld) { this->userMoved(id, serial, 100); return; } // still holding the button
         if (m_moveSerial[id] != serial || !m_windows.contains(id) || !m_wm || m_parked.contains(id) || m_mover.busy(id) || m_wm->dragging()) return;
         Box f = this->axFrame(m_windows[id].ax);
         if (auto e = m_expected.find(id); e != m_expected.end() && f.near(e->second, 2)) return;
@@ -519,7 +516,7 @@ void MacBackend::userMoved(WindowID id, int serial, int wait) {
     });
 }
 
-// ------------------------------------------------------------------ dragging by the title bar
+// title bar drags
 void MacBackend::titleDrag(CGPoint p) {
     const auto now = CFAbsoluteTimeGetCurrent();
     if (!m_title.id || now - m_titleChecked < 0.016) return;
@@ -527,7 +524,7 @@ void MacBackend::titleDrag(CGPoint p) {
     CGRect r{};
     if (!m_windows.contains(m_title.id) || SLSGetWindowBounds(SLSMainConnectionID(), m_title.id, &r) != kCGErrorSuccess) { m_title = {}; m_bars.highlight({}, ""); return; }
     if (!m_title.started) {
-        // It is a window drag when the window goes where the mouse goes; anything else is the app's business.
+        // its a window drag if the window follows the mouse
         const double wx = r.origin.x - m_title.was.origin.x, wy = r.origin.y - m_title.was.origin.y, mx = p.x - m_title.down.x, my = p.y - m_title.down.y;
         if (!CGSizeEqualToSize(r.size, m_title.was.size)) { m_title = {}; return; }
         if (std::hypot(wx, wy) < 8 || std::hypot(wx - mx, wy - my) > 60 || m_mover.busy(m_title.id)) return;
@@ -546,8 +543,8 @@ void MacBackend::titleRelease(CGPoint p) {
     m_title = {};
     m_bars.highlight({}, "");
     if (!t.id || !t.started) return;
-    ++m_moveSerial[t.id]; // dealt with here, not as a stray move
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ // macOS finishes its own drag first
+    ++m_moveSerial[t.id]; // handled here
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ // let macos finish its drag
         auto it = m_windows.find(t.id);
         if (it == m_windows.end() || !m_wm) return;
         ++m_moveSerial[t.id];
@@ -557,7 +554,7 @@ void MacBackend::titleRelease(CGPoint p) {
     });
 }
 
-// ------------------------------------------------------------------ IBackend
+// backend
 bool MacBackend::throughDock() {
     const auto m = method();
     return (m == "live" || m == "snapshot") && m_sa.available();
@@ -606,13 +603,12 @@ void MacBackend::applyFrames(const std::vector<FrameChange>& changes, const Anim
     }
 }
 
-// A window has stopped: remember what the app really did with it, so the difference
-// isn't taken for a move by the user.
+// remember the real frame so it isnt taken for a user move
 void MacBackend::settled(WindowID id, const Box& asked, const Box& got, bool refused) {
     auto e = m_expected.find(id);
-    if (e == m_expected.end() || !e->second.near(asked, 2)) return; // it has somewhere new to be
+    if (e == m_expected.end() || !e->second.near(asked, 2)) return; // already has a new target
     e->second = got;
-    // A few pixels off because the app rounds is no news to the layout.
+    // a few pixels off is just rounding
     if (m_wm && !m_parked.contains(id)) m_wm->windowSettled(id, refused ? got : Box{got.x, got.y, std::min(got.w, asked.w), std::min(got.h, asked.h)});
 }
 
@@ -646,7 +642,7 @@ void MacBackend::focusWindow(WindowID id) {
     auto           serial = m_focusSerial;
     const uint64_t mine = ++*serial;
     dispatch_async(m_axQueue, ^{
-        if (*serial == mine) { // else focus has already moved on
+        if (*serial == mine) { // focus already moved on
             AXUIElementSetAttributeValue(win, kAXMainAttribute, kCFBooleanTrue);
             AXUIElementPerformAction(win, kAXRaiseAction);
             if (NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid]; app && !app.active)
@@ -679,19 +675,19 @@ Started MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<s
     Started started{.pid = 0, .app = "", .at = [NSDate date].timeIntervalSince1970};
     if (cmd.empty()) return started;
     const std::string here = [NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent UTF8String];
-    const std::string path = std::string(getenv("PATH") ?: "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin:" + here; // and our own hyprctl
-    // `exec, firefox`: if the first word isn't a command here but names a Linux app we know, open the Mac app.
+    const std::string path = std::string(getenv("PATH") ?: "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin:" + here; // and our hyprctl
+    // open the mac app if the command isnt installed
     std::string first = cmd.substr(0, cmd.find(' '));
     bool onPath = first.find('/') != std::string::npos;
     for (auto& dir : splitArgs(path, ':')) if (!onPath && access((dir + "/" + first).c_str(), X_OK) == 0) onPath = true;
     auto installed = [](const std::string& b) { return [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:[NSString stringWithUTF8String:b.c_str()]] != nil; };
     const std::string bundle = macAppFor(first.substr(first.rfind('/') + 1), installed);
     if (!bundle.empty() && installed(bundle)) started.app = bundle;
-    if (!onPath && cmd.find("dmenu") == std::string::npos) { // `... | rofi -dmenu` is a stand-in's work, see src/linux
-        if (bundle == "com.apple.finder") cmd = "open \"$HOME\""; // Finder always runs; this gives it a window
+    if (!onPath && cmd.find("dmenu") == std::string::npos) { // pipes go to the stand in
+        if (bundle == "com.apple.finder") cmd = "open \"$HOME\""; // finder is always running so open a window
         else if (!bundle.empty()) cmd = "open -b " + bundle + (cmd.size() > first.size() ? " --args" + cmd.substr(first.size()) : "");
     }
-    if (first == "open") { // open -a "Visual Studio Code", open -b com.apple.Terminal
+    if (first == "open") { // open -a and open -b
         static const std::regex APP(R"re(\s-(\w*[ab])\s+("[^"]*"|'[^']*'|(?:\\.|[^\s\\])+))re");
         if (std::smatch m; std::regex_search(cmd, m, APP)) {
             std::string name = std::regex_replace(m[2].str(), std::regex(R"(^["']|["']$|\\)"), "");
@@ -704,7 +700,7 @@ Started MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<s
         std::string s = *e;
         if (!s.starts_with("PATH=")) envs.push_back(s);
     }
-    envs.push_back("PATH=" + path + ":" + here + "/linux"); // last: stand-ins for grim, wl-copy, wpctl, ...
+    envs.push_back("PATH=" + path + ":" + here + "/linux"); // stand ins go last
     envs.push_back("HYPRLAND_INSTANCE_SIGNATURE=" + signature);
     if (!getenv("XDG_RUNTIME_DIR")) envs.push_back("XDG_RUNTIME_DIR=" + runtimeDir);
     for (auto& [k, v] : env) envs.push_back(k + "=" + v);
@@ -713,7 +709,7 @@ Started MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<s
     envp.push_back(nullptr);
     const char* argv[] = {"/bin/sh", "-c", cmd.c_str(), nullptr};
     pid_t pid;
-    // We ignore some signals, and what we start would go on ignoring them: a shell then can't wait for its commands.
+    // dont pass our ignored signals to children
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
     sigset_t usual;
@@ -739,7 +735,7 @@ bool MacBackend::startedBy(const Started& s, const Window& w) {
         if (p == w.pid) began = (double)info.pbi_start_tvsec + (double)info.pbi_start_tvusec / 1e6;
         p = (pid_t)info.pbi_ppid;
     }
-    return s.app.empty() && began >= s.at; // nothing says which app it is: then the next one to start
+    return s.app.empty() && began >= s.at; // unknown app so take the next one
 }
 
 void MacBackend::warpCursor(double x, double y) {
@@ -755,11 +751,11 @@ std::pair<double, double> MacBackend::cursorPos() {
 }
 
 void MacBackend::quit() {
-    // a moment later, so that `hyprctl dispatch exit` gets its answer first
+    // give hyprctl time to get its answer
     after(50, [this] { shutdown(); exit(0); });
 }
 
-// ------------------------------------------------------------------ Hyprland's red error bar and notifications
+// error bar and notifications
 static NSPanel* makeBar(NSRect r, NSColor* bg) {
     NSPanel* p = [[NSPanel alloc] initWithContentRect:r styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
     p.level              = NSStatusWindowLevel + 1;
@@ -802,10 +798,10 @@ void MacBackend::notify(const std::string& text, int ms) {
     [p setFrame:r display:YES];
     ((NSTextField*)p.contentView.subviews.firstObject).stringValue = [NSString stringWithUTF8String:text.c_str()];
     [p orderFrontRegardless];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)std::max(500, ms) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (shown == m_notifySerial) [p orderOut:nil]; }); // unless a newer one took its place
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)std::max(500, ms) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (shown == m_notifySerial) [p orderOut:nil]; }); // unless there is a newer one
 }
 
-// ------------------------------------------------------------------ keybinds
+// keybinds
 void MacBackend::startEventTap() {
     CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventFlagsChanged) |
                        CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp) | CGEventMaskBit(kCGEventLeftMouseDragged) |
@@ -821,7 +817,7 @@ void MacBackend::startEventTap() {
 }
 
 uint32_t MacBackend::modsFrom(CGEventFlags f) const {
-    // SUPER is Cmd by default (where Super sits on a Mac keyboard); hyprmac:super_key can make it Option or Control.
+    // super is cmd unless super_key says otherwise
     const std::string superKey = m_cfg.getStr("hyprmac:super_key");
     const bool cmd = f & kCGEventFlagMaskCommand, opt = f & kCGEventFlagMaskAlternate, ctl = f & kCGEventFlagMaskControl;
     uint32_t mods = 0;
@@ -841,7 +837,7 @@ void MacBackend::flushMotion() {
     else if (m_hovering && !(ownWindowHasKeys && ownWindowHasKeys())) m_wm->handleHover(m_mouse.x, m_mouse.y);
 }
 
-// Mice report up to 1000 times a second; the screen can't show more than one position per frame.
+// mice report way more often than we draw
 void MacBackend::queueMotion(CGPoint p, bool hovering) {
     m_mouse    = p;
     m_hovering = hovering;
@@ -851,7 +847,7 @@ void MacBackend::queueMotion(CGPoint p, bool hovering) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (m_mouseQueued) this->flushMotion(); });
 }
 
-// The tap was off for a moment, so a button release may have been missed.
+// the tap was off so we may have missed a release
 void MacBackend::tapRestarted() {
     if (m_wm) m_wm->forgetKeys();
     m_leftHeld = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
@@ -873,7 +869,7 @@ bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
         return dy != 0 && m_wm->handleScroll(mods, dy > 0);
     }
     if (type == kCGEventLeftMouseDragged || type == kCGEventRightMouseDragged || type == kCGEventOtherMouseDragged) {
-        if (!m_wm->dragging()) { // the app's own drag, or a text selection
+        if (!m_wm->dragging()) { // the apps own drag
             if (type == kCGEventLeftMouseDragged) titleDrag(p);
             return false;
         }
@@ -883,7 +879,7 @@ bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
     if (type == kCGEventMouseMoved) { queueMotion(p, true); return false; }
     const bool down = type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown;
     const int64_t n = CGEventGetIntegerValueField(ev, kCGMouseEventButtonNumber);
-    m_mouseQueued = false; // the release carries the final position itself
+    m_mouseQueued = false; // the release has the final position
     const bool ours = m_wm->handleButton(mods, 272 + (int)n, down, p.x, p.y);
     if (type == kCGEventLeftMouseUp) { m_leftHeld = false; titleRelease(p); }
     if (type == kCGEventLeftMouseDown) {
@@ -905,13 +901,12 @@ bool MacBackend::menuOpen() {
 }
 
 std::optional<WindowID> MacBackend::windowAt(double x, double y) {
-    // The window a click here would reach. Going by the window list instead would find the invisible
-    // full-screen overlays macOS keeps on top (Screenshot, Notification Center), which clicks pass through.
+    // ask for the window under a click since the list has invisible overlays
     const WindowID hit = (WindowID)[NSWindow windowNumberAtPoint:NSMakePoint(x, primaryHeight() - y) belowWindowWithWindowNumber:0];
     return m_windows.contains(hit) ? hit : 0;
 }
 
-static NSArray* inputSources() { // what the input menu offers
+static NSArray* inputSources() { // the input menu
     NSDictionary* want = @{(__bridge NSString*)kTISPropertyInputSourceCategory : (__bridge NSString*)kTISCategoryKeyboardInputSource,
                            (__bridge NSString*)kTISPropertyInputSourceIsSelectCapable : @YES};
     return CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)want, false));
@@ -944,10 +939,10 @@ bool MacBackend::locked() {
     return [d[@"CGSSessionScreenIsLocked"] boolValue];
 }
 
-// Binds name the character a key types, so on a French keyboard Q is where a US one has A, as on Linux.
+// use the layout so q is where the user expects it
 void MacBackend::readLayout() {
     m_layoutKeys.clear();
-    TISInputSourceRef src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource(); // like Linux, a Cyrillic layout goes by its Latin one
+    TISInputSourceRef src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource(); // use the latin layout for cyrillic
     auto data = src ? (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : nullptr;
     static const std::map<UniChar, const char*> NAMES = {
         {'-', "minus"}, {'=', "equal"}, {'[', "bracketleft"}, {']', "bracketright"}, {'\\', "backslash"}, {';', "semicolon"}, {'\'', "apostrophe"},
@@ -998,18 +993,18 @@ bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
         return true;
     }
     if (ownWindowHasKeys && ownWindowHasKeys()) { m_wm->forgetKeys(); return false; }
-    if (type == kCGEventFlagsChanged) { // a modifier on its own (bindr = SUPER, SUPER_L, exec, ...): never swallow these
+    if (type == kCGEventFlagsChanged) { // modifiers alone always pass through
         struct Bit { uint16_t code; CGEventFlags device, any; };
         static const Bit BITS[] = {{0x37, 0x8, kCGEventFlagMaskCommand}, {0x36, 0x10, kCGEventFlagMaskCommand}, {0x38, 0x2, kCGEventFlagMaskShift}, {0x3C, 0x4, kCGEventFlagMaskShift},
                                    {0x3A, 0x20, kCGEventFlagMaskAlternate}, {0x3D, 0x40, kCGEventFlagMaskAlternate}, {0x3B, 0x1, kCGEventFlagMaskControl}, {0x3E, 0x2000, kCGEventFlagMaskControl}};
         for (auto& b : BITS) {
             if (b.code != code) continue;
-            const bool tells = f & 0x207F; // made by a real keyboard: says which side
+            const bool tells = f & 0x207F; // real keyboards say which side
             const std::string key = asSuper(name);
             m_wm->handleKey(mods, key, tells ? f & b.device : f & b.any, false, key);
             return false;
         }
-        if (code == 0x39) for (bool down : {true, false}) m_wm->handleKey(mods, name, down, false); // Caps Lock only tells that it switched
+        if (code == 0x39) for (bool down : {true, false}) m_wm->handleKey(mods, name, down, false); // caps lock only reports the switch
         return false;
     }
     const bool repeat = CGEventGetIntegerValueField(ev, kCGKeyboardEventAutorepeat) != 0;
@@ -1018,14 +1013,14 @@ bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
     return false;
 }
 
-// A Control shortcut no bind wanted: the app gets it as the Command one.
+// no bind took it so send it as cmd
 void MacBackend::controlToCommand(CGEventRef ev, const std::string& key) {
     CGEventFlags f = CGEventGetFlags(ev);
     if (!(f & kCGEventFlagMaskControl) || f & kCGEventFlagMaskCommand) return;
-    if (!m_cfg.getInt("hyprmac:control_shortcuts") || m_cfg.getStr("hyprmac:super_key") == "ctrl") return; // as Super, Control leaves Command alone anyway
+    if (!m_cfg.getInt("hyprmac:control_shortcuts") || m_cfg.getStr("hyprmac:super_key") == "ctrl") return; // ctrl is super so cmd still works
     const auto to = controlShortcut(key, f & kCGEventFlagMaskShift, str((__bridge CFStringRef)NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier));
     if (to == ControlKey::Leave) return;
-    constexpr CGEventFlags LCTL = 0x1, LSHIFT = 0x2, RSHIFT = 0x4, LCMD = 0x8, RCMD = 0x10, RCTL = 0x2000; // which side's key
+    constexpr CGEventFlags LCTL = 0x1, LSHIFT = 0x2, RSHIFT = 0x4, LCMD = 0x8, RCMD = 0x10, RCTL = 0x2000; // left and right bits
     if (f & LCTL) f |= LCMD;
     if (f & RCTL) f |= RCMD;
     f = (f & ~(kCGEventFlagMaskControl | LCTL | RCTL)) | kCGEventFlagMaskCommand;
@@ -1033,7 +1028,7 @@ void MacBackend::controlToCommand(CGEventRef ev, const std::string& key) {
     CGEventSetFlags(ev, f);
 }
 
-// Volume, brightness and play keys come as another kind of event. macOS keeps those whose bind does the same.
+// media keys are a different event
 bool MacBackend::onMediaKey(CGEventRef ev) {
     NSEvent* e = m_wm ? [NSEvent eventWithCGEvent:ev] : nil;
     if (e.type != NSEventTypeSystemDefined || e.subtype != 8) return false;
@@ -1099,7 +1094,7 @@ void MacBackend::signalProcess(pid_t pid, int sig) {
 
 void MacBackend::setDisplays(bool on) { exec(on ? "/usr/bin/caffeinate -u -t 1" : "/usr/bin/pmset displaysleepnow", {}); }
 
-// ------------------------------------------------------------------ live reload, like Hyprland
+// live reload
 void MacBackend::watchConfig() {
     if (m_configSource) { dispatch_source_cancel((__bridge dispatch_source_t)m_configSource); CFBridgingRelease(m_configSource); m_configSource = nullptr; }
     int fd = open(m_cfg.path().c_str(), O_EVTONLY);
@@ -1111,7 +1106,7 @@ void MacBackend::watchConfig() {
                 log(LogLevel::Info, "config changed, reloading");
                 m_wm->reloadConfig();
             }
-            this->watchConfig(); // editors save by replacing the file; watch the new one
+            this->watchConfig(); // editors replace the file so watch the new one
         });
     });
     dispatch_source_set_cancel_handler(src, ^{ close(fd); });
@@ -1119,8 +1114,7 @@ void MacBackend::watchConfig() {
     m_configSource = (__bridge_retained void*)src;
 }
 
-// ------------------------------------------------------------------ hyprmac's own hyprctl commands
-// hyprctl mac brightness [get|N%|N%+|N%-], mac lock, mac media [play|next|previous]: what src/linux needs and a shell can't do.
+// our own hyprctl commands
 static std::string macCommand(const std::vector<std::string>& p) {
     const std::string what = p.size() > 1 ? p[1] : "", arg = p.size() > 2 ? p[2] : "";
     if (what == "lock") {
@@ -1167,11 +1161,11 @@ std::string MacBackend::platformCommand(const std::string& req) {
     if (parts[0] == "settings") { openSettings(); return "ok"; }
     if (parts[0] == "mac") return macCommand(parts);
     if (parts[0] == "animtest") {
-        // hyprctl animtest [ax|live|snapshot] [N]: retile the focused workspace N times with one method
+        // hyprctl animtest
         std::string m = parts.size() > 1 ? parts[1] : method();
         int n = parts.size() > 2 ? std::max(1, std::atoi(parts[2].c_str())) : 10;
         if (m != "live" && m != "snapshot" && m != "ax") return "animtest: method must be ax, live or snapshot";
-        if (m != "ax" && !m_sa.available(true)) m = "ax"; // no Dock payload: Accessibility is what runs
+        if (m != "ax" && !m_sa.available(true)) m = "ax"; // no payload so its accessibility
         m_methodOverride = m;
         const bool master = m_cfg.getStr("general:layout") == "master";
         for (int i = 0; i < n; ++i)

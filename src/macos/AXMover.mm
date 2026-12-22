@@ -27,10 +27,8 @@ static void setSize(AXUIElementRef win, const Box& b) {
 static bool inside(const Box& b, const Box& area) {
     return area.empty() || (b.x >= area.x - 1 && b.y >= area.y - 1 && b.right() <= area.right() + 1 && b.bottom() <= area.bottom() + 1);
 }
-// macOS quietly ignores (or cuts short) a resize when the window hangs over the edge of the
-// screen before or after it, and still answers "success". Moving first and resizing second
-// does exactly that whenever a big window becomes a small tile near the right or bottom edge.
-// So shrink where the window is, move, then grow: every step stays inside the old or new frame.
+// macos ignores resizes when a window hangs off the screen
+// so shrink then move then grow
 static void step(AXUIElementRef win, const Box& old, const Box& b) {
     const bool sameSize = old.w == b.w && old.h == b.h;
     if (!sameSize) {
@@ -40,15 +38,14 @@ static void step(AXUIElementRef win, const Box& old, const Box& b) {
         if (small.w != b.w || small.h != b.h) setSize(win, b);
     } else if (old.x != b.x || old.y != b.y) setPos(win, b);
 }
-// For when the window may be hanging off the screen now: resize it in the corner, then place it.
+// may be off screen so resize it in the corner first
 static void stepSafely(AXUIElementRef win, const Box& b, const Box& bounds) {
     if (!bounds.empty()) setPos(win, bounds);
     setSize(win, b);
     setPos(win, b);
 }
-// A move and a resize are two requests, and a screen refresh in between shows a window at its new
-// place with its old size: that is flicker. While one of these lives the screen keeps showing the
-// last complete picture. A hung app must not freeze the screen, so it never lasts long.
+// hold the screen so the move and resize show together
+// never for long in case the app hangs
 class HoldScreen {
   public:
     HoldScreen() {
@@ -85,7 +82,7 @@ bool AXMover::whileSteady(const std::function<void()>& f) {
     return false;
 }
 static bool sameSize(const Box& a, const Box& b, double tol = 1) { return std::abs(a.w - b.w) <= tol && std::abs(a.h - b.h) <= tol; }
-static Box fitted(Box b, const Box& area) { // moved, never resized, to lie inside
+static Box fitted(Box b, const Box& area) { // only moved never resized
     if (area.empty()) return b;
     b.x = std::max(area.x, std::min(b.x, area.right() - b.w));
     b.y = std::max(area.y, std::min(b.y, area.bottom() - b.h));
@@ -96,7 +93,7 @@ static void stepFrom(AXUIElementRef win, const Box& old, const Box& b, const Box
     if (sameSize || !last || (inside(old, bounds) && inside(b, bounds))) step(win, old, b);
     else stepSafely(win, b, bounds);
 }
-// A spring overshoots its target. Don't let that push a tile over the screen edge.
+// dont let the spring push it off screen
 static Box keepInside(Box b, const Box& from, const Box& to, const Box& area) {
     if (area.empty() || !inside(from, area) || !inside(to, area)) return b;
     if (sameSize(from, to)) return fitted(b, area);
@@ -106,8 +103,7 @@ static Box keepInside(Box b, const Box& from, const Box& to, const Box& area) {
     return b;
 }
 
-// AXEnhancedUserInterface (set by some assistive apps) makes apps animate resizes themselves
-// and lag behind; turn it off while we move their windows, as yabai does.
+// this makes apps animate resizes so turn it off like yabai does
 static bool enhancedOff(AXUIElementRef app) {
     CFTypeRef v = nullptr;
     if (!app || AXUIElementCopyAttributeValue(app, CFSTR("AXEnhancedUserInterface"), &v) != kAXErrorSuccess || !v) return false;
@@ -160,7 +156,7 @@ void AXMover::start(const Target& t, const AnimationSpec& spec) {
     m_owner[t.id] = t.pid;
     if (!it.win) it.win = (AXUIElementRef)CFRetain(t.win);
     const bool animated = spec.enabled && spec.durationMs > 0;
-    // Mid-flight, carry on from the current frame, as Hyprland does.
+    // continue from the current frame
     const bool carryOn = it.active && (t.from.empty() || t.from.near(it.to, 2));
     it.ours       = it.gen && (t.from.empty() || t.from.near(it.to, 2) || carryOn);
     it.from       = carryOn ? it.now : t.from.empty() ? t.to : t.from;
@@ -204,7 +200,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
         if (!asks.empty()) {
             std::vector<Plan> plans;
             {
-                HoldScreen hold; // all of the app's windows change size in one picture
+                HoldScreen hold; // resize all windows of the app together
                 for (auto& a : asks) plans.push_back(plan(a.id, a.item.win, a.item));
             }
             if (stepped) stepped();
@@ -218,10 +214,10 @@ void AXMover::run(std::shared_ptr<Worker> w) {
                 it.fast = plans[i].fast;
                 it.okW = std::min(it.okW, plans[i].okW); it.okH = std::min(it.okH, plans[i].okH);
                 it.sent = plans[i].at; it.hasSent = true;
-                if (it.gen != asks[i].gen) { it.now = it.sent; it.from = it.durationMs > 0 ? it.now : it.from; continue; } // it has a new target already
+                if (it.gen != asks[i].gen) { it.now = it.sent; it.from = it.durationMs > 0 ? it.now : it.from; continue; } // already has a new target
                 it.once = plans[i].once;
                 it.from = plans[i].from;
-                it.start = now; // the time spent asking isn't taken out of the animation
+                it.start = now; // dont count the time spent asking
             }
         }
         const uint64_t    now = mach_absolute_time();
@@ -243,7 +239,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
             }
             if (steps.empty()) {
                 if (animated) { ++m_runs; m_lastFrames = frames; m_lastMs = msBetween(began, now); m_lastWorstMs = worst; }
-                w->running = false; // under the lock: a start() after this dispatches a new run
+                w->running = false; // under the lock so a new start works
                 break;
             }
         }
@@ -253,7 +249,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
         for (auto& s : steps) {
             if (s.park || s.known) continue;
             s.old = read(s.win);
-            // Asked for this very size before and this is what the app makes of it: don't ask again.
+            // we already know what the app does with this size
             if (sameSize(s.asked, s.box, 0.5) && sameSize(s.gave, s.old, 0.5)) { s.old.w = s.box.w; s.old.h = s.box.h; }
         }
         const bool resizing = std::ranges::any_of(steps, [](auto& s) { return !s.park && !sameSize(s.old, s.box, 0.5); });
@@ -261,18 +257,18 @@ void AXMover::run(std::shared_ptr<Worker> w) {
             std::optional<HoldScreen> hold;
             if (resizing) hold.emplace();
             for (auto& s : steps) {
-                // Parking and slides out keep the size.
+                // keep the size when parking or sliding out
                 if (s.park) { setPos(s.win, s.final ? *s.park : s.box); continue; }
                 stepFrom(s.win, s.old, s.box, s.bounds, s.final);
                 if (!s.final || sameSize(s.old, s.box, 0.5)) continue;
-                // An app that stays bigger than asked must not hang off the screen.
+                // too big so keep it on screen
                 const Box got = read(s.win);
                 { std::lock_guard lock(m_mutex); if (auto it = w->items.find(s.id); it != w->items.end()) { it->second.asked = s.box; it->second.gave = got; } }
                 if (inside(s.box, s.bounds) && !inside(got, s.bounds)) { const Box in = fitted(got, s.bounds); if (in.x != got.x || in.y != got.y) setPos(s.win, in); }
             }
         }
         if (stepped) stepped();
-        // Too much work for every frame after all: give these windows their final size now and glide.
+        // too slow so set the size now and only move
         w->heavy = resizing && msBetween(now, mach_absolute_time()) > 1500.0 / hz ? w->heavy + 1 : 0;
         if (w->heavy >= 2) {
             w->heavy = 0;
@@ -297,7 +293,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
         }
         for (auto& s : done) check(w, s.id, s.gen, s.win, s.box, s.bounds, 0);
         for (auto& s : steps) CFRelease(s.win);
-        // Against a fixed beat, so late wake-ups don't add up; a frame that is over is skipped.
+        // fixed beat so delays dont add up
         static const double ticksPerMs = 1.0 / msBetween(0, 1);
         due += (uint64_t)(ticksPerMs * 1000.0 / hz);
         if (const uint64_t t = mach_absolute_time(); due > t) mach_wait_until(due); else due = t;
@@ -305,8 +301,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
     if (enhanced) enhancedOn(w->app);
 }
 
-// Is `got`, bigger than asked, as small as the window goes? Terminals round to whole characters
-// and would grow a little too: ask for clearly less and see whether anything gives.
+// ask for less to see if its really the minimum
 static std::pair<bool, bool> atMinimum(AXUIElementRef win, const Box& at, const Box& asked, const Box& got, bool settled) {
     constexpr double LESS = 80;
     const bool w = got.w > asked.w + 2, h = got.h > asked.h + 2;
@@ -315,22 +310,21 @@ static std::pair<bool, bool> atMinimum(AXUIElementRef win, const Box& at, const 
     const Box less = AXMover::read(win);
     const bool minW = w && less.w > got.w - 1, minH = h && less.h > got.h - 1;
     if (!settled) { setSize(win, Box{at.x, at.y, asked.w, asked.h}); return {minW, minH}; }
-    // It rounds: ask for as much less as it was over, so it ends up inside its tile.
+    // it rounds so ask for a bit less
     setSize(win, Box{at.x, at.y, w && !minW ? asked.w - (got.w - asked.w) : asked.w, h && !minH ? asked.h - (got.h - asked.h) : asked.h});
     return {minW, minH};
 }
 
-// How a window gets to its new size. Tries the final size where the window is now; if the app takes
-// it exactly and quickly it can be resized every frame, so put it back and animate. Otherwise it keeps
-// the new size and only glides. The caller holds the screen, so nothing of the trying is seen.
+// try the final size first
+// if its fast animate the resize otherwise just move
 AXMover::Plan AXMover::plan(WindowID id, AXUIElementRef win, const Item& it) {
     Plan      p{.fast = it.fast, .from = it.from};
     const Box now  = read(win);
     const Box to   = it.to;
     p.at = now;
     if (now.empty()) return p;
-    const bool glide = sameSize(it.from, to);                                                      // e.g. arriving with its workspace
-    const bool real  = it.ours || (std::abs(now.x - it.from.x) <= 2 && std::abs(now.y - it.from.y) <= 2); // else `from` is made up (popin)
+    const bool glide = sameSize(it.from, to);                                                      // like when its workspace slides in
+    const bool real  = it.ours || (std::abs(now.x - it.from.x) <= 2 && std::abs(now.y - it.from.y) <= 2); // otherwise from is made up
     if (sameSize(now, to)) {
         p.once = true;
         p.from = glide ? it.from : real ? now : to;
@@ -339,7 +333,7 @@ AXMover::Plan AXMover::plan(WindowID id, AXUIElementRef win, const Item& it) {
     if (it.fast && !glide && to.w >= it.okW - 1 && to.h >= it.okH - 1) { if (real) p.from = now; return p; }
 
     Box at = glide ? it.from : real ? now : to;
-    const bool inPlace = it.fast && !glide && real; // only its minimum is in question: no need to move it for that
+    const bool inPlace = it.fast && !glide && real; // only checking the minimum
     at.w = inPlace ? std::min(now.w, to.w) : to.w;
     at.h = inPlace ? std::min(now.h, to.h) : to.h;
     if (!inPlace) at = fitted(at, it.bounds);
@@ -355,7 +349,7 @@ AXMover::Plan AXMover::plan(WindowID id, AXUIElementRef win, const Item& it) {
         return p;
     }
     p.once = true;
-    if (inPlace && !sameSize(at, to, 0)) { // turned slow or refused: the rest of the size too, then
+    if (inPlace && !sameSize(at, to, 0)) { // got slow so set the rest now
         const Box all = fitted(Box{now.x, now.y, to.w, to.h}, it.bounds);
         stepFrom(win, at, all, it.bounds, true);
         at  = all;
@@ -363,7 +357,7 @@ AXMover::Plan AXMover::plan(WindowID id, AXUIElementRef win, const Item& it) {
     }
     p.at   = at;
     p.from = glide ? it.from : real ? at : to;
-    // Refused outright? Only if the app has answered at all: a late one shows its old size for a while.
+    // a slow app shows its old size for a bit
     if (!sameSize(got, at) && !sameSize(got, now)) {
         const auto [w, h] = atMinimum(win, at, at, got, false);
         const double minW = w ? got.w : 0, minH = h ? got.h : 0;
@@ -372,8 +366,7 @@ AXMover::Plan AXMover::plan(WindowID id, AXUIElementRef win, const Item& it) {
     return p;
 }
 
-// Apps may resize a moment after we ask, so look a few times, without touching the window, before
-// believing that the app wants another size.
+// some apps resize late so check a few times
 void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIElementRef win, Box asked, Box bounds, int attempt) {
     static constexpr int WAIT_MS[] = {40, 100, 200};
     Box got = read(win);
@@ -403,7 +396,7 @@ void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIEl
     }
     if (!there) {
         HoldScreen hold;
-        // macOS ignores a resize of a window hanging over the edge: once more from a safe spot
+        // try again from a safe spot
         if (!inside(got, bounds) || std::abs(got.w - asked.w) > 80 || std::abs(got.h - asked.h) > 80) { stepSafely(win, asked, bounds); got = read(win); }
         else if (!sameSize(got, asked, 2)) { setSize(win, asked); got = read(win); }
         if (got.w > asked.w + 2 || got.h > asked.h + 2) {
@@ -450,7 +443,7 @@ void AXMover::forget(WindowID id) {
     if (o == m_owner.end()) return;
     auto w = m_workers[o->second];
     if (auto it = w->items.find(id); it != w->items.end()) {
-        CFRelease(it->second.win); // a running step holds its own reference
+        CFRelease(it->second.win); // a running step keeps its own reference
         w->items.erase(it);
     }
     const pid_t pid = o->second;

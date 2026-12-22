@@ -8,8 +8,7 @@ double Bezier::value(double x) const {
     x = std::clamp(x, 0.0, 1.0);
     if (x <= 0) return 0;
     if (x >= 1) return 1;
-    // Solve X(s) = x. Newton first, bisection fallback. X is monotonic for
-    // control x values in [0,1], which hyprlang/Hyprland expect.
+    // newton first then bisection
     double s = x;
     for (int i = 0; i < 8; ++i) {
         const double err = cubic(m_x0, m_x1, s) - x;
@@ -30,7 +29,7 @@ double Bezier::value(double x) const {
     return cubic(m_y0, m_y1, s);
 }
 
-// One step of a damped spring towards 1, the closed form hyprutils uses.
+// one step of a damped spring same formula as hyprutils
 static void springStep(double& value, double& velocity, const Spring& s, double dt) {
     const double m = std::max(s.mass, 0.0001), k = std::max(s.stiffness, 0.0001), c = std::max(s.damping, 0.0);
     const double x = value - 1, w0 = std::sqrt(k / m), g = c / (2 * m);
@@ -79,7 +78,7 @@ std::vector<double> Spring::samples(size_t n) const {
 void BezierTable::reset() {
     m_curves.clear();
     m_springs.clear();
-    m_curves["default"] = Bezier{0.0, 0.75, 0.15, 1.0}; // Hyprland's built-in default
+    m_curves["default"] = Bezier{0.0, 0.75, 0.15, 1.0}; // hyprland default
     m_curves["linear"]  = Bezier{0.0, 0.0, 1.0, 1.0};
 }
 

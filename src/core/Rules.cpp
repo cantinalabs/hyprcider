@@ -1,4 +1,4 @@
-// Window rules, workspace rules and the monitor lines that make sense on a Mac.
+// window rules workspace rules and monitors
 #include "Json.hpp"
 #include "Log.hpp"
 #include "WindowManager.hpp"
@@ -7,7 +7,7 @@
 
 namespace hm {
 
-std::string plainName(std::string s) { // no_blur, noblur, noBlur
+std::string plainName(std::string s) { // all spellings of the same rule
     std::erase(s, '_');
     std::ranges::transform(s, s.begin(), [](unsigned char c) { return std::tolower(c); });
     return s;
@@ -15,11 +15,10 @@ std::string plainName(std::string s) { // no_blur, noblur, noBlur
 
 static bool on(const std::string& v) { return v.empty() || !(v == "0" || v == "false" || v == "off" || v == "no" || v == "unset"); }
 
-// ------------------------------------------------------------------ sizes and places
-// 800, 50%, monitor_w*0.5, (monitor_w-window_w-20), and the older 100%-w-20 and 100%-20
+// sizes and positions
 struct Expr {
     const std::string&                   s;
-    double                               full; // what 100% is
+    double                               full; // what 100 percent is
     const std::map<std::string, double>& vars;
     size_t                               i  = 0;
     bool                                 ok = true;
@@ -65,7 +64,7 @@ std::optional<double> evaluate(const std::string& text, double full, const std::
     return v;
 }
 
-static std::vector<std::string> spaced(const std::string& s) { // by spaces, but not within brackets
+static std::vector<std::string> spaced(const std::string& s) { // split on spaces outside brackets
     std::vector<std::string> out{""};
     int depth = 0;
     for (char c : s) {
@@ -93,7 +92,7 @@ void WindowManager::placeFloating(Window& w, const std::string& size, const std:
     };
     if (auto p = spaced(size); p.size() >= 2) {
         auto one = [&](std::string s, double now, double full, const char* self) {
-            const char lim = s[0] == '<' || s[0] == '>' ? s[0] : 0; // the older "at most" and "at least"
+            const char lim = s[0] == '<' || s[0] == '>' ? s[0] : 0; // old at most and at least
             if (lim) s.erase(0, 1);
             auto v = vars();
             v[self] = now;
@@ -121,15 +120,15 @@ void WindowManager::placeFloating(Window& w, const std::string& size, const std:
     b = b.round();
 }
 
-// ------------------------------------------------------------------ window rules
+// window rules
 bool WindowManager::matchRule(const WindowRule& r, const Window& w) const {
     return r.enabled && !r.matches.empty() && std::ranges::all_of(r.matches, [&](auto& m) { return matchProp(m.first, m.second, w); });
 }
 
-// The part that goes on following a window: after a new title or tag another set may hold.
+// checked again when the title or tags change
 void WindowManager::applyDynamicRules(Window& w) {
     std::erase_if(w.tags, [](const std::string& t) { return t.ends_with("*"); });
-    for (auto& r : m_cfg.windowRules()) // tags first, for other rules may ask for them
+    for (auto& r : m_cfg.windowRules()) // tags first since other rules use them
         for (auto& [eff, val] : r.effects)
             if (plainName(eff) == "tag" && matchRule(r, w)) {
                 std::string t = trim(val);
@@ -167,7 +166,7 @@ void WindowManager::applyDynamicRules(Window& w) {
         else if (e == "bordercolor") w.borderColor = val;
     };
     for (auto& r : m_cfg.windowRules()) if (matchRule(r, w)) for (auto& [eff, val] : r.effects) apply(eff, val);
-    for (auto& [k, v] : w.props) apply(k, v); // hyprctl setprop beats rules
+    for (auto& [k, v] : w.props) apply(k, v); // setprop beats rules
 }
 
 std::string WindowManager::setProp(Window& w, const std::string& prop, const std::string& value) {
@@ -188,7 +187,7 @@ int WindowManager::focusHistory(const Window& w) const {
 
 std::string WindowManager::getProp(const Window& w, const std::string& prop, bool json) const {
     const std::string p = plainName(prop);
-    std::optional<std::string> set; // by a rule or setprop, the last one counting
+    std::optional<std::string> set; // the last one wins
     for (auto& r : m_cfg.windowRules()) if (matchRule(r, w)) for (auto& [eff, val] : r.effects) if (plainName(eff) == p) set = val;
     for (auto& [k, v] : w.props) if (k == p) set = v;
     auto say = [&](const std::string& v, bool text = false) { return json ? std::format("{{\"{}\": {}}}", prop, text ? jstr(v) : v) : v; };
@@ -224,7 +223,7 @@ std::string WindowManager::decorations(const Window& w, bool json) const {
     return json ? out + "]" : out;
 }
 
-// Once, when the window opens.
+// only once on open
 void WindowManager::applyRules(Window& w) {
     Monitor* mon = focusedMonitor();
     if (!mon) return;
@@ -233,7 +232,7 @@ void WindowManager::applyRules(Window& w) {
     bool center = false;
     std::vector<const std::vector<std::pair<std::string, std::string>>*> all;
     for (auto& r : m_cfg.windowRules()) if (matchRule(r, w)) all.push_back(&r.effects);
-    all.push_back(&w.props); // from `exec = [float] kitty`
+    all.push_back(&w.props); // from the exec rules
     for (auto* effects : all) {
         for (auto& [name, val] : *effects) {
             const std::string eff = plainName(name);
@@ -263,7 +262,7 @@ void WindowManager::applyRules(Window& w) {
                 w.opacityActive   = (float)std::atof(args[0].c_str());
                 w.opacityInactive = args.size() > 1 ? (float)std::atof(args[1].c_str()) : w.opacityActive;
             }
-            // The rest (blur, shadows, ...) is the window's own drawing, which macOS keeps to itself.
+            // macos wont let us do the rest
         }
     }
     for (auto& g : splitArgs(group, ' ')) {
@@ -279,7 +278,7 @@ void WindowManager::applyRules(Window& w) {
     if (!size.empty() || !move.empty() || center) placeFloating(w, size, move, center);
 }
 
-// ------------------------------------------------------------------ workspace rules
+// workspace rules
 bool WindowManager::matchesWorkspace(const std::string& in, int ws) const {
     const std::string s = trim(in);
     if (s.empty()) return true;
@@ -319,7 +318,7 @@ bool WindowManager::matchesWorkspace(const std::string& in, int ws) const {
                 if (p[k] == 't') tiled = 1; else if (p[k] == 'f') tiled = 0; else if (p[k] == 'p') pinned = true; else if (p[k] == 'g') groups = true; else if (p[k] == 'v') seen = true; else return false;
             }
             if (!range(p.substr(k), from, to)) return false;
-            // monocle shows one tile at a time
+            // monocle shows one at a time
             const auto lay = m_layoutOf.find(ws);
             const bool oneAtATime = lay != m_layoutOf.end() && lay->second == m_monocle.get();
             WindowID   front = 0;
@@ -332,7 +331,7 @@ bool WindowManager::matchesWorkspace(const std::string& in, int ws) const {
         } else if (what == 'f') {
             int mode = 0;
             for (auto& [id, w] : m_windows) if (w.workspace == ws && w.fullscreen) mode = w.fullscreen;
-            const int want = std::atoi(p.c_str()); // -1 none, 0 fullscreen, 1 maximized, 2 fullscreen the app doesn't know of
+            const int want = std::atoi(p.c_str()); // -1 none 0 fullscreen 1 maximized
             if (want == -1 ? mode != 0 : want == 1 ? mode != 1 : mode != 2) return false;
         } else return false;
     }
@@ -358,7 +357,7 @@ WorkspaceRule WindowManager::ruleFor(int ws) const {
     return all;
 }
 
-// The one workspace a rule names, or 0 for a selector such as w[1].
+// 0 if the rule isnt for a single workspace
 int WindowManager::ruleTarget(const WorkspaceRule& r) const {
     const std::string s = trim(r.selector);
     if (!s.empty() && std::ranges::all_of(s, [](unsigned char c) { return std::isdigit(c); })) return std::atoi(s.c_str());
@@ -382,7 +381,7 @@ void WindowManager::applyWorkspaceNames() {
     for (auto& r : m_cfg.workspaceRules()) if (const int id = ruleTarget(r); id > 0 && !r.defaultName.empty()) m_names.try_emplace(id, r.defaultName);
 }
 
-// `workspace = 3, on-created-empty:kitty`
+// on created empty
 void WindowManager::createdEmpty(int ws) {
     if (auto r = ruleFor(ws); !r.onCreatedEmpty.empty()) dispatch("exec", r.onCreatedEmpty);
 }
@@ -395,7 +394,7 @@ double WindowManager::borderOn(int ws) const {
     return r.borderSize ? *r.borderSize : (double)m_cfg.getInt("general:border_size");
 }
 
-// ------------------------------------------------------------------ monitors
+// monitors
 void WindowManager::applyReserved() {
     for (auto& m : m_monitors) {
         if (m.work.empty()) m.work = m.usable;

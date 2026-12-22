@@ -29,11 +29,11 @@ bool Settings::save() const {
     std::error_code ec;
     if (m_lines.empty()) { std::filesystem::remove(m_path, ec); return !ec; }
     std::filesystem::create_directories(std::filesystem::path(m_path).parent_path(), ec);
-    const std::string tmp = m_path + ".new"; // never leave half a file behind
+    const std::string tmp = m_path + ".new"; // write to a temp file first
     {
         std::ofstream f(tmp);
-        f << "# Written by hyprmac's settings window and applied on top of your Hyprland config.\n"
-             "# Delete this file (or use \"Undo all changes\" there) to go back to the config alone.\n";
+        f << "# written by the hyprmac settings window and applied on top of your config\n"
+             "# delete this file to go back to just your config\n";
         for (auto& [k, v] : m_lines) f << k << " = " << v << "\n";
         if (!f.flush()) return false;
     }
@@ -60,7 +60,7 @@ void Settings::addBind(uint32_t mods, const std::string& key, const std::string&
     m_lines.emplace_back("bind", std::format("{}, {}, {}, {}", modsToString(mods), key, dispatcher, arg));
 }
 void Settings::removeBind(uint32_t mods, const std::string& key) {
-    // one added here just goes; anything else in the config with that shortcut has to be unbound
+    // unbind it if it came from the config
     std::erase_if(m_lines, [&](auto& l) { return l.first == "bind" && sameBind(l.second, mods, key); });
     m_lines.emplace_back("unbind", std::format("{}, {}", modsToString(mods), key));
 }
@@ -90,7 +90,7 @@ void Settings::removeAppRule(size_t index) {
         if (m_lines[i].first == "windowrule" && n++ == index) { m_lines.erase(m_lines.begin() + (long)i); return; }
 }
 
-// ------------------------------------------------------------------ words
+// descriptions
 static std::string workspaceWords(const std::string& a) {
     if (a.starts_with("special")) return a.size() > 8 ? std::format("the scratchpad \"{}\"", a.substr(8)) : "the scratchpad";
     if (a == "e+1" || a == "+1" || a == "r+1" || a == "m+1") return "the next workspace";

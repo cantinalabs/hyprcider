@@ -1,7 +1,6 @@
 #!/bin/sh
-# Stand-ins for the Linux programs Hyprland configs call from their keybindings.
-# One script under many names (see CMakeLists.txt). hyprmac puts them last on the
-# PATH of what it starts, so the real program is used wherever it is installed.
+# stand ins for the linux commands configs use
+# one script with many names and last on the path so real ones win
 me=${0##*/}
 fail() { echo "$me: $*" >&2; exit 1; }
 note() { hyprctl -q notify 1 "${2:-4000}" 0 "$1"; }
@@ -10,7 +9,7 @@ has() { for a in $words; do [ "$a" = "$1" ] && return 0; done; return 1; }
 pictures() { d=${XDG_SCREENSHOTS_DIR:-${XDG_PICTURES_DIR:-$HOME/Pictures}}; mkdir -p "$d" && echo "$d"; }
 stamp() { date +%Y%m%d_%Hh%Mm%Ss; }
 
-# copy_file FILE: a picture goes to the clipboard as a picture, anything else as text
+# pictures are copied as pictures and the rest as text
 copy_file() {
     case $(head -c 8 "$1" | od -An -tx1 | tr -d ' \n') in
         89504e470d0a1a0a) kind='«class PNGf»' ;;
@@ -20,7 +19,7 @@ copy_file() {
     osascript -e 'on run argv' -e "set the clipboard to (read (POSIX file (item 1 of argv)) as $kind)" -e 'end run' "$1" > /dev/null
 }
 
-# capture HOW FILE: region, window, screen or X,Y,W,H. Fails when it was called off.
+# region window screen or a box
 capture() {
     case $1 in
         region) screencapture -i -x "$2" ;;
@@ -35,7 +34,7 @@ capture() {
     [ -s "$2" ]
 }
 
-# percent STEP NOW: what "5%+", "+5%", "5%-", "40%" or "0.4" make of NOW
+# works out the new percent
 percent() {
     awk -v s="$1" -v now="$2" 'BEGIN {
         n = s; gsub(/[^0-9.]/, "", n); v = n + 0
@@ -47,12 +46,12 @@ out_volume() { osascript -e 'output volume of (get volume settings)' | sed 's/mi
 in_volume() { osascript -e 'input volume of (get volume settings)'; }
 out_muted() { [ "$(osascript -e 'output muted of (get volume settings)')" = true ]; }
 mic=${TMPDIR:-/tmp}/hyprmac-mic-volume
-# set_volume out|in STEP
+# output or input volume
 set_volume() {
     if [ "$1" = in ]; then osascript -e "set volume input volume $(percent "$2" "$(in_volume)")"
     else osascript -e "set volume output volume $(percent "$2" "$(out_volume)")"; fi
 }
-# set_mute out|in toggle|1|0. A Mac's microphone has no mute, so its volume goes to 0 and back.
+# macs cant mute the mic so set it to 0
 set_mute() {
     if [ "$1" = in ]; then
         now=$(in_volume); [ "$now" -eq 0 ] && was=1 || was=0
@@ -71,7 +70,7 @@ set_mute() {
 }
 side() { case $1 in *SOURCE* | *source* | *Capture* | *Mic*) echo in ;; *) echo out ;; esac; }
 
-# brightness ACTION...: brightnessctl's words
+# brightnessctl
 brightness() {
     action=; step=
     for a; do case $a in -*[a-z]*) ;; set | s | get | g | max | m | info | i) action=$a ;; *) step=$a ;; esac; done
@@ -85,7 +84,7 @@ brightness() {
 }
 
 launcher() { open -b com.apple.apps.launcher 2> /dev/null || open -b com.apple.launchpad.launcher; }
-# menu PROMPT: pick one of the lines on stdin
+# pick a line from stdin
 menu() {
     items=$(cat); [ -n "$items" ] || exit 1
     r=$(osascript -e 'on run argv' -e 'activate' -e 'set r to choose from list (paragraphs of (item 1 of argv)) with prompt (item 2 of argv) with title "hyprmac"' \
@@ -96,7 +95,7 @@ menu() {
 
 words=$*
 case $me in
-    slurp) echo interactive ;; # grim then asks for the region itself
+    slurp) echo interactive ;; # grim asks for the region itself
     grim)
         how=screen; file=
         while [ $# -gt 0 ]; do
@@ -152,7 +151,7 @@ case $me in
         capture "$how" "$shot" || { rm -rf "$t"; exit 1; }
         [ -n "$raw" ] && cat "$shot"
         [ -n "$copy" ] && copy_file "$shot"
-        if [ -n "$edit" ]; then open -a Preview "$shot"; exit; fi # Preview still needs the file
+        if [ -n "$edit" ]; then open -a Preview "$shot"; exit; fi # preview still needs the file
         [ -n "$save" ] && { mkdir -p "$(dirname "$file")"; cp "$shot" "$file" || fail "could not write $file"; [ "$me" = grimblast ] && echo "$file"; }
         rm -rf "$t"
         [ -n "$quiet" ] || if [ -n "$save" ]; then note "Screenshot saved to $file"; else note "Screenshot copied to the clipboard"; fi ;;
@@ -265,7 +264,7 @@ case $me in
             case $a in
                 play-pause | play | pause | stop) hyprctl -q mac media play; exit ;;
                 next | previous) hyprctl -q mac media "$a"; exit ;;
-                status | metadata | position | volume) echo "No players found" >&2; exit 1 ;; # macOS doesn't tell
+                status | metadata | position | volume) echo "No players found" >&2; exit 1 ;; # macos doesnt say
             esac
         done ;;
     hyprlock | swaylock | gtklock | waylock) r=$(hyprctl mac lock); [ "$r" = ok ] || fail "$r" ;;

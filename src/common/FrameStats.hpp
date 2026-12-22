@@ -1,6 +1,5 @@
 #pragma once
-// Frame timing for one animated retile. Shared by the daemon (snapshot method)
-// and the Dock payload (live method) so both are measured the same way.
+// frame timing for one animation
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -9,20 +8,19 @@
 namespace hm {
 
 struct FrameStats {
-    std::string         method;          // "live" or "snapshot"
+    std::string         method;          // live or snapshot
     int                 windows      = 0;
-    double              requestedMs  = 0; // from the animation= line
-    double              actualMs     = 0; // first frame to last frame
-    double              setupMs      = 0; // request to first animated frame
-    double              hiddenMs     = 0; // live: time the real window was invisible while resizing
+    double              requestedMs  = 0;
+    double              actualMs     = 0; // first to last frame
+    double              setupMs      = 0; // request to first frame
+    double              hiddenMs     = 0; // how long the real window was hidden
     double              refreshHz    = 60;
-    double              endJumpPx    = 0; // largest gap between the last animated rect and the real frame
-    std::vector<double> intervalsMs;     // time between consecutive frame callbacks
-    std::vector<double> commitMs;        // time each frame's WindowServer transaction took
+    double              endJumpPx    = 0; // gap between last drawn rect and the real frame
+    std::vector<double> intervalsMs;
+    std::vector<double> commitMs;
 
     double periodMs() const { return 1000.0 / (refreshHz > 0 ? refreshHz : 60); }
-    // A frame counts as dropped when its callback came 1.5 periods or more after the last
-    // one, or when committing it took longer than a whole period.
+    // dropped if the callback was 1.5 periods late or the commit took over one
     int dropped() const {
         int d = 0;
         for (double i : intervalsMs) if (i >= 1.5 * periodMs()) d += (int)(i / periodMs() + 0.5) - 1;

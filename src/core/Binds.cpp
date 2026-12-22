@@ -1,4 +1,4 @@
-// Keys, mouse buttons and the wheel, matched against the binds the way Hyprland does it.
+// matches keys mouse buttons and the wheel to binds
 #include "Log.hpp"
 #include "Lua.hpp"
 #include "WindowManager.hpp"
@@ -8,7 +8,7 @@
 
 namespace hm {
 
-static uint32_t modOf(const std::string& key) { // the modifier a key is itself
+static uint32_t modOf(const std::string& key) { // the modifier this key is
     if (key == "super_l" || key == "super_r") return MOD_SUPER;
     if (key == "shift_l" || key == "shift_r") return MOD_SHIFT;
     if (key == "alt_l" || key == "alt_r") return MOD_ALT;
@@ -16,7 +16,7 @@ static uint32_t modOf(const std::string& key) { // the modifier a key is itself
     return 0;
 }
 
-// These act on the release of the key too, whatever the modifiers have become.
+// these also fire on release
 static bool actsOnRelease(const std::string& d) { return d == "pass" || d == "sendshortcut" || d == "global"; }
 
 WindowManager::Ran WindowManager::runBind(const Bind& b) {
@@ -38,14 +38,14 @@ bool WindowManager::bindMatches(const Bind& b, uint32_t mods, const std::string&
     return submapMatches(b) && b.key == key && (b.ignoreMods || b.mods == (mods & ~(uint32_t)MOD_CAPS & ~(uint32_t)MOD_MOD2));
 }
 
-// binds = Control_L, A&Z, ...: 0 no, 1 so far, 2 all of them are down
+// key chords 0 no 1 partly 2 all down
 int WindowManager::chordMatches(const Bind& b) const {
     auto compare = [](const std::vector<std::string>& want, const std::set<std::string>& down) {
         for (auto& k : down) if (std::ranges::find(want, k) == want.end()) return 0;
         return down.size() == want.size() ? 2 : 1;
     };
     const int keys = compare(b.chordKeys, m_downKeys);
-    return b.chordMods.empty() ? keys : std::min(compare(b.chordMods, m_downMods), keys); // Lua gives the modifiers as such
+    return b.chordMods.empty() ? keys : std::min(compare(b.chordMods, m_downMods), keys);
 }
 
 bool WindowManager::handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat, const std::string& phys) {
@@ -56,11 +56,11 @@ bool WindowManager::handleKey(uint32_t mods, const std::string& key, bool presse
 
 bool WindowManager::onInput(uint32_t mods, const std::string& key, const std::string& phys, bool pressed, bool isRepeat, double x, double y) {
     mods &= ~(uint32_t)MOD_CAPS & ~(uint32_t)MOD_MOD2;
-    // Like on Linux, a modifier isn't held yet while it goes down and still is while it comes up:
-    // that is what makes `bindr = SUPER, SUPER_L` work.
+    // a modifier doesnt count as held while it goes down
+    // this makes binds on the super key alone work
     const uint32_t own = modOf(key);
     if (own) mods = pressed ? mods & ~own : mods | own;
-    const bool wheel = key.starts_with("mouse_"); // is never released
+    const bool wheel = key.starts_with("mouse_"); // never released
     m_longPress++;
 
     auto held = std::ranges::find(m_held, key, &Held::key);
@@ -84,13 +84,13 @@ bool WindowManager::onInput(uint32_t mods, const std::string& key, const std::st
 
     Held now{.key = key, .mods = mods, .submap = m_submap, .x = x, .y = y};
     if (pressed) {
-        if (held != m_held.end()) m_held.erase(held); // we missed its release
-        for (auto& h : m_held) h.shadowed = true;     // SUPER+Q is no tap on SUPER
+        if (held != m_held.end()) m_held.erase(held); // we missed the release
+        for (auto& h : m_held) h.shadowed = true;     // super q isnt a tap on super
     } else {
         if (held != m_held.end()) { now = *held; m_held.erase(held); }
     }
 
-    std::vector<Bind> all = m_cfg.binds(); // a copy: a bind may reload the config, which replaces the list
+    std::vector<Bind> all = m_cfg.binds(); // copy since a bind can reload the config
     bool found = false;
     m_event = {key, phys, now.mods, pressed ? 1 : 0};
     for (auto& b : all) {
@@ -100,7 +100,7 @@ bool WindowManager::onInput(uint32_t mods, const std::string& key, const std::st
         const bool finishing = special && !pressed && std::ranges::find(now.special, b.serial) != now.special.end();
         if (!finishing && ((b.mods != mods && !b.ignoreMods) || !submapMatches(b))) continue;
         if (b.multiKey) {
-            // releasing one key of a chord ends it
+            // releasing one key ends the chord
             const int m = pressed ? chordMatches(b) : 0;
             if (m) found = true;
             if (m != 2) continue;
@@ -112,7 +112,7 @@ bool WindowManager::onInput(uint32_t mods, const std::string& key, const std::st
         if (pressed && b.release) { found |= !b.nonConsuming; continue; }
         if (!pressed && !finishing) {
             if (now.shadowed && !b.transparent) continue;
-            // Hyprland runs `bind = SUPER, SUPER_L` when the key comes up, too: only then is SUPER held
+            // hyprland runs these on release
             if (!b.release && !(own && b.mods == own && now.mods != b.mods)) continue;
             if (!own && now.mods != mods && !b.ignoreMods) continue;
             if (b.click || b.drag) {
@@ -128,13 +128,13 @@ bool WindowManager::onInput(uint32_t mods, const std::string& key, const std::st
         const std::string before = m_submap;
         const Ran ran = runBind(b);
         found |= !b.nonConsuming && !ran.pass && (ran.ok || !b.autoConsuming);
-        if (d == "submap" || (b.luaRef >= 0 && m_submap != before)) break; // what follows was written for the submap we left
+        if (d == "submap" || (b.luaRef >= 0 && m_submap != before)) break; // the rest was for the old submap
         if (!b.submapReset.empty() && !b.submap.empty()) setSubmap(b.submapReset);
     }
     m_event = {};
     if (pressed && !wheel) { now.taken = found; m_held.push_back(now); }
     flushPending();
-    // An app that never saw a key go down shouldn't see it come up either.
+    // if the app never saw the press it shouldnt see the release
     return pressed ? found : now.taken;
 }
 
@@ -154,8 +154,8 @@ bool WindowManager::handleButton(uint32_t mods, int button, bool pressed, double
         m_heldButtons.insert(button);
         return true;
     }
-    if (m_drag.id && m_drag.button == button) endDrag(); // pressed again, so its release never reached us
-    if (m_drag.id) return true; // another button while dragging
+    if (m_drag.id && m_drag.button == button) endDrag(); // pressed twice so we missed a release
+    if (m_drag.id) return true; // another button during a drag
     m_press = {button, x, y};
     bool consumed = false;
     std::vector<Bind> hits;
@@ -167,7 +167,7 @@ bool WindowManager::handleButton(uint32_t mods, int button, bool pressed, double
     return consumed;
 }
 
-bool WindowManager::handleScroll(uint32_t mods, bool up) { return handleWheel(mods, up ? "mouse_down" : "mouse_up"); } // Hyprland's names: mouse_down is the wheel turned away from you
+bool WindowManager::handleScroll(uint32_t mods, bool up) { return handleWheel(mods, up ? "mouse_down" : "mouse_up"); } // mouse_down is scrolling away from you
 
 bool WindowManager::handleWheel(uint32_t mods, const std::string& key) {
     if (!std::ranges::any_of(m_cfg.binds(), [&](const Bind& b) { return !b.mouse && bindMatches(b, mods, key); })) return false;

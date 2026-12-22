@@ -7,13 +7,13 @@ class WindowManager;
 class MacBackend;
 
 struct WelcomeAsk {
-    bool permission = false; // Accessibility isn't allowed yet
-    bool guide      = false; // the whole guide, not just that permission
-    std::string marker;      // written once the guide was seen
-    // Starts tiling. Called when the user goes on from the first pages.
+    bool permission = false; // accessibility isnt allowed yet
+    bool guide      = false; // show the whole guide
+    std::string marker;      // written after the guide was seen
+    // starts tiling
     std::function<std::pair<WindowManager*, MacBackend*>()> start;
 };
-void showWelcome(WelcomeAsk ask);                         // before hyprmac tiles
-void showGuide(WindowManager& wm, MacBackend& backend);   // later, from the menu
+void showWelcome(WelcomeAsk ask);                         // before we tile
+void showGuide(WindowManager& wm, MacBackend& backend);   // from the menu
 bool welcomeHasKeys();
 } // namespace hm

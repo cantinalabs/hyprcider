@@ -14,7 +14,7 @@ static std::string groupList(WindowManager& wm, const Window& w, const char* quo
     return out;
 }
 
-// One "name: value" list for both shapes hyprctl writes: JSON, and tab-indented text.
+// name value list as json or text
 struct Fields {
     struct Field { std::string name, json, text; };
     std::vector<Field> all;
@@ -69,7 +69,7 @@ static std::string client(WindowManager& wm, const Window& w, bool json) {
     f.text("contentType", "none");
     f.text(json ? "stableId" : "stableID", std::format("{:x}", w.id));
     f.flag("visible", wm.visible(w) && !w.behind);
-    f.text("bundleID", w.bundleID); // only here: the app this is on a Mac
+    f.text("bundleID", w.bundleID); // mac app name only we have this
     f.text("appName", w.appName);
     return json ? f.json() : f.plain(std::format("Window {:x} -> {}", w.id, w.title));
 }
@@ -137,12 +137,12 @@ static std::string bind(const Config& cfg, const Bind& b, bool json) {
     f.text("description", b.description);
     f.text("dispatcher", dispatcher);
     f.text("arg", arg);
-    if (b.luaRef >= 0 && !b.shownArg.empty()) f.text("shown", b.shownDispatcher + " " + b.shownArg); // only here: what the Lua bind does
+    if (b.luaRef >= 0 && !b.shownArg.empty()) f.text("shown", b.shownDispatcher + " " + b.shownArg); // what a lua bind does only we have this
     std::string head = "bind";
     for (auto& [on, c] : std::initializer_list<std::pair<bool, char>>{{b.locked, 'l'}, {b.mouse, 'm'}, {b.release, 'r'}, {b.repeat, 'e'}, {b.nonConsuming, 'n'}, {!b.description.empty(), 'd'}}) if (on) head += c;
     if (json) return f.json();
     std::string o = f.plain(head);
-    o.erase(head.size(), 1); // Hyprland has no colon there
+    o.erase(head.size(), 1); // hyprland has no colon there
     return o;
 }
 
@@ -203,7 +203,7 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         return json ? "[" + o + "]" : o;
     };
 
-    // The Hyprland this config is written for: scripts choose their dispatch syntax by it.
+    // scripts check this to pick their syntax
     const char* version = cfg.isLua() ? "0.57.2" : "0.54.0";
     const std::string about = std::format("Hyprland {0} built from branch hyprmac at commit hyprmac  (hyprmac 0.1.0 for macOS).\nDate: \nTag: v{0}, commits: 0\n\nno flags were set\n", version);
 
@@ -229,7 +229,7 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
     if (cmd == "workspacerules") return list(cfg.workspaceRules(), [&](auto& r) { return workspaceRule(r, json); });
     if (cmd == "dispatch") {
         std::string r;
-        // Hyprland 0.57: hyprctl dispatch 'hl.dsp.focus({ workspace = 2 })'
+        // lua dispatch from 0.57
         if (cfg.isLua() && rest.find("hl.") != std::string::npos) r = cfg.evalLua(rest);
         else {
             auto p = splitArgs(rest, ' ', 2);
@@ -306,7 +306,7 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
     }
     if (cmd == "splash") return "hyprmac: your hyprland.conf, on a Mac";
     if (cmd == "devices") {
-        // macOS has one pointer and one keyboard, however many are plugged in.
+        // macos has one pointer and one keyboard
         const auto k = wm.backend().keyboardLayouts();
         const std::string keymap = k.active >= 0 && k.active < (int)k.names.size() ? k.names[(size_t)k.active] : "";
         if (json)
@@ -320,7 +320,7 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         return std::format("mice:\n\tMouse at 1:\n\t\tmacos-pointer\n\t\t\tdefault speed: 0.00000\n\t\t\tscroll factor: -1.00\n\n\nKeyboards:\n\tKeyboard at 2:\n\t\tmacos-keyboard\n\t\t\tactive layout index: {}\n\t\t\tactive keymap: {}\n\t\t\tcapsLock: {}\n\t\t\tnumLock: no\n\t\t\tmain: yes\n\n\nTablets:\n\n\nTouch:\n\n\nSwitches:\n",
                            k.active, keymap, k.capsLock ? "yes" : "no");
     }
-    if (cmd == "switchxkblayout") { // DEVICE next|prev|N: whatever the keyboard is called, there is the one
+    if (cmd == "switchxkblayout") { // we ignore the device name
         auto p = splitArgs(rest, ' ');
         const auto k = wm.backend().keyboardLayouts();
         const int n = (int)k.names.size();
@@ -335,7 +335,7 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         wm.backend().useLayout(to);
         return "ok";
     }
-    if (cmd == "layers") { // the menu bar and the Dock are macOS's own, and it doesn't list them
+    if (cmd == "layers") { // cant list the menu bar and dock
         std::string o = list(wm.monitors(), [&](auto& m) { return json ? jstr(m.name) + ": {\"levels\": {\"0\": [], \"1\": [], \"2\": [], \"3\": []}}" : "Monitor " + m.name + ":\n\n"; });
         if (json) { o.front() = '{'; o.back() = '}'; }
         return o;
@@ -343,7 +343,6 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
     if (cmd == "globalshortcuts") return json ? "[]" : "";
     if (cmd == "plugin") return "no plugins loaded";
     if (cmd == "notify") {
-        // notify ICON TIME_MS COLOR MESSAGE
         auto p = splitArgs(rest, ' ', 4);
         wm.backend().notify(p.size() > 3 ? p[3] : rest, p.size() > 1 ? std::atoi(p[1].c_str()) : 5000);
         return "ok";
@@ -357,7 +356,7 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
     if (cmd == "systeminfo") {
         struct utsname u{};
         uname(&u);
-        std::string o = about + std::format("\n\nSystem Information:\nSystem name: {}\nRelease: {}\nVersion: {}\n\nMonitor info:", u.sysname, u.release, u.version); // not the node name: people paste this in issues
+        std::string o = about + std::format("\n\nSystem Information:\nSystem name: {}\nRelease: {}\nVersion: {}\n\nMonitor info:", u.sysname, u.release, u.version); // no host name since people paste this in issues
         for (auto& m : wm.monitors()) o += std::format("\n\tPanel {}: {:.0f}x{:.0f}, {}", m.name, m.full.w * m.scale, m.full.h * m.scale, m.description);
         return o + "\n";
     }

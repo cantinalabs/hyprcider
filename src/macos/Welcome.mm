@@ -1,5 +1,4 @@
-// What people see the first time: how tiling works, the permission macOS wants, which key Super is,
-// the shortcuts their config has, and a few choices. Also in the menu, for later.
+// first launch guide
 #include "Welcome.hpp"
 #include "LoginItem.hpp"
 #include "MacBackend.hpp"
@@ -14,7 +13,7 @@
 
 using namespace hm;
 
-// ------------------------------------------------------------------ the picture on the first page
+// picture on the first page
 @interface HMTiles : NSView
 @end
 @implementation HMTiles {
@@ -36,7 +35,7 @@ using namespace hm;
     __weak HMTiles* me = self;
     _timer = [NSTimer scheduledTimerWithTimeInterval:1.3 repeats:YES block:^(NSTimer*) { [me next]; }];
 }
-- (void)next { // one more until there are five, then one fewer
+- (void)next { // add up to five then remove one by one
     _step  = (_step + 1) % 8;
     _count = _step < 5 ? _step + 1 : 9 - _step;
     [self place:YES];
@@ -75,7 +74,7 @@ using namespace hm;
 }
 @end
 
-// ------------------------------------------------------------------ the window
+// window
 @interface HMWelcome : NSObject <NSWindowDelegate>
 - (instancetype)initWith:(WelcomeAsk)ask manager:(WindowManager*)wm backend:(MacBackend*)backend;
 - (void)build;
@@ -108,7 +107,7 @@ using namespace hm;
     return self;
 }
 
-// ---------------------------------------------------------------- building blocks
+// building blocks
 - (NSTextField*)text:(NSString*)s { return [self text:s color:NSColor.labelColor]; }
 - (NSTextField*)hint:(NSString*)s { return [self text:s color:NSColor.secondaryLabelColor]; }
 - (NSTextField*)text:(NSString*)s color:(NSColor*)c {
@@ -157,7 +156,7 @@ using namespace hm;
     return b;
 }
 
-// ---------------------------------------------------------------- pages
+// pages
 - (NSView*)welcomePage {
     HMTiles* tiles = [HMTiles new];
     [tiles.widthAnchor constraintEqualToConstant:540].active = YES;
@@ -190,7 +189,7 @@ using namespace hm;
         [self text:@"macOS only lets an app move other apps’ windows, and see the shortcuts you press, once you allow it under Accessibility."],
         [self text:terminal ? @"Turn on the terminal app you started hyprmac from: macOS gives the permission to that app." : @"Turn on hyprmac in the list. If it’s there and already on, but hyprmac was rebuilt or updated since, remove it with the minus button and allow it again."],
         [self button:@"Open Accessibility Settings" action:^(id) {
-            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES}); // puts us in the list
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef) @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES}); // adds us to the list
             [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
         }],
         row,
@@ -203,7 +202,7 @@ using namespace hm;
     if (ok && !_ask.guide) [self finish]; // only this was missing
 }
 
-// The Mac shortcuts (with ⌘ or ⌃) this config's Super shortcuts take away.
+// mac shortcuts the binds take over
 - (NSString*)lost:(const std::vector<std::pair<const char*, const char*>>&)known sign:(NSString*)sign {
     NSMutableArray* out = [NSMutableArray new];
     for (auto& [key, what] : known)
@@ -333,9 +332,9 @@ using namespace hm;
     ]];
 }
 
-// ---------------------------------------------------------------- going through them
+// navigation
 - (void)go:(NSInteger)page {
-    // Tiling starts once the permission is there and the first pages are read.
+    // start once we have permission
     NSString* name = _pages[(NSUInteger)page];
     if (!_wm && ![name isEqual:@"welcome"] && ![name isEqual:@"permission"] && ![self start]) return;
     _at = page;
@@ -403,7 +402,7 @@ using namespace hm;
 - (void)windowWillClose:(NSNotification*)n {
     [_poll invalidate];
     _poll = nil;
-    if (!_wm && ![self start]) { // closed without the permission: there is nothing hyprmac could do
+    if (!_wm && ![self start]) { // cant do anything without it
         log(LogLevel::Warn, "hyprmac can't move windows without Accessibility access; start it again to allow it");
         [NSApp terminate:nil];
         return;

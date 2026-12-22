@@ -9,7 +9,7 @@
 
 namespace hm {
 
-static constexpr double UNDER = 14; // how far the line goes on beneath its window, where nobody sees it
+static constexpr double UNDER = 14; // how far it goes under the window
 
 struct Borders::Line {
     NSPanel*         panel = nil;
@@ -21,14 +21,14 @@ struct Borders::Line {
     ~Line() { [panel orderOut:nil]; }
 };
 
-// The window's own corner radius; macOS 26 has several, and tells.
+// macos 26 has different corner radii
 static double cornerRadius(WindowID id) {
     static void* lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
     static auto  query   = (CFTypeRef(*)(int, CFArrayRef, int))dlsym(lib, "SLSWindowQueryWindows");
     static auto  windows = (CFTypeRef(*)(CFTypeRef))dlsym(lib, "SLSWindowQueryResultCopyWindows");
     static auto  advance = (bool (*)(CFTypeRef))dlsym(lib, "SLSWindowIteratorAdvance");
     static auto  radii   = (CFArrayRef(*)(CFTypeRef))dlsym(lib, "SLSWindowIteratorGetCornerRadii");
-    double r = 10; // what windows had before
+    double r = 10; // older radius
     if (!query || !windows || !advance || !radii) return r;
     CFTypeRef q = query(SLSMainConnectionID(), (__bridge CFArrayRef)@[@(id)], 1), it = q ? windows(q) : nullptr;
     if (it && advance(it)) if (CFArrayRef a = radii(it)) if (NSArray* list = (__bridge NSArray*)a; list.count) r = [list[0] doubleValue];
@@ -44,7 +44,7 @@ static NSArray* cgColors(const Gradient& g) {
     return out;
 }
 
-void Borders::place(Line& l) { // the layers' geometry never animates: it has to be where the window is, now
+void Borders::place(Line& l) { // no implicit animations
     const double s = l.want.size;
     const CGRect outer = CGRectMake(l.window.origin.x - s, l.window.origin.y - s, l.window.size.width + 2 * s, l.window.size.height + 2 * s);
     const double top = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0;
@@ -75,7 +75,7 @@ void Borders::show(const std::vector<Border>& borders, const AnimationSpec& spec
         if (auto it = m_lines.find(b.id); it != m_lines.end()) l = it->second;
         const bool fresh = !l;
         if (fresh) {
-            if (b.outOfSight) continue; // a panel would open on the Desktop in view
+            if (b.outOfSight) continue; // or it opens on the current desktop
             l = std::make_shared<Line>();
             CGRect r{};
             if (SLSGetWindowBounds(SLSMainConnectionID(), b.id, &r) != kCGErrorSuccess) continue;
@@ -107,7 +107,7 @@ void Borders::show(const std::vector<Border>& borders, const AnimationSpec& spec
         l->want = b;
         keep[b.id] = l;
         if (recolor) {
-            const double a = b.color.angle * M_PI / 180, c = std::cos(a), s = -std::sin(a), k = (std::abs(c) + std::abs(s)) / 2; // layers count y upwards
+            const double a = b.color.angle * M_PI / 180, c = std::cos(a), s = -std::sin(a), k = (std::abs(c) + std::abs(s)) / 2; // layers are flipped
             [CATransaction begin];
             if (fresh || !spec.enabled) [CATransaction setDisableActions:YES];
             else [CATransaction setAnimationDuration:std::min(spec.durationMs, 2000.0) / 1000];
@@ -123,7 +123,7 @@ void Borders::show(const std::vector<Border>& borders, const AnimationSpec& spec
     poke();
 }
 
-// False once everything has been still for a while.
+// false once nothing moves
 bool Borders::step() {
     const double now = CACurrentMediaTime();
     std::vector<Line*> moved;
@@ -142,7 +142,7 @@ bool Borders::step() {
     return !rest;
 }
 
-// Whatever was raised meanwhile has left its border behind.
+// restack after windows were raised
 void Borders::order() {
     for (auto& [id, l] : m_lines) {
         if (l->want.outOfSight || !l->panel.onActiveSpace) continue;

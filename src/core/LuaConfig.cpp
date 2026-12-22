@@ -1,8 +1,5 @@
-// hyprland.lua support: Hyprland 0.57's `hl` Lua API. Options go into the same hyprlang store as
-// hyprland.conf, so the rest of hyprmac doesn't care which file it came from. hl.dsp is in
-// LuaDispatch.cpp; queries, objects, events and timers are in LuaObjects.cpp. What a Mac has no
-// use for (hl.device, hl.gesture, ...) is accepted and does nothing, with a warning, so a full
-// config still loads.
+// the hl api for hyprland.lua
+// things a mac cant do load with a warning
 #include "Log.hpp"
 #include "Lua.hpp"
 #include "WindowManager.hpp"
@@ -50,7 +47,7 @@ int luaMistake(lua_State* L, const std::string& what) {
     return 0;
 }
 
-// A function that never ends would take the keyboard with it.
+// an endless loop would lock up the keyboard
 static std::chrono::steady_clock::time_point g_deadline = std::chrono::steady_clock::time_point::max();
 static void watchdog(lua_State* L, lua_Debug*) {
     if (std::chrono::steady_clock::now() > g_deadline) luaL_error(L, "[Lua] execution timed out");
@@ -67,7 +64,7 @@ std::optional<std::string> luaCall(lua_State* L, int args, int results, int ms, 
     return e;
 }
 
-// A Lua value as the text hyprlang would read in hyprland.conf.
+// lua value to config text
 static std::string confText(lua_State* L, int idx) {
     idx = lua_absindex(L, idx);
     switch (lua_type(L, idx)) {
@@ -76,7 +73,7 @@ static std::string confText(lua_State* L, int idx) {
             if (lua_isinteger(L, idx)) return std::to_string(lua_tointeger(L, idx));
             return std::format("{}", lua_tonumber(L, idx));
         case LUA_TTABLE: {
-            // gradient { colors = {...}, angle = 45 }, or a list such as gaps { 5, 10, 5, 10 } / vec2 { 1, 2 }
+            // gradient or a plain list
             std::string out;
             lua_getfield(L, idx, "colors");
             if (lua_istable(L, -1)) {
@@ -108,7 +105,7 @@ static bool isLeafTable(lua_State* L, int idx) {
     return grad || lua_rawlen(L, idx) > 0;
 }
 
-// hl.config({ general = { gaps_in = 5, col = { active_border = ... } } }) -> general:gaps_in, general:col.active_border
+// nested tables to option names
 static void flatten(lua_State* L, Config* c, int idx, const std::string& prefix, bool inCol) {
     idx = lua_absindex(L, idx);
     lua_pushnil(L);
@@ -123,8 +120,8 @@ static void flatten(lua_State* L, Config* c, int idx, const std::string& prefix,
     }
 }
 
-// ------------------------------------------------------------------ top-level hl.*
-// "SUPER + SHIFT + Q"; more keys than one ("SUPER + A + Z") have to be down together
+// top level hl functions
+// more than one key means a chord
 struct Keys { uint32_t mods = 0; std::string key; std::vector<std::string> chord; };
 static Keys parseKeys(const std::string& s) {
     static const std::set<std::string> MODS = {"SUPER", "SHIFT", "CTRL", "CONTROL", "ALT", "CAPS", "META", "WIN", "LOGO", "MOD1", "MOD2", "MOD3", "MOD4", "MOD5"};
@@ -197,7 +194,7 @@ static int hUnbind(lua_State* L) {
 static int hDefineSubmap(lua_State* L) {
     Config* c = self(L);
     std::string name = luaL_checkstring(L, 1);
-    const int fn = lua_isfunction(L, 2) ? 2 : 3; // hl.define_submap(name, where to go after any bind, function)
+    const int fn = lua_isfunction(L, 2) ? 2 : 3; // name and optional reset then the function
     luaL_checktype(L, fn, LUA_TFUNCTION);
     std::string prev = c->submapContext();
     c->setSubmapContext(name == "reset" ? "" : name, fn == 3 && lua_isstring(L, 2) ? lua_tostring(L, 2) : "");
@@ -304,7 +301,7 @@ static int hWindowRule(lua_State* L) {
 
 static int hEnv(lua_State* L) { self(L)->addEnv(luaL_checkstring(L, 1), luaL_checkstring(L, 2)); return 0; }
 
-// The rules in exec_cmd("kitty", { float = true, workspace = "2 silent" }) as hyprland.conf writes them.
+// table rules to config text
 std::string execRules(lua_State* L, int idx) {
     std::string out;
     if (!lua_istable(L, idx)) return out;
@@ -337,7 +334,7 @@ static int hDispatch(lua_State* L) {
     return lua_isnil(L, -1) ? pushResult(L, "ok") : 1;
 }
 
-static int hStore(lua_State* L) { // hl.monitor / hl.workspace_rule
+static int hStore(lua_State* L) { // monitor and workspace rules
     Config* c = self(L);
     std::string what = lua_tostring(L, lua_upvalueindex(1));
     changed(c);
@@ -381,7 +378,7 @@ static int hStore(lua_State* L) { // hl.monitor / hl.workspace_rule
     return 1;
 }
 
-static int hLoad(lua_State* L) { // hl.load("other.lua"): Hyprland's way of splitting a config
+static int hLoad(lua_State* L) { // hl.load
     Config* c = self(L);
     std::filesystem::path p = luaL_checkstring(L, 1);
     if (p.string().starts_with("~/")) if (const char* h = std::getenv("HOME")) p = std::string(h) + p.string().substr(1);
@@ -403,11 +400,10 @@ static int hPrint(lua_State* L) {
     return 0;
 }
 
-static int hNothing(lua_State*) { return 0; } // of use on Linux only
+static int hNothing(lua_State*) { return 0; } // linux only
 
-// Anything under hl.* without a counterpart here (hl.device, hl.gesture, ...): a named stub that can
-// be indexed and called. Called, it warns once; under hl.dsp it gives back a dispatcher that does
-// nothing, elsewhere another stub.
+// stub for things we dont have
+// warns once when called
 static int stubIndex(lua_State* L) {
     std::string name = lua_tostring(L, lua_upvalueindex(1));
     pushNamedStub(L, name + "." + luaL_checkstring(L, 2));
@@ -433,7 +429,7 @@ void pushNamedStub(lua_State* L, const std::string& name) {
     lua_setfield(L, -2, "__call");
     lua_setmetatable(L, -2);
 }
-static int hlIndex(lua_State* L) { // __index on the hl, hl.dsp, hl.dsp.window... tables
+static int hlIndex(lua_State* L) { // index on the hl tables
     if (lua_type(L, 2) != LUA_TSTRING) return 0;
     pushNamedStub(L, std::string(lua_tostring(L, lua_upvalueindex(1))) + lua_tostring(L, 2));
     return 1;
@@ -447,7 +443,7 @@ void setUnknownHandler(lua_State* L, const char* prefix) {
 }
 
 void Config::closeLua() {
-    m_luaLife.reset(); // first: nothing may run in a state that is going
+    m_luaLife.reset(); // stop everything before closing the state
     if (m_lua) lua_close(m_lua);
     m_lua = nullptr;
 }
@@ -462,7 +458,7 @@ void Config::attach(WindowManager* m) {
     if (wm) for (auto& [ms, fn] : std::exchange(m_waiting, {})) wm->backend().after(ms, std::move(fn));
 }
 
-void Config::later(int ms, std::function<void()> fn) { // timers of a config that is read before there is anything to run them
+void Config::later(int ms, std::function<void()> fn) { // timers made before we are running
     if (wm) wm->backend().after(ms, std::move(fn));
     else m_waiting.emplace_back(ms, std::move(fn));
 }
@@ -475,7 +471,7 @@ void Config::loadLua() {
     m_luaLife->cfg = this;
     lua_sethook(L, watchdog, LUA_MASKCOUNT, 10000);
     luaL_openlibs(L);
-    lua_newtable(L); // hl
+    lua_newtable(L);
     for (luaL_Reg f : std::initializer_list<luaL_Reg>{
              {"config", hConfig}, {"get_config", hGetConfig}, {"bind", hBind}, {"unbind", hUnbind}, {"define_submap", hDefineSubmap}, {"curve", hCurve}, {"animation", hAnimation},
              {"window_rule", hWindowRule}, {"env", hEnv}, {"exec_cmd", hExecCmd}, {"dispatch", hDispatch}, {"load", hLoad}, {"version", hVersion},
@@ -488,12 +484,12 @@ void Config::loadLua() {
     }
     registerObjects(L);
     registerDispatchers(L);
-    setUnknownHandler(L, ""); // device, gesture, permission, layer_rule, plugin ...
+    setUnknownHandler(L, ""); // device gesture and so on
     lua_setglobal(L, "hl");
     lua_pushcfunction(L, hPrint);
     lua_setglobal(L, "print");
 
-    // let `require` find modules next to hyprland.lua, like Hyprland
+    // let require find files next to the config
     const std::string dir = std::filesystem::path(m_path).parent_path().string();
     lua_getglobal(L, "package");
     lua_getfield(L, -1, "path");
@@ -515,7 +511,7 @@ void Config::loadLua() {
     m_luaLoading = false;
 }
 
-// A bind's function. It may say in a table that the key should go to the app after all.
+// the bind can say the key should pass through
 std::string Config::runLuaRef(int ref, bool* pass) {
     if (!m_lua || ref < 0) return "no Lua state";
     lua_rawgeti(m_lua, LUA_REGISTRYINDEX, ref);
@@ -541,7 +537,7 @@ std::string Config::evalLua(const std::string& expr, bool show) {
         lua_pop(m_lua, 2);
         return said;
     }
-    if (lua_isfunction(m_lua, -1)) // a dispatcher, as in hyprctl dispatch 'hl.dsp.exit()'
+    if (lua_isfunction(m_lua, -1)) // it was a dispatcher so run it
         if (auto e = luaCall(m_lua, 0, 1, 2000, "dispatch")) return *e;
     std::string reply = "ok";
     if (lua_istable(m_lua, -1) && !optBool(m_lua, -1, "ok").value_or(true)) reply = optStr(m_lua, -1, "error").value_or("failed");

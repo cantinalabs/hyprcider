@@ -1,6 +1,4 @@
-// hyprctl for hyprmac: the same command line as Hyprland's hyprctl, talking to
-// the same socket path, so scripts and keybinds that call hyprctl keep working.
-//   hyprctl [-j] [-i N] [--batch "cmd1 ; cmd2"] COMMAND [ARGS...]
+// hyprctl client using the same socket paths as hyprland
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
@@ -36,8 +34,8 @@ static std::vector<fs::path> instances() {
     std::error_code       ec;
     for (auto& e : fs::directory_iterator(runtimeDir() + "/hypr", ec))
         if (e.is_directory() && fs::exists(e.path() / ".socket.sock")) v.push_back(e.path());
-    std::erase_if(v, [](auto& d) { const int pid = pidOf(d); return pid <= 0 || (kill(pid, 0) != 0 && errno == ESRCH); }); // left behind by a crash
-    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return fs::last_write_time(a) < fs::last_write_time(b); }); // oldest first, as Hyprland numbers them
+    std::erase_if(v, [](auto& d) { const int pid = pidOf(d); return pid <= 0 || (kill(pid, 0) != 0 && errno == ESRCH); }); // left over from a crash
+    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return fs::last_write_time(a) < fs::last_write_time(b); }); // oldest first
     return v;
 }
 
@@ -127,7 +125,7 @@ int main(int argc, char** argv) {
         req = flags + "/";
         for (size_t i = 0; i < args.size(); ++i) req += (i ? " " : "") + args[i];
     }
-    if (follow && !args.empty() && args[0] == "rollinglog") { // new lines as they come
+    if (follow && !args.empty() && args[0] == "rollinglog") { // follow new lines
         for (std::string last;; usleep(300000)) {
             std::string log;
             if (int r = request(dir, req, false, &log)) return r;

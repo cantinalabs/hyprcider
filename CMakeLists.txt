@@ -8,21 +8,21 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
-# ---------------------------------------------------------------- third party
+# third party
 include(CheckIncludeFileCXX)
 check_include_file_cxx(print HAVE_STD_PRINT)
 if(NOT HAVE_STD_PRINT)
   message(STATUS "No <print> in this C++ library; using compat/print-shim")
   include_directories(BEFORE SYSTEM compat/print-shim)
 endif()
-# hyprutils: only the string helpers hyprlang needs (BSD-3-Clause).
+# only the string helpers from hyprutils bsd 3 clause
 file(GLOB HYPRUTILS_SRC CONFIGURE_DEPENDS third_party/hyprutils/src/string/*.cpp)
 add_library(hyprutils_strings STATIC ${HYPRUTILS_SRC})
 target_include_directories(hyprutils_strings PUBLIC third_party/hyprutils/include)
 set_target_properties(hyprutils_strings PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(hyprutils_strings PRIVATE -w -Wno-c++11-narrowing)
 
-# hyprlang (LGPL-3.0-only): always a shared library so it stays replaceable.
+# hyprlang is lgpl so keep it a shared lib
 file(GLOB HYPRLANG_SRC CONFIGURE_DEPENDS third_party/hyprlang/src/*.cpp)
 add_library(hyprlang SHARED ${HYPRLANG_SRC})
 target_include_directories(hyprlang PUBLIC third_party/hyprlang/include PRIVATE third_party/hyprlang/src)
@@ -31,7 +31,7 @@ target_link_libraries(hyprlang PRIVATE hyprutils_strings)
 target_compile_options(hyprlang PRIVATE -w)
 set_target_properties(hyprlang PROPERTIES VERSION 0.6.8 SOVERSION 2)
 
-# Lua 5.5 (MIT), the language Hyprland 0.57 uses for hyprland.lua.
+# lua 5.5 mit
 file(GLOB LUA_SRC CONFIGURE_DEPENDS third_party/lua/*.c)
 add_library(lua55 STATIC ${LUA_SRC})
 target_include_directories(lua55 PUBLIC third_party/lua)
@@ -43,9 +43,9 @@ else()
 endif()
 set_target_properties(lua55 PROPERTIES LINKER_LANGUAGE C)
 
-# ---------------------------------------------------------------- core (portable)
+# core
 file(GLOB CORE_SRC CONFIGURE_DEPENDS src/core/*.cpp)
-# Hyprland's example hyprland.lua, built in: written out on first start, as Hyprland does.
+# embed the example config so we can write it on first start
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS examples/hyprland.lua)
 file(READ examples/hyprland.lua HM_DEFAULT_CONFIG)
 file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/DefaultConfig.inc CONTENT "R\"HMCFG(@HM_DEFAULT_CONFIG@)HMCFG\"" @ONLY)
@@ -56,18 +56,18 @@ target_compile_options(hyprmac_core PRIVATE -Wall -Wextra -Wno-unused-parameter 
 find_package(Threads REQUIRED)
 target_link_libraries(hyprmac_core PUBLIC Threads::Threads)
 
-# ---------------------------------------------------------------- hyprctl client
+# hyprctl
 add_executable(hyprctl src/hyprctl/main.cpp)
 target_compile_options(hyprctl PRIVATE -Wall -Wextra)
 
-# ---------------------------------------------------------------- tests (run anywhere)
+# tests
 enable_testing()
 add_executable(hyprmac_tests tests/main.cpp)
 target_link_libraries(hyprmac_tests PRIVATE hyprmac_core)
 add_test(NAME readme_config COMMAND sh ${CMAKE_SOURCE_DIR}/tests/readme.sh ${CMAKE_SOURCE_DIR})
 add_test(NAME core WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests COMMAND hyprmac_tests $<TARGET_FILE:hyprctl>)
 
-# ---------------------------------------------------------------- macOS daemon + Dock payload
+# macos daemon and dock payload
 if(APPLE)
   enable_language(OBJCXX)
   file(GLOB MAC_SRC CONFIGURE_DEPENDS src/macos/*.mm)
@@ -80,7 +80,7 @@ if(APPLE)
   set_target_properties(hyprmac PROPERTIES BUILD_RPATH "@executable_path" INSTALL_RPATH "@executable_path")
 
 
-  # Stand-ins for grim, wl-copy, wpctl, ...: one script under each of their names, next to hyprmac.
+  # one script under all the linux command names
   set(LINUX_NAMES slurp grim hyprshot grimblast swappy satty hyprpicker wl-copy wl-paste xdg-open gio-open notify-send wpctl pactl
     pamixer amixer brightnessctl light playerctl hyprlock swaylock gtklock waylock loginctl systemctl pidof rofi wofi fuzzel tofi
     bemenu dmenu walker anyrun)
@@ -91,13 +91,13 @@ if(APPLE)
 
   add_test(NAME linux_commands COMMAND sh ${CMAKE_SOURCE_DIR}/tests/linux.sh ${CMAKE_BINARY_DIR}/linux)
 
-  # cmake --install build --prefix DIR: one folder that can live anywhere
+  # installs to one folder you can put anywhere
   install(TARGETS hyprmac hyprctl RUNTIME DESTINATION .)
   install(TARGETS hyprlang LIBRARY DESTINATION .)
   install(DIRECTORY ${CMAKE_BINARY_DIR}/linux DESTINATION . USE_SOURCE_PERMISSIONS)
   install(FILES LICENSE NOTICE.md DESTINATION .)
 
-  # Injected into Dock (SIP partly off). Dock is arm64e on Apple Silicon.
+  # dock is arm64e on apple silicon
   add_library(hyprmac-sa SHARED src/sa/payload.mm)
   target_include_directories(hyprmac-sa PRIVATE src)
   target_link_libraries(hyprmac-sa PRIVATE "-framework Foundation" "-framework CoreGraphics" "-framework CoreVideo"

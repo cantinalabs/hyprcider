@@ -5,9 +5,7 @@
 
 namespace hm {
 
-// A cubic bezier from (0,0) to (1,1) with two control points, exactly as
-// Hyprland's `bezier = NAME, X0, Y0, X1, Y1`. value(x) returns the eased
-// progress for time fraction x in [0,1].
+// cubic bezier from 0 0 to 1 1
 class Bezier {
   public:
     Bezier() = default;
@@ -19,24 +17,23 @@ class Bezier {
     double y1() const { return m_y1; }
 
   private:
-    static double cubic(double a, double b, double s) { // p0=0, p3=1
+    static double cubic(double a, double b, double s) {
         const double u = 1 - s;
         return 3 * u * u * s * a + 3 * u * s * s * b + s * s * s;
     }
     double m_x0 = 0, m_y0 = 0, m_x1 = 1, m_y1 = 1; // linear
 };
 
-// Hyprland 0.57's spring curves (hl.curve(name, { type = "spring", ... })).
+// spring curves from hyprland 0.57
 struct Spring {
     double mass = 1, stiffness = 100, damping = 10;
-    // Hyprland's spring runs on real time, not on `speed`: this is how long it
-    // takes to settle (within 0.001 of the target, velocity under 0.001).
+    // springs ignore speed so this is how long it takes to settle
     double settleMs() const;
-    // Eased values at n even steps over settleMs(); can overshoot past 1.
+    // can overshoot past 1
     std::vector<double> samples(size_t n) const;
 };
 
-// Hyprland's built-in curves plus the user's bezier= lines and springs.
+// builtin curves plus the ones from the config
 class BezierTable {
   public:
     BezierTable() { reset(); }

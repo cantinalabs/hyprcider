@@ -21,7 +21,7 @@ static NSPanel* bare(NSRect r) {
     return p;
 }
 
-// ------------------------------------------------------------------ one tab
+// tab
 @interface HMTab : NSView
 @property(nonatomic) WindowID windowID;
 @property(nonatomic) BOOL front, focused, hover;
@@ -95,7 +95,7 @@ static NSPanel* bare(NSRect r) {
     const NSPoint at = NSEvent.mouseLocation;
     const WindowID w = _windowID;
     GroupBars* o = _owner;
-    // afterwards: this may take the tab itself away
+    // later since this can remove the tab
     dispatch_async(dispatch_get_main_queue(), ^{ if (o->drop) o->drop(w, at.x, NSScreen.screens[0].frame.size.height - at.y); });
 }
 - (void)otherMouseUp:(NSEvent*)e { if (e.buttonNumber == 2 && _owner->close) _owner->close(_windowID); }
@@ -108,7 +108,7 @@ static NSPanel* bare(NSRect r) {
 - (BOOL)accessibilityPerformPress { if (_owner->select) _owner->select(_windowID); return YES; }
 @end
 
-// ------------------------------------------------------------------ the bar
+// bar
 @interface HMTabBar : NSVisualEffectView
 @end
 @implementation HMTabBar
@@ -148,7 +148,7 @@ void GroupBars::show(const std::vector<GroupBar>& bars, const AnimationSpec& spe
         if (auto it = m_bars.find(b.group); it != m_bars.end()) bar = it->second;
         const bool fresh = !bar;
         if (fresh) {
-            if (b.outOfSight) continue; // a panel would open on the Desktop in view
+            if (b.outOfSight) continue; // or it opens on the current desktop
             bar = std::make_shared<Bar>();
             bar->panel = bare(toCocoa(b.box));
             bar->panel.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorFullScreenNone;
@@ -270,7 +270,7 @@ void GroupBars::highlight(const Box& box, const std::string& label) {
         t.font      = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
         t.textColor = NSColor.whiteColor;
         t.wantsLayer = YES;
-        t.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.72].CGColor; // readable over any window
+        t.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.72].CGColor; // readable on anything
         t.layer.cornerRadius    = 5;
         t.translatesAutoresizingMaskIntoConstraints = NO;
         [v addSubview:t];

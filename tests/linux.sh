@@ -1,6 +1,6 @@
 #!/bin/sh
-# The stand-ins for Linux commands, against fake Mac tools: nothing real is touched.
-# usage: linux.sh DIR (build/linux)
+# tests the linux stand ins with fake mac tools
+# takes the build linux folder
 d=$1; t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; mkdir "$t/bin" "$t/pics"; bad=0; n=0
 for f in screencapture pbcopy pbpaste open pmset hyprctl osascript; do
     cat > "$t/bin/$f" <<'FAKE'
@@ -23,9 +23,9 @@ FAKE
     chmod +x "$t/bin/$f"
 done
 export LOG="$t/log" PATH="$t/bin:/usr/bin:/bin:$d" XDG_PICTURES_DIR="$t/pics" TMPDIR="$t/"
-# is NAME EXPECTED ACTUAL
+# name expected actual
 is() { n=$((n + 1)); case $3 in *"$2"*) ;; *) bad=$((bad + 1)); echo "FAIL $1: wanted '$2', got '$3'" ;; esac; }
-ran() { : > "$LOG"; out=$("$@" 2>&1); code=$?; log=$(cat "$LOG"); } # run it, keep what it said and called
+ran() { : > "$LOG"; out=$("$@" 2>&1); code=$?; log=$(cat "$LOG"); } # run it and keep the output
 
 ran wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+;  is up "set volume output volume 55" "$log"
 ran wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-;       is down "set volume output volume 45" "$log"

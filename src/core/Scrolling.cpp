@@ -1,7 +1,6 @@
-// Scrolling: windows stand in columns on a tape that can be wider than the screen. The tape moves so
-// that the focused column is in view. With scrolling:direction up or down the columns are rows.
-//
-// Everything below is in the tape's own terms: "along" is the way it scrolls, "across" the other way.
+// scrolling layout
+// columns on a tape that can be wider than the screen
+// along is the scroll direction and across is the other one
 #include "Layout.hpp"
 #include "WindowManager.hpp"
 #include <algorithm>
@@ -17,9 +16,9 @@ constexpr double MIN_COLUMN = 0.05, MAX_COLUMN = 1, MIN_ROW = 0.1;
 
 struct Column {
     std::vector<WindowID> ids;
-    std::vector<double>   sizes; // shares of the column's height; they add up to 1
+    std::vector<double>   sizes; // shares of the column height
     double                width = 0.5;
-    WindowID              last  = 0; // had the focus last
+    WindowID              last  = 0; // last focused
 
     long find(WindowID id) const { auto it = std::ranges::find(ids, id); return it == ids.end() ? -1 : it - ids.begin(); }
     void insert(WindowID id, size_t at) {
@@ -55,7 +54,7 @@ class Scrolling final : public Layout {
         const double width = w.scrollWidth > 0 ? std::clamp(w.scrollWidth, MIN_COLUMN, MAX_COLUMN) : defaultWidth(wm);
         long col = beside ? columnOf(t, beside->id) : -1;
         if (cursor && cursor->drop && !t.cols.empty()) {
-            // near a column's edge it gets a column of its own, else it goes above or below the window there
+            // near the side it gets its own column otherwise above or below
             const WindowID on = nearest(t, cursor->x, cursor->y);
             col = columnOf(t, on);
             const Box&   b  = m_boxes[on];
@@ -99,7 +98,7 @@ class Scrolling final : public Layout {
         std::erase_if(t.cols, [](auto& c) { return c.ids.empty(); });
         const View   v     = view(wm, ws);
         const double total = extent(wm, t, v);
-        // tiles that all fit stand in the middle
+        // center them if they all fit
         if (total < v.along) t.scrollTo(std::round((total - v.along) / 2));
         else if (t.offset < 0 && fitMethod(wm)) t.scrollTo(0);
         const auto   gap    = wm.gapsIn(ws);
@@ -157,7 +156,7 @@ class Scrolling final : public Layout {
         if (how != Focus::Hard && !wm.config().getInt("scrolling:follow_focus")) return false;
         const View v = view(wm, w.workspace);
         if (how != Focus::Hard && inSight(wm, t, v, c, true)) return false;
-        if (how == Focus::Soft) { // only once enough of it can be seen
+        if (how == Focus::Soft) { // only once enough of it shows
             const double from = startOf(wm, t, v, c) - t.offset, len = length(wm, t, v, c);
             const double seen = std::min(v.along, from + len) - std::max(0.0, from);
             if (seen < v.along * std::clamp(wm.config().getFloat("scrolling:follow_min_visible"), 0.0, 1.0)) return false;
@@ -203,7 +202,7 @@ class Scrolling final : public Layout {
         const long c = columnOf(t, w.id);
         if (c < 0) return;
         const bool last = t.cols[(size_t)c].ids.size() > 1 && t.cols[(size_t)c].find(w.id) > 0;
-        // with a window above it, that one makes room: growing means moving the upper edge
+        // the one above makes room
         if (v.horizontal) dragEdges(wm, w, v.reversed, last, v.reversed ? -dx : dx, last ? -dy : dy);
         else dragEdges(wm, w, last, v.reversed, last ? -dx : dx, v.reversed ? -dy : dy);
     }
@@ -250,7 +249,7 @@ class Scrolling final : public Layout {
         if (cmd == "move") {
             if (arg == "+col" || arg == "col") {
                 if (c < 0) return "no window";
-                if (c + 1 >= n) { t.scrollTo(std::max(0.0, extent(wm, t, v) - v.along)); return "ok"; } // Hyprland scrolls past the end; there is nothing to see there
+                if (c + 1 >= n) { t.scrollTo(std::max(0.0, extent(wm, t, v) - v.along)); return "ok"; } // nothing to see past the end
                 centerOrFit(wm, t, v, c + 1);
                 go(t.cols[(size_t)c + 1].ids.front(), Focus::Hard);
                 return "ok";
@@ -294,7 +293,7 @@ class Scrolling final : public Layout {
             return "ok";
         }
         if (cmd == "fit") {
-            auto spread = [&](long from, long to) { // these columns fill the screen together
+            auto spread = [&](long from, long to) { // these fill the screen together
                 for (long i = from; i <= to; ++i) t.cols[(size_t)i].width = std::max(MIN_COLUMN, 1.0 / (double)(to - from + 1));
                 t.scrollTo(startOf(wm, t, v, from));
             };
@@ -308,7 +307,7 @@ class Scrolling final : public Layout {
                 long to = from;
                 while (to + 1 < n && inSight(wm, t, v, to + 1, false)) ++to;
                 if (from < n) spread(from, to);
-            } else if (arg == "expand") { // as wide as possible without pushing the others out
+            } else if (arg == "expand") { // as wide as it goes without pushing the others out
                 double used = 0;
                 for (long i = 0; i < n; ++i) if (i != c && inSight(wm, t, v, i, false)) used += t.cols[(size_t)i].width;
                 if (const double rest = std::clamp(1 - used, 0.0, 1.0); rest >= MIN_COLUMN) col.width = rest;
@@ -321,7 +320,7 @@ class Scrolling final : public Layout {
             const char d = arg[0] == 't' ? 'u' : arg[0] == 'b' ? 'd' : arg[0];
             const bool noFallback = cfg("general:no_focus_fallback");
             const long i = col.find(f->id), rows = (long)col.ids.size();
-            // which keys go along the tape depends on how it lies; Hyprland doesn't turn them round for left and up
+            // which keys go along depends on the direction
             const bool prevRow = v.horizontal ? d == 'u' : d == 'l', nextRow = v.horizontal ? d == 'd' : d == 'r';
             const bool prevCol = v.horizontal ? d == 'l' : d == 'u', nextCol = v.horizontal ? d == 'r' : d == 'd';
             if (prevRow || nextRow) {
@@ -353,7 +352,7 @@ class Scrolling final : public Layout {
         if (cmd == "center") { center(wm, t, v, c); return "ok"; }
         if (cmd == "fit_into_view") { centerOrFit(wm, t, v, c); return "ok"; }
 
-        auto expel = [&](size_t row, long at) { // out of this column, into its own at that place
+        auto expel = [&](size_t row, long at) { // into its own column
             const WindowID id = t.cols[(size_t)c].ids[row];
             const bool gone = t.cols[(size_t)c].ids.size() == 1;
             t.cols[(size_t)c].erase(row);
@@ -378,7 +377,6 @@ class Scrolling final : public Layout {
             centerOrFit(wm, t, v, c);
             return "ok";
         }
-        // consume_or_expel prev|next
         if (arg != "prev" && arg != "next") return a.size() < 2 ? "not enough args" : "invalid direction, expected prev or next";
         if (col.ids.size() > 1) { expel(row, arg == "prev" ? c : c + 1); return "ok"; }
         long to = arg == "prev" ? c - 1 : c + 1;
@@ -420,14 +418,14 @@ class Scrolling final : public Layout {
         for (size_t i = 0; i < t.cols.size(); ++i) if (t.cols[i].find(id) >= 0) return (long)i;
         return -1;
     }
-    // Hyprland's directions, as if the tape ran to the right
+    // directions as if it goes right
     static char turned(const View& v, char d) {
         if (v.horizontal) return !v.reversed ? d : d == 'l' ? 'r' : d == 'r' ? 'l' : d;
         if (d == 'l') return 'u';
         if (d == 'r') return 'd';
         return (d == 'u') != v.reversed ? 'l' : 'r';
     }
-    // How long a column is: its share of the screen, or more when an app in it won't go that small.
+    // its share or more if an app needs it
     static double length(WindowManager& wm, const Tape& t, const View& v, long c) {
         if (t.cols.size() == 1 && wm.config().getInt("scrolling:fullscreen_on_one_column")) return v.along;
         double least = 0;
@@ -473,7 +471,7 @@ class Scrolling final : public Layout {
         }
         return c.ids.size() - 1;
     }
-    // The window of a column that lies beside this one: the one used last, else the first.
+    // the last used window or the first
     WindowID facing(const Column& c, WindowID from, const View& v) {
         const Box a = m_boxes[from];
         WindowID first = 0;
@@ -488,7 +486,7 @@ class Scrolling final : public Layout {
     }
 
     std::map<int, Tape>     m_tapes;
-    std::map<WindowID, Box> m_boxes; // where each tile is on the endless tape, in screen coordinates
+    std::map<WindowID, Box> m_boxes; // where each tile sits on the tape
 };
 
 } // namespace

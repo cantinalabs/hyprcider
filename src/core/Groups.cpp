@@ -1,6 +1,5 @@
-// Hyprland's window groups: several windows share one tile and are switched like tabs. The layout only
-// knows the window in front; the others lie behind it in exactly the same place, so switching is
-// nothing more than raising one. The tab bar takes a strip off the top of the tile.
+// window groups
+// the layout only knows the front window and the rest sit behind it
 #include "WindowManager.hpp"
 #include <algorithm>
 #include <cmath>
@@ -10,7 +9,7 @@
 namespace hm {
 
 double WindowManager::barHeight() const {
-    // Hyprland's default of 14 has no room for a Mac's text and icons
+    // hyprlands 14 is too small for icons and text
     return m_cfg.getInt("group:groupbar:enabled") ? std::max<double>(26, (double)m_cfg.getInt("group:groupbar:height")) : 0;
 }
 
@@ -25,7 +24,7 @@ std::vector<Window*> WindowManager::fellows(const Window& w) {
     return out;
 }
 
-std::pair<double, double> WindowManager::leastSize(const Window& w) { // the tile has to suit every window in it
+std::pair<double, double> WindowManager::leastSize(const Window& w) { // has to fit every window in it
     double mw = w.minW, mh = w.minH;
     for (auto* o : fellows(w)) { mw = std::max(mw, o->minW); mh = std::max(mh, o->minH); }
     return {mw, mh};
@@ -47,7 +46,7 @@ void WindowManager::setFront(Window& w) {
     it->second.front = w.id;
 }
 
-// Out of its group and out of the layout.
+// out of the group and the layout
 void WindowManager::detach(Window& w) {
     if (!w.group) {
         if (!w.floating) layoutFor(w.workspace)->remove(*this, w);
@@ -64,7 +63,7 @@ void WindowManager::detach(Window& w) {
     w.group  = 0;
     w.behind = false;
     if (g.members.empty()) m_groups.erase(id);
-    else if (g.members.size() == 1 && !g.keep) { // one tab is no stack
+    else if (g.members.size() == 1 && !g.keep) { // one tab isnt a stack
         if (auto* last = window(g.members[0])) { last->group = 0; last->behind = false; }
         m_groups.erase(id);
     }
@@ -77,7 +76,7 @@ void WindowManager::makeGroup(Window& w, bool keep) {
     w.group = id;
 }
 
-// w isn't in any layout or group yet
+// w has to be out of any layout first
 void WindowManager::addToGroup(Window& w, Window& onto) {
     makeGroup(onto, false);
     auto& g = m_groups[onto.group];
@@ -127,7 +126,7 @@ std::string WindowManager::groupDispatch(const std::string& name, const std::str
         long to = (i + (arg.starts_with("b") || arg.starts_with("prev") ? n - 1 : 1)) % n;
         if (name == "movegroupwindow") std::swap(m[(size_t)i], m[(size_t)to]);
         else {
-            if (!arg.empty() && std::isdigit((unsigned char)arg[0])) to = arg == "0" ? n - 1 : std::clamp(std::atol(arg.c_str()), 1L, n) - 1; // counts from 1; 0 is the last
+            if (!arg.empty() && std::isdigit((unsigned char)arg[0])) to = arg == "0" ? n - 1 : std::clamp(std::atol(arg.c_str()), 1L, n) - 1; // starts at 1 and 0 is the last
             if (auto* next = window(m[(size_t)to])) { focus(next); return "ok"; }
         }
     } else if (name == "moveintogroup" || name == "moveintoorcreategroup") {
@@ -150,7 +149,7 @@ std::string WindowManager::groupDispatch(const std::string& name, const std::str
         detach(*w);
         emit("moveoutofgroup", hexAddr(w->id));
         if (rest.empty() || floating) { if (floating) { w->floatBox.x += 30; w->floatBox.y += 30; } else layoutFor(w->workspace)->add(*this, *w, nullptr); }
-        else if (dir) { // to that side of the others
+        else if (dir) { // to that side of the rest
             const Layout::Cursor c{dir == 'l' ? tile.x + 1 : dir == 'r' ? tile.right() - 1 : tile.cx(), dir == 'u' ? tile.y + 1 : dir == 'd' ? tile.bottom() - 1 : tile.cy(), true};
             layoutFor(w->workspace)->add(*this, *w, nullptr, &c);
         } else layoutFor(w->workspace)->add(*this, *w, rest.front()->behind ? window(m_groups[rest.front()->group].front) : rest.front());
@@ -163,7 +162,7 @@ std::string WindowManager::groupDispatch(const std::string& name, const std::str
     return "ok";
 }
 
-// ------------------------------------------------------------------ the bars
+// bars
 Box WindowManager::barBox(const Window& front) const { return {front.target.x, front.target.y - barHeight(), front.target.w, barHeight() - 4}; }
 
 void WindowManager::updateGroups(const AnimationSpec& spec) {
@@ -183,8 +182,8 @@ void WindowManager::updateGroups(const AnimationSpec& spec) {
 
 void WindowManager::showTab(WindowID id) { if (auto* w = window(id)) focus(w); }
 
-// ------------------------------------------------------------------ dragging by the title bar
-// Dropped on a tile: in the middle it joins it as a tab, near the sides it goes beside it.
+// title bar drags
+// the middle stacks and the edges go beside
 WindowManager::Drop WindowManager::dropAt(WindowID id, double x, double y) {
     Window* w = window(id);
     if (!w || !m_cfg.getInt("hyprmac:title_bar_stacking")) return {};
@@ -196,7 +195,7 @@ WindowManager::Drop WindowManager::dropAt(WindowID id, double x, double y) {
         if (x < tile.x || x >= tile.right() || y < tile.y || y >= tile.bottom()) continue;
         const bool own  = i == id || (w->group && t.group == w->group);
         const bool head = y < t.target.y + 36; // its tabs or title bar
-        // floating windows pass over others all the time; for them only the title bar counts
+        // floating windows only stack on a title bar
         if (w->floating) return head && !own ? Drop{Drop::Stack, i, tile} : Drop{};
         const bool   wide = tile.w >= tile.h;
         const double at   = wide ? (x - tile.x) / tile.w : (y - tile.y) / tile.h;
@@ -227,7 +226,7 @@ void WindowManager::titleDrop(WindowID id, const Box& now, double x, double y) {
         detach(*w);
         w->workspace = ws;
         w->monitor   = monitorFor(ws).id;
-        // its place in the layout may just have gone: what is under the cursor counts from the new one
+        // its old spot may be gone so arrange first
         layoutFor(ws)->arrange(*this, ws, areaFor(monitorFor(ws)));
         const Layout::Cursor c{x, y, true};
         layoutFor(ws)->add(*this, *w, nullptr, &c);
@@ -250,7 +249,7 @@ void WindowManager::titleDrop(WindowID id, const Box& now, double x, double y) {
     focus(w);
 }
 
-// A tab pulled out of its bar.
+// tab pulled off the bar
 void WindowManager::tabDrop(WindowID id, double x, double y) {
     Window* w = window(id);
     if (!w || !w->group) return;
@@ -260,8 +259,8 @@ void WindowManager::tabDrop(WindowID id, double x, double y) {
         if (!t.floating && !t.behind && visible(t) && x >= t.target.x && x < t.target.right() && y >= t.target.y - bar && y < t.target.bottom()) d = {Drop::Stack, i, {}};
     }
     const bool same = d.target && window(d.target)->group == w->group;
-    if (same && y < window(d.target)->target.y) return; // let go on the bar again
-    if (d.target && !same && y < window(d.target)->target.y + 36) { // onto another stack or title bar
+    if (same && y < window(d.target)->target.y) return; // dropped back on the bar
+    if (d.target && !same && y < window(d.target)->target.y + 36) { // onto another stack
         detach(*w);
         w->floating = false;
         joinGroup(*w, *window(d.target));

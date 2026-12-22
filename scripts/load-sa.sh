@@ -1,15 +1,10 @@
 #!/bin/sh
-# Loads hyprmac-sa into Dock so animations, hiding and transforms work.
-#
-# Before this works you have to turn SIP partly off yourself. That is your
-# step, from Recovery; this script never changes SIP or boot settings. On
-# Apple Silicon:
-#   csrutil enable --without fs --without debug --without nvram   (in Recovery)
-#   sudo nvram boot-args=-arm64e_preview_abi                       (then reboot)
-#
-# Usage: scripts/load-sa.sh [path/to/hyprmac-sa.dylib]
-# It asks for your password because attaching to Dock needs root.
-# Restarting Dock (killall Dock) or rebooting unloads the payload.
+# loads hyprmac-sa into dock for the live animations
+# needs sip partly off which you have to do yourself from recovery
+# run csrutil enable --without fs --without debug --without nvram
+# then sudo nvram boot-args=-arm64e_preview_abi and reboot
+# takes the dylib path as an optional argument
+# killall Dock unloads it
 set -eu
 
 DYLIB="${1:-$(cd "$(dirname "$0")/.." && pwd)/build/hyprmac-sa.dylib}"

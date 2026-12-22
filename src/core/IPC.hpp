@@ -8,11 +8,8 @@
 
 namespace hm {
 
-// Hyprland's two Unix sockets, at the same paths Hyprland uses:
-//   $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock   requests (hyprctl)
-//   $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock  events, "EVENT>>DATA\n"
-// macOS has no XDG_RUNTIME_DIR, so when it is unset we use /tmp/hypr-runtime-UID
-// (short enough for the 104-byte socket path limit) and our hyprctl does the same.
+// the two hyprland sockets
+// falls back to a short path in tmp since macos has no XDG_RUNTIME_DIR
 class IPCServer {
   public:
     using Handler   = std::function<std::string(const std::string&)>;

@@ -11,7 +11,7 @@ std::string launchAgentsDir() { return [[NSHomeDirectory() stringByAppendingPath
 bool opensAtLogin(const std::string& dir) {
     NSString* me = NSBundle.mainBundle.executablePath.stringByResolvingSymlinksInPath;
     NSArray* runs = [NSDictionary dictionaryWithContentsOfFile:fileIn(dir)][@"ProgramArguments"];
-    return [runs isKindOfClass:NSArray.class] && [runs.firstObject isEqual:me]; // another copy's doesn't count
+    return [runs isKindOfClass:NSArray.class] && [runs.firstObject isEqual:me]; // ignore other copies
 }
 
 bool setOpensAtLogin(bool on, const std::string& dir) {

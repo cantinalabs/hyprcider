@@ -1,21 +1,7 @@
-// hyprmac-sa: a tiny payload loaded into Dock (SIP partly off, see the plan's
-// "Cost of SIP off" section). Dock's WindowServer connection may change any
-// window, which is what Hyprland-style animations need:
-//   - hide a real window while its animation copy (proxy) is shown  (snapshot method)
-//   - scale/translate a live window with a transform, frame by frame (live method)
-// The approach follows yabai's scripting addition (MIT): swap proxies with
-// SLSTransactionOrderWindowGroup + SLSTransactionSetWindowSystemAlpha.
-//
-// Protocol: one text command per connection on /tmp/hyprmac-sa_$USER.socket,
-// one reply line back.
-//   ping                                        -> "pong hyprmac-sa 1"
-//   hide N wid...                               -> "ok"   (system alpha 0)
-//   show N wid...                               -> "ok"   (system alpha 1, transform reset)
-//   swap_in N proxy wid proxy wid...            -> "ok"   (proxy above real, real hidden)
-//   swap_out N proxy wid ...                    -> "ok"
-//   live DURATION_MS NSAMPLES s0 s1 ... N wid fx fy fw fh ...
-//        animates each live window from rect f to its real frame along the sampled curve,
-//        on a display link inside Dock, and replies with FrameStats JSON when done.
+// payload that runs inside dock since dock can change any window
+// same idea as yabais scripting addition mit
+// takes one text command per connection
+// ping hide show swap_in swap_out and live
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
@@ -52,14 +38,13 @@ static double msSince(uint64_t a, uint64_t b) {
     return (double)(b - a) * tb.numer / tb.denom / 1e6;
 }
 
-// WindowServer window transforms map screen space into window space. To draw a
-// window whose real frame is `real` inside rectangle `r` on screen:
+// transforms go from screen to window space
 static CGAffineTransform placeIn(CGRect real, CGRect r) {
     return CGAffineTransformConcat(CGAffineTransformMakeTranslation(-r.origin.x, -r.origin.y),
                                    CGAffineTransformMakeScale(real.size.width / r.size.width, real.size.height / r.size.height));
 }
 
-// ------------------------------------------------------------------ live animation
+// live animation
 struct LiveItem {
     uint32_t wid;
     CGRect   real, from;
@@ -67,7 +52,7 @@ struct LiveItem {
 
 struct LiveAnim {
     std::vector<LiveItem>   items;
-    std::vector<double>     curve; // sampled easing curve
+    std::vector<double>     curve; // sampled curve
     double                  durationMs = 0;
     uint64_t                requested = 0, start = 0, last = 0;
     hm::FrameStats          stats;
@@ -129,7 +114,7 @@ static std::string runLive(std::istringstream& in) {
     }
     if (a->items.empty()) return "error no windows";
 
-    // First frame: put every window at its start rectangle and make it visible again, atomically.
+    // put every window at its start in one go
     CFTypeRef tx = SLSTransactionCreate(cid);
     for (auto& it : a->items) {
         SLSTransactionSetWindowTransform(tx, it.wid, 0, 0, placeIn(it.real, it.from));
@@ -154,7 +139,7 @@ static std::string runLive(std::istringstream& in) {
     CVDisplayLinkStop(link);
     CVDisplayLinkRelease(link);
     if (!a->done) {
-        // never leave a window scaled or hidden
+        // never leave a window scaled
         CFTypeRef fix = SLSTransactionCreate(cid);
         for (auto& it : a->items) {
             SLSTransactionSetWindowTransform(fix, it.wid, 0, 0, placeIn(it.real, it.real));
@@ -167,7 +152,7 @@ static std::string runLive(std::istringstream& in) {
     return a->stats.json();
 }
 
-// ------------------------------------------------------------------ commands
+// commands
 static std::string handle(const std::string& line) {
     std::istringstream in(line);
     std::string        cmd;
@@ -199,11 +184,11 @@ static std::string handle(const std::string& line) {
             uint32_t proxy = 0, wid = 0;
             in >> proxy >> wid;
             if (cmd == "swap_in") {
-                SLSTransactionOrderWindowGroup(tx, proxy, 1, wid); // proxy directly above the real window
+                SLSTransactionOrderWindowGroup(tx, proxy, 1, wid); // proxy above the real window
                 SLSTransactionSetWindowSystemAlpha(tx, wid, 0);
             } else {
                 SLSTransactionSetWindowSystemAlpha(tx, wid, 1.0f);
-                SLSTransactionOrderWindowGroup(tx, proxy, 0, wid); // take the proxy out
+                SLSTransactionOrderWindowGroup(tx, proxy, 0, wid); // remove the proxy
             }
         }
         SLSTransactionCommit(tx, 0);
@@ -226,7 +211,7 @@ static void* serve(void* arg) {
             line.append(buf, n);
             if (line.find('\n') != std::string::npos) break;
         }
-        // each connection gets its own thread so a long "live" animation never blocks hide/show
+        // own thread so live doesnt block the rest
         std::string* req = new std::string(line);
         pthread_t    t;
         struct Job { int c; std::string* req; };

@@ -7,19 +7,15 @@
 
 namespace hm {
 
-// What the settings window changes. It never edits hyprland.lua (that's the user's code): changes go
-// to hyprmac-settings.conf next to it, which Config applies on top of the config, line by line:
-//   general:gaps_in = 8
-//   animation = windowsMove, 1, 4, easeOutQuint
-//   unbind = SUPER, C            movebind = SUPER, V, SUPER SHIFT, V          bind = SUPER, T, exec, kitty
-//   windowrule = float on, match:class ^(com\.apple\.calculator)$
+// changes from the settings window
+// kept in a separate file so we never touch the user config
 class Settings {
   public:
     explicit Settings(std::string path) : m_path(std::move(path)) { load(); }
-    static std::string pathFor(const std::string& configPath); // .../hyprmac-settings.conf
+    static std::string pathFor(const std::string& configPath);
 
     void load();
-    bool save() const; // removes the file when nothing is left in it
+    bool save() const; // deletes the file when its empty
     bool empty() const { return m_lines.empty(); }
     void clear() { m_lines.clear(); }
 
@@ -28,9 +24,9 @@ class Settings {
     void addBind(uint32_t mods, const std::string& key, const std::string& dispatcher, const std::string& arg);
     void removeBind(uint32_t mods, const std::string& key);
     void moveBind(uint32_t mods, const std::string& key, uint32_t newMods, const std::string& newKey);
-    void addAppRule(const std::string& bundleID, const std::string& effect); // "float on", "workspace 2"
+    void addAppRule(const std::string& bundleID, const std::string& effect);
     void removeAppRule(size_t index);
-    std::vector<std::pair<std::string, std::string>> appRules() const;       // bundle ID, effect
+    std::vector<std::pair<std::string, std::string>> appRules() const;       // bundle id and effect
 
     const std::vector<std::pair<std::string, std::string>>& lines() const { return m_lines; }
     static std::vector<std::pair<std::string, std::string>> parse(const std::string& path);
@@ -40,7 +36,7 @@ class Settings {
     std::vector<std::pair<std::string, std::string>> m_lines;
 };
 
-// Plain words for the settings window: "Close window", "Go to workspace 3", "Super + Shift + 3".
+// readable names for binds
 std::string describeAction(const std::string& dispatcher, const std::string& arg);
 std::string shortcutText(uint32_t mods, const std::string& key);
 

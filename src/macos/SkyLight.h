@@ -1,5 +1,5 @@
 #pragma once
-// Private SkyLight / HIServices calls. Signatures match those yabai (MIT) uses.
+// private skylight calls with the signatures from yabai
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 
@@ -28,14 +28,14 @@ CGError      SLSWindowSetShadowProperties(uint32_t wid, CFDictionaryRef options)
 CFTypeRef    SLSTransactionCreate(int cid);
 CGError      SLSTransactionCommit(CFTypeRef transaction, int synchronous);
 CGError      SLSTransactionSetWindowTransform(CFTypeRef transaction, uint32_t wid, int unknown, int unknown2, CGAffineTransform t);
-CFArrayRef   SLSCopyManagedDisplaySpaces(int cid);                               // reading these works with SIP on
+CFArrayRef   SLSCopyManagedDisplaySpaces(int cid);                               // these work with sip on
 CFArrayRef   SLSCopySpacesForWindows(int cid, int selector, CFArrayRef windows);
 CFArrayRef   SLSCopyWindowsWithOptionsAndTags(int cid, uint32_t owner, CFArrayRef spaces, uint32_t options, uint64_t* set_tags, uint64_t* clear_tags);
 AXUIElementRef _AXUIElementCreateWithRemoteToken(CFDataRef token);
 CFArrayRef   SLSHWCaptureWindowList(int cid, uint32_t* window_list, int window_count, uint32_t options);
 }
 
-// screen -> window space transform that draws a window whose real frame is `real` inside `r`
+// transform that draws the window inside r
 inline CGAffineTransform hmPlaceIn(CGRect real, CGRect r) {
     return CGAffineTransformConcat(CGAffineTransformMakeTranslation(-r.origin.x, -r.origin.y),
                                    CGAffineTransformMakeScale(real.size.width / r.size.width, real.size.height / r.size.height));

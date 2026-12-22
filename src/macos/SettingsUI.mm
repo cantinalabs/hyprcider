@@ -16,7 +16,7 @@ using namespace hm;
 
 NSString* ns(const std::string& s) { return [NSString stringWithUTF8String:s.c_str()] ?: @""; }
 
-// Target/action with a block.
+// target action with a block
 @interface HMAction : NSObject
 @property(copy) void (^block)(id);
 - (void)run:(id)sender;
@@ -33,7 +33,7 @@ void onAction(id control, void (^block)(id)) {
     objc_setAssociatedObject(control, &key, a, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-struct ActionChoice { const char* title; const char* dispatcher; const char* arg; const char* ask; }; // ask: what to type, or "app"
+struct ActionChoice { const char* title; const char* dispatcher; const char* arg; const char* ask; }; // what to type or app
 static const ActionChoice ACTIONS[] = {
     {"Open an app…", "exec", "", "app"},
     {"Run a command", "exec", "", "Command"},
@@ -95,7 +95,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 
 - (Config&)cfg { return _wm->config(); }
 
-// Every change: into hyprmac-settings.conf, then the same reload that saving the config triggers.
+// save then reload
 - (void)change:(const std::function<void(Settings&)>&)edit {
     if (_reloading) return;
     Settings s(Settings::pathFor([self cfg].path()));
@@ -126,7 +126,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     [self selectionChanged];
 }
 
-// ---------------------------------------------------------------- building blocks
+// building blocks
 - (NSTextField*)hint:(NSString*)text {
     NSTextField* t = [NSTextField wrappingLabelWithString:text];
     t.font      = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
@@ -157,7 +157,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     [_refreshers addObject:^{ b.state = [me cfg].getInt(opt.c_str()) ? NSControlStateValueOn : NSControlStateValueOff; }];
     return b;
 }
-// choices: value shown, value stored
+// title and value
 - (NSView*)popup:(NSArray<NSArray<NSString*>*>*)choices option:(const char*)option label:(NSString*)label {
     NSPopUpButton* p = [NSPopUpButton new];
     for (NSArray* c in choices) { [p addItemWithTitle:c[0]]; p.lastItem.representedObject = c[1]; }
@@ -171,7 +171,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     }];
     return p;
 }
-// Gaps are text (they can differ per side), a border's width is a plain number.
+// gaps are text and the border is a number
 - (int)points:(const std::string&)option {
     const bool gap = option.find("gaps") != std::string::npos;
     return gap ? (int)[self cfg].getGaps(option.c_str())[0] : (int)[self cfg].getInt(option.c_str());
@@ -190,7 +190,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     __weak HMSettings* me = self;
     void (^store)(id) = ^(NSControl* c) {
         const int v = c.intValue;
-        if (v == [me points:opt]) return; // leaving the field unchanged isn't a change
+        if (v == [me points:opt]) return; // nothing changed
         [me change:[&](Settings& x) { x.set(opt, std::to_string(v)); }];
     };
     onAction(f, store);
@@ -206,7 +206,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     return b;
 }
 
-// ---------------------------------------------------------------- tabs
+// tabs
 - (NSView*)generalTab {
     __weak HMSettings* me = self;
     NSSlider*    mfact = [NSSlider sliderWithValue:55 minValue:10 maxValue:90 target:nil action:nil];
@@ -224,7 +224,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     onAction(login, ^(NSButton* x) { setOpensAtLogin(x.state == NSControlStateValueOn); [me refresh]; });
     [_refreshers addObject:^{ login.state = opensAtLogin() ? NSControlStateValueOn : NSControlStateValueOff; }];
     NSButton* control = (NSButton*)[self check:@"Use Control for copy, paste, undo and other ⌘ shortcuts" option:"hyprmac:control_shortcuts"];
-    [_refreshers addObject:^{ control.enabled = [me cfg].getStr("hyprmac:super_key") != "ctrl"; }]; // Control is Super then, and ⌘ is free
+    [_refreshers addObject:^{ control.enabled = [me cfg].getStr("hyprmac:super_key") != "ctrl"; }]; // ctrl is super so cmd is free
     NSView* none = NSGridCell.emptyContentView;
     return [self form:@[
         @[[self label:@"Startup:"], login],
@@ -246,7 +246,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     ]];
 }
 
-// The shortcut that goes a tab forward ("f") or back ("b"), if there is one.
+// f is next and b is previous
 - (const Bind*)tabBind:(char)way {
     for (auto& b : [self cfg].binds()) {
         const std::string &d = b.luaRef >= 0 ? b.shownDispatcher : b.dispatcher, &a = b.luaRef >= 0 ? b.shownArg : b.arg;
@@ -337,7 +337,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
         ms.stringValue = [NSString stringWithFormat:@"%.0f ms", a.durationMs];
         on.enabled = all;
         curve.enabled = style.enabled = all && a.enabled;
-        time.enabled = curve.enabled && !spring; // a spring takes the time it takes
+        time.enabled = curve.enabled && !spring; // springs have their own duration
         if (style) {
             const std::string kind = splitArgs(a.style, ' ')[0];
             [style selectItemAtIndex:MAX([style indexOfItemWithRepresentedObject:ns(kind.ends_with("vert") ? "slidevert" : kind.find("fade") != std::string::npos ? "fade" : "slide")], 0)];
@@ -416,7 +416,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     w.title              = @"hyprmac Settings";
     w.releasedWhenClosed = NO;
     w.delegate           = self;
-    w.level              = NSFloatingWindowLevel; // tiles raised behind it shouldn't cover it
+    w.level              = NSFloatingWindowLevel; // stay above the tiles
     w.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
     NSTabView* tabs = [NSTabView new];
     for (NSArray* t in @[@[@"General", [self generalTab]], @[@"Stacking", [self stackingTab]], @[@"Animations", [self animationsTab]], @[@"Keybindings", [self bindsTab]], @[@"Apps", [self rulesTab]]]) {
@@ -457,10 +457,10 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     [NSApp activateIgnoringOtherApps:YES];
     [self.window makeKeyAndOrderFront:nil];
 }
-- (void)windowDidBecomeKey:(NSNotification*)n { [self refresh]; } // the config file may have changed meanwhile
+- (void)windowDidBecomeKey:(NSNotification*)n { [self refresh]; } // the config may have changed
 - (void)windowWillClose:(NSNotification*)n { _backend->keyCapture = nullptr; }
 
-// ---------------------------------------------------------------- tables
+// tables
 - (NSInteger)numberOfRowsInTableView:(NSTableView*)t { return t == _binds ? (NSInteger)_shown.size() : (NSInteger)_shownRules.size(); }
 - (NSString*)appName:(const std::string&)bundle {
     NSURL* u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:ns(bundle)];
@@ -489,8 +489,8 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     _ruleRemove.enabled = _rules.selectedRow >= 0;
 }
 
-// ---------------------------------------------------------------- dialogs
-// A button that records the next key pressed. The event tap hands the key over before any bind sees it.
+// dialogs
+// records the next key pressed
 - (NSButton*)recorder:(std::shared_ptr<std::pair<uint32_t, std::string>>)into changed:(void (^)(void))changed {
     MacBackend* be = _backend;
     NSButton*   b  = [self button:@"Click, then press keys" action:^(NSButton* x) {
@@ -518,7 +518,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     v.frame         = NSMakeRect(0, 0, 320, v.fittingSize.height);
     a.accessoryView = v;
 }
-// What a shortcut does now, or "" when it's free.
+// empty when its free
 - (std::string)takenBy:(const std::pair<uint32_t, std::string>&)k {
     for (auto& b : _shown) if (b.mods == k.first && b.key == k.second) return b.luaRef >= 0 ? describeAction(b.shownDispatcher, b.shownArg) : describeAction(b.dispatcher, b.arg);
     return "";
@@ -535,7 +535,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     [self askShortcut:@"Change shortcut" text:[NSString stringWithFormat:@"New shortcut instead of %@:", ns(shortcutText(b.mods, b.key))] now:b
                 store:^(Settings& s, uint32_t mods, const std::string& key) { s.moveBind(b.mods, b.key, mods, key); }];
 }
-// Records a shortcut in a sheet. Whatever had it before gives it up.
+// takes the keys from whatever had them
 - (void)askShortcut:(NSString*)title text:(NSString*)text now:(const Bind&)current store:(void (^)(Settings&, uint32_t, const std::string&))store {
     const Bind b = current;
     auto keys = std::make_shared<std::pair<uint32_t, std::string>>(0, "");
@@ -619,7 +619,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
         std::string value = !c.ask ? c.arg : std::string(c.ask) == "app" ? "" : trim([arg.stringValue UTF8String]);
         if (c.ask && std::string(c.ask) == "app") {
             std::string q;
-            for (char ch : *app) { if (ch == '\'') q += "'\\''"; else q += ch; } // for the shell that runs it
+            for (char ch : *app) { if (ch == '\'') q += "'\\''"; else q += ch; } // quote it for the shell
             value = "open -a '" + q + "'";
         }
         [me change:[&](Settings& s) {
@@ -659,7 +659,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 }
 @end
 
-// ------------------------------------------------------------------ menu bar
+// menu bar
 namespace hm {
 
 static HMSettings*   g_settings;
@@ -679,7 +679,7 @@ void installMenuBarItem(WindowManager& wm, MacBackend& backend) {
     g_settings = [[HMSettings alloc] initWithManager:w backend:b];
     b->ownWindowHasKeys = [] { return (g_settings.window.visible && g_settings.window.keyWindow && NSApp.active) || welcomeHasKeys(); };
 
-    // The app has no menu bar of its own, but text fields still need their shortcuts.
+    // text fields need these shortcuts
     NSMenu* main = [NSMenu new];
     NSMenu* edit = [[NSMenu alloc] initWithTitle:@"Edit"];
     [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
@@ -688,7 +688,7 @@ void installMenuBarItem(WindowManager& wm, MacBackend& backend) {
     [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
     [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
     [edit addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
-    [main addItemWithTitle:@"" action:nil keyEquivalent:@""]; // the first menu is the app's
+    [main addItemWithTitle:@"" action:nil keyEquivalent:@""]; // app menu
     [main itemAtIndex:0].submenu = [NSMenu new];
     [main addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
     NSApp.mainMenu = main;
@@ -704,7 +704,7 @@ void installMenuBarItem(WindowManager& wm, MacBackend& backend) {
     [m addItem:NSMenuItem.separatorItem];
     [m addItem:entry(@"Open Config File", ^(id) {
         NSURL* cfg = [NSURL fileURLWithPath:ns(w->config().path())];
-        // .lua often has no app of its own; TextEdit always works
+        // fall back to textedit
         if (![NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:cfg] || ![NSWorkspace.sharedWorkspace openURL:cfg])
             [NSWorkspace.sharedWorkspace openURLs:@[cfg] withApplicationAtURL:[NSURL fileURLWithPath:@"/System/Applications/TextEdit.app"] configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
     })];

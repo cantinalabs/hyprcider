@@ -1,4 +1,4 @@
-// Hyprland's dispatchers: what binds and `hyprctl dispatch` can ask for.
+// the dispatchers
 #include "Log.hpp"
 #include "WindowManager.hpp"
 #include <algorithm>
@@ -12,7 +12,7 @@ static bool isInt(const std::string& s) {
     return i < s.size() && std::ranges::all_of(s.begin() + (long)i, s.end(), [](unsigned char c) { return std::isdigit(c); });
 }
 
-// on|off|toggle, lock|unlock|toggle, set|unset|toggle
+// on off or toggle
 static bool toggled(const std::string& how, bool now) {
     if (how == "on" || how == "lock" || how == "set" || how == "true" || how == "enable") return true;
     if (how == "off" || how == "unlock" || how == "unset" || how == "false" || how == "disable") return false;
@@ -87,7 +87,7 @@ void WindowManager::showWorkspaceOf(const Window& w) {
     if (!visible(w) || w.behind) windowFocused(w.id);
 }
 
-// The order Hyprland goes through windows in: the one they were opened in, or by when they had the focus.
+// in the order they opened or were focused
 Window* WindowManager::cycle(Window& from, bool prev, std::optional<bool> floating, bool anyVisible, bool byHistory) {
     std::vector<Window*> v;
     for (auto& [id, w] : m_windows) {
@@ -112,7 +112,7 @@ void WindowManager::applyTag(Window& w, const std::string& in) {
 
 void WindowManager::moveInDirection(Window& w, char dir, bool silent) {
     Monitor& m = monitorFor(w.workspace);
-    if (w.floating) { // to the edge of the screen
+    if (w.floating) { // to the screen edge
         const double b = (double)m_cfg.getInt("general:border_size"), top = w.group ? barHeight() : 0;
         if (dir == 'l') w.floatBox.x = m.usable.x + b;
         if (dir == 'r') w.floatBox.x = m.usable.right() - w.floatBox.w - b;
@@ -140,7 +140,7 @@ within:
     Window*    beside  = neighbour(w, dir);
     layoutFor(ws)->moveInDirection(*this, w, beside && beside->workspace == ws ? beside : nullptr, dir, areaFor(m));
     arrange(ws);
-    if (silent && m_focused == id) { // whoever takes the old place gets the focus
+    if (silent && m_focused == id) { // whoever takes its place gets focus
         Window* there = nullptr;
         for (auto* t : tiledOn(ws)) if (t->id != id && t->target.x <= tile.cx() && t->target.right() >= tile.cx() && t->target.y <= tile.cy() && t->target.bottom() >= tile.cy()) there = t;
         if (there) focus(there);
@@ -225,13 +225,13 @@ void WindowManager::toggleSpecial(Monitor& m, int id) {
         else { m_focused = 0; emitActive(); }
         return;
     }
-    for (auto& o : m_monitors) // it can only be open once
+    for (auto& o : m_monitors) // can only be open once
         if (o.id != m.id && o.activeSpecial == id) { o.activeSpecial = 0; emit("activespecial", std::format(",{}", o.name)); }
     if (m.activeSpecial) for (auto& [i, w] : m_windows) if (w.workspace == m.activeSpecial) m_backend.hideWindow(w.id, m);
     m.activeSpecial = id;
     m_workspaceMonitor[id] = m.id;
     m_focusedMonitor = m.id;
-    for (auto& [i, w] : m_windows) if (w.workspace == id) w.isNew = true; // slide/pop in like Hyprland's specialWorkspace
+    for (auto& [i, w] : m_windows) if (w.workspace == id) w.isNew = true; // slide or pop in like hyprland
     arrange(id);
     emit("activespecial", std::format("{},{}", workspaceName(id), m.name));
     emit("activespecialv2", std::format("{},{},{}", id, workspaceName(id), m.name));
@@ -244,7 +244,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
     Window*  f   = m_actOn ? window(m_actOn) : focused();
     if (!mon) return "no monitors";
     auto pick = [&](const std::string& sel) { return sel.empty() ? f : selectWindow(sel); };
-    // "... , WINDOW": the part before the comma, and the window
+    // splits off the window after the comma
     auto withWindow = [&](const std::string& a) -> std::pair<std::string, Window*> {
         const auto c = a.find(',');
         return c == std::string::npos ? std::pair{a, f} : std::pair{trim(a.substr(0, c)), selectWindow(a.substr(c + 1))};
@@ -258,15 +258,15 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
     if (name == "reload") { m_reloadPending = true; return "ok"; }
     if (name == "submap") return setSubmap(arg);
     if (name == "event") { emit("custom", arg); return "ok"; }
-    if (name == "dpms") { // on|off|toggle [monitor]; macOS only knows all displays at once
+    if (name == "dpms") { // macos can only do all displays at once
         m_displaysOn = toggled(words[0], m_displaysOn);
         m_backend.setDisplays(m_displaysOn);
         return "ok";
     }
-    if (name == "forcerendererreload" || name == "global" || name == "toggleswallow" || name == "forceidle") return "ok"; // Wayland matters without a counterpart on a Mac
+    if (name == "forcerendererreload" || name == "global" || name == "toggleswallow" || name == "forceidle") return "ok"; // wayland only stuff
     if (name == "workspaceopt") return "workspaceopt is deprecated";
 
-    // ---- closing
+    // closing
     if (name == "killactive" || name == "closewindow") {
         Window* w = pick(arg);
         if (!w) return noWindow;
@@ -279,7 +279,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         m_backend.signalProcess(w->pid, SIGKILL);
         return "ok";
     }
-    if (name == "signal" || name == "signalwindow") { // signal N | signalwindow WINDOW,N
+    if (name == "signal" || name == "signalwindow") {
         const auto c = arg.rfind(',');
         Window* w = name == "signal" ? f : c == std::string::npos ? nullptr : selectWindow(arg.substr(0, c));
         const std::string n = name == "signal" ? arg : c == std::string::npos ? "" : trim(arg.substr(c + 1));
@@ -289,7 +289,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         return "ok";
     }
 
-    // ---- workspaces
+    // workspaces
     if (name == "workspace") {
         bool special = false;
         const int id = resolveWorkspace(arg, *mon, &special);
@@ -335,7 +335,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         emit("renameworkspace", std::format("{},{}", id, a.size() > 1 ? a[1] : ""));
         return "ok";
     }
-    if (name == "changeworkspaceid") { // ID WORKSPACE, from hyprland.lua
+    if (name == "changeworkspaceid") {
         const auto a  = splitArgs(arg, ' ', 2);
         const int  to = std::atoi(a[0].c_str()), from = a.size() > 1 ? resolveWorkspace(a[1], *mon) : 0;
         const auto known = workspaces();
@@ -373,25 +373,25 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         return "ok";
     }
 
-    // ---- floating, fullscreen, pinned
+    // floating and fullscreen
     if (name == "togglefloating" || name == "setfloating" || name == "settiled") {
         Window* w = pick(arg);
         if (!w) return noWindow;
         setFloating(*w, name == "togglefloating" ? !w->floating : name == "setfloating");
         return "ok";
     }
-    if (name == "mouse") { // from a mouse bind: hl.dsp.window.drag() / resize(), bindm = ..., movewindow / resizewindow
+    if (name == "mouse") { // from a mouse bind
         beginDrag(arg.starts_with("resizewindow"));
         return "ok";
     }
-    if (name == "fullscreen") { // 0 fullscreen, 1 maximized [toggle|set|unset]
+    if (name == "fullscreen") { // 0 fullscreen 1 maximized
         if (!f) return noWindow;
         const int  mode = words[0] == "1" ? 1 : 2;
         const bool want = toggled(words.size() > 1 ? words[1] : "toggle", f->fullscreen == mode);
         setFullscreen(*f, want ? mode : 0, want ? mode : 0);
         return "ok";
     }
-    if (name == "fullscreenstate") { // INTERNAL CLIENT [toggle|set]; -1 leaves that one alone
+    if (name == "fullscreenstate") { // -1 leaves it alone
         if (!f) return noWindow;
         const int in = isInt(words[0]) ? std::clamp(std::atoi(words[0].c_str()), -1, 3) : -1, cl = words.size() > 1 && isInt(words[1]) ? std::clamp(std::atoi(words[1].c_str()), -1, 3) : -1;
         int wantIn = in < 0 ? f->fullscreen : in == 3 ? 2 : in, wantCl = cl < 0 ? f->fullscreenClient : cl;
@@ -400,7 +400,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
             if (cl >= 0) wantCl = 0;
         }
         if (words.size() > 2 && words[2] == "unset") {
-            if (wantIn != f->fullscreen || wantCl != f->fullscreenClient) return "ok"; // it isn't like that
+            if (wantIn != f->fullscreen || wantCl != f->fullscreenClient) return "ok";
             wantIn = wantCl = 0;
         }
         setFullscreen(*f, wantIn, wantCl);
@@ -430,14 +430,14 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         arrange(f->workspace);
         return "ok";
     }
-    if (name == "tagwindow") { // [+|-]TAG [WINDOW]
+    if (name == "tagwindow") {
         Window* w = words.size() > 1 ? selectWindow(words[1]) : f;
         if (!w) return noWindow;
         applyTag(*w, words[0]);
         return "ok";
     }
 
-    // ---- focus
+    // focus
     if (name == "movefocus") {
         const char d = dirOf(arg);
         if (!d) return std::format("Cannot move focus in direction {}, unsupported direction. Supported: l,r,u/t,d/b", arg);
@@ -462,10 +462,10 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         Monitor& m = monitorFor(from->workspace);
         if (Monitor* next = monitorInDirection(m, d)) { focusMonitor(*next); return "ok"; }
         if (m_cfg.getInt("general:no_focus_fallback")) return std::format("Nothing to focus to in direction {}", d);
-        // nothing that way: come back in from the other side
+        // wrap around to the other side
         Box a = m.usable;
         const Box t = tileOf(*from);
-        if (!from->floating) // the scrolling layout reaches past the screen
+        if (!from->floating) // scrolling can reach past the screen
             for (auto* o : tiledOn(from->workspace)) {
                 const Box b = tileOf(*o);
                 const double r = std::max(a.right(), b.right()), d2 = std::max(a.bottom(), b.bottom());
@@ -484,7 +484,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         focus(w, true);
         return "ok";
     }
-    if (name == "cyclenext") { // any of: prev next tiled floating visible hist
+    if (name == "cyclenext") {
         if (!f) { if (Window* w = lastFocusedOn(mon->activeWorkspace)) focus(w, true); return "ok"; }
         std::string flat = arg;
         std::ranges::replace(flat, ',', ' ');
@@ -519,7 +519,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         return "ok";
     }
 
-    // ---- moving
+    // moving
     if (name == "movewindow") {
         std::string a = arg;
         const bool silent = a.ends_with(" silent");
@@ -537,7 +537,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         moveInDirection(*f, d, silent);
         return "ok";
     }
-    if (name == "swapwindow") { // a direction or a window
+    if (name == "swapwindow") { // direction or window
         if (!f) return noWindow;
         const char d = arg.find(':') == std::string::npos && arg.size() <= 5 ? dirOf(arg) : 0;
         Window* o = d ? neighbour(*f, d) : selectWindow(arg.starts_with("window:") ? arg.substr(7) : arg);
@@ -570,7 +570,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         const double refW = exact ? mon->full.w : cur.w, refH = exact ? mon->full.h : cur.h;
         if (move) {
             if (!w->floating) return "ok";
-            // "exact" positions count from the corner of the monitor the way configs mean them
+            // exact positions start at the monitor corner
             w->floatBox.x = exact ? (x.ends_with("%") ? mon->full.x : 0) + parseLen(x, refW) : cur.x + parseLen(x, mon->full.w);
             w->floatBox.y = exact ? (y.ends_with("%") ? mon->full.y : 0) + parseLen(y, refH) : cur.y + parseLen(y, mon->full.h);
         } else {
@@ -582,7 +582,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         arrange(w->workspace);
         return "ok";
     }
-    if (name == "centerwindow") { // 1: within the space bar and Dock leave
+    if (name == "centerwindow") { // 1 keeps clear of the menu bar and dock
         if (!f || !f->floating || f->fullscreen) return "No floating window found";
         const Monitor& m = monitorFor(f->workspace);
         const Box& a = arg == "1" ? m.usable : m.full;
@@ -596,7 +596,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         if (!w) return noWindow;
         if (how == "top") { w->zSerial = ++m_focusSerial; m_backend.raiseWindow(w->id); return "ok"; }
         if (how != "bottom") return "alterzorder: bad position";
-        w->zSerial = 0; // macOS can only raise, so everything else goes up
+        w->zSerial = 0; // macos can only raise so raise everything else
         std::vector<Window*> rest;
         for (auto& [id, o] : m_windows) if (&o != w && shows(o) && o.monitor == w->monitor && o.floating >= w->floating) rest.push_back(&o);
         std::ranges::sort(rest, {}, [](Window* o) { return std::pair(o->floating, o->focusSerial); });
@@ -604,7 +604,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         return "ok";
     }
 
-    // ---- groups
+    // groups
     if (name == "lockgroups") { m_groupsLocked = toggled(arg, m_groupsLocked); emit("lockgroups", m_groupsLocked ? "1" : "0"); return "ok"; }
     if (name == "setignoregrouplock") { m_cfg.keyword("binds:ignore_group_lock", toggled(arg, m_cfg.getInt("binds:ignore_group_lock")) ? "1" : "0"); return "ok"; }
     if (name == "lockactivegroup" || name == "denywindowfromgroup") {
@@ -616,7 +616,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
     }
     if (name == "togglegroup" || name == "changegroupactive" || name == "movegroupwindow" || name == "moveintogroup" || name == "moveintoorcreategroup" || name == "moveoutofgroup")
         return groupDispatch(name, name == "togglegroup" ? "" : arg, name == "togglegroup" || (name == "moveoutofgroup" && arg.size() > 1 && arg != "active") ? pick(arg) : f);
-    if (name == "movewindoworgroup") { // into a group that way, out of its own, or just over
+    if (name == "movewindoworgroup") { // into a group out of one or just over
         const char d = dirOf(arg);
         if (!d) return "movewindoworgroup needs a direction";
         if (!f) return noWindow;
@@ -630,7 +630,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         return dispatch("movewindow", arg);
     }
 
-    // ---- the layout's own
+    // layout
     if (name == "togglesplit") return f ? (layoutFor(f->workspace)->toggleSplit(*this, *f), arrange(f->workspace), "ok") : noWindow;
     if (name == "swapsplit") return f ? (layoutFor(f->workspace)->swapSplit(*this, *f), arrange(f->workspace), "ok") : noWindow;
     if (name == "layoutmsg" || name == "splitratio") {
@@ -640,13 +640,13 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         return r;
     }
 
-    // ---- the cursor
+    // cursor
     if (name == "movecursor") {
         if (words.size() < 2 || !isInt(words[0]) || !isInt(words[1])) return "movecursor needs X Y";
         m_backend.warpCursor(std::atoi(words[0].c_str()), std::atoi(words[1].c_str()));
         return "ok";
     }
-    if (name == "movecursortocorner") { // 0 bottom left, then counterclockwise
+    if (name == "movecursortocorner") { // 0 is bottom left then counterclockwise
         if (!f) return noWindow;
         if (!isInt(arg) || std::atoi(arg.c_str()) < 0 || std::atoi(arg.c_str()) > 3) return "moveCursorToCorner, corner not 0 - 3.";
         const int  c = std::atoi(arg.c_str());
@@ -655,27 +655,27 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         return "ok";
     }
 
-    // ---- keys for other apps
+    // sending keys
     if (name == "pass") {
-        if (arg.empty()) return "ok"; // hl.dsp.no_op()
+        if (arg.empty()) return "ok";
         Window* w = selectWindow(arg);
         if (!w) return "pass: window not found";
         if (m_event.key.empty()) return "pass only works from a bind";
         m_backend.sendKey(m_event.mods, m_event.key, w->id, m_event.state);
         return "ok";
     }
-    if (name == "sendshortcut" || name == "sendkeystate") { // MODS, KEY[, STATE][, WINDOW]
+    if (name == "sendshortcut" || name == "sendkeystate") { // mods key state window
         const bool withState = name == "sendkeystate";
         const auto a = splitArgs(arg, ',', withState ? 4 : 3);
         if (a.size() < (withState ? 3u : 2u) || a[1].empty()) return name + ": invalid args";
         const std::string sel = a.size() > (withState ? 3u : 2u) ? a.back() : "";
         Window* w = sel.empty() ? nullptr : selectWindow(sel);
         if (!sel.empty() && !w) return name + ": window not found";
-        const int state = withState ? (a[2] == "up" ? 0 : 1) : m_event.key.empty() ? 2 : m_event.state; // from a bind it is held as long as the bind's key
+        const int state = withState ? (a[2] == "up" ? 0 : 1) : m_event.key.empty() ? 2 : m_event.state; // held as long as the bind is
         m_backend.sendKey(parseMods(a[0]), normalizeKey(a[1]), w ? w->id : 0, state);
         return "ok";
     }
-    if (name == "setprop") { // WINDOW PROP VALUE [lock]
+    if (name == "setprop") {
         const auto a = splitArgs(arg, ' ', 3);
         Window* w = a.size() < 3 ? nullptr : m_actOn ? f : selectWindow(a[0]);
         if (!w) return a.size() < 3 ? "setprop needs WINDOW PROP VALUE" : noWindow;
@@ -684,7 +684,7 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
     return std::format("Invalid dispatcher {}", name);
 }
 
-// Same workspace or not, group or not: they trade places.
+// swap places even across workspaces
 void WindowManager::swapWindows(Window& a, Window& b) {
     if (a.workspace == b.workspace) { layoutFor(a.workspace)->swap(*this, a, b); arrange(a.workspace); return; }
     const int wa = a.workspace, wb = b.workspace;

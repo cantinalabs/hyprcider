@@ -1,5 +1,4 @@
-// Hyprland's ways of naming a window, a workspace or a monitor in a config, and finding the window
-// that lies in a direction.
+// finds windows workspaces and monitors by selector
 #include "Log.hpp"
 #include "WindowManager.hpp"
 #include <algorithm>
@@ -17,8 +16,7 @@ static bool isNumber(const std::string& s) {
     return i < s.size() && std::ranges::all_of(s.begin() + (long)i, s.end(), [](unsigned char c) { return std::isdigit(c); });
 }
 
-// Hyprland matches with RE2, and always the whole text. (?i) is the one RE2 spelling that configs use
-// and std::regex doesn't know.
+// std regex doesnt know this flag
 bool regexFull(const std::string& pattern, const std::string& text) {
     static std::map<std::string, std::optional<std::regex>> cache;
     auto it = cache.find(pattern);
@@ -66,13 +64,13 @@ bool WindowManager::matchProp(std::string prop, const std::string& val, const Wi
         auto a = splitArgs(val, ' ');
         return (a[0] == "*" || std::atoi(a[0].c_str()) == w.fullscreen) && (a.size() < 2 || a[1] == "*" || std::atoi(a[1].c_str()) == w.fullscreenClient);
     }
-    return false; // content, xdg_tag: Wayland only
+    return false; // wayland only
 }
 
 Window* WindowManager::selectWindow(const std::string& in) {
     const std::string s = trim(in);
     if (s.starts_with("active")) return focused();
-    if (s.starts_with("floating") || s.starts_with("tiled")) { // the first one on this workspace
+    if (s.starts_with("floating") || s.starts_with("tiled")) { // first one on this workspace
         const Window*  f  = focused();
         const Monitor* m  = focusedMonitor();
         const int      ws = f ? f->workspace : m ? m->activeWorkspace : 0;
@@ -95,8 +93,8 @@ Window* WindowManager::selectWindow(const std::string& in) {
     return nullptr;
 }
 
-// ------------------------------------------------------------------ monitors
-char dirOf(const std::string& s) { // Hyprland also knows t and b, and Lua configs spell them out
+// monitors
+char dirOf(const std::string& s) { // t and b work too
     if (s.empty()) return 0;
     switch (s[0]) {
         case 'l': case 'r': case 'u': case 'd': return s[0];
@@ -137,7 +135,7 @@ Monitor* WindowManager::selectMonitor(const std::string& in) {
     return nullptr;
 }
 
-// ------------------------------------------------------------------ workspaces
+// workspaces
 int WindowManager::namedWorkspace(const std::string& name) {
     for (auto& [id, n] : m_names) if (n == name) return id;
     for (auto& [id, n] : m_specialNames) if (id <= NAMED_WORKSPACE_START && n == name) return id;
@@ -147,7 +145,7 @@ int WindowManager::namedWorkspace(const std::string& name) {
     return id;
 }
 
-// 0: there is no such workspace
+// 0 means there isnt one
 int WindowManager::resolveWorkspace(const std::string& in, Monitor& m, bool* isSpecial) {
     const std::string s = trim(in);
     if (isSpecial) *isSpecial = false;
@@ -158,9 +156,9 @@ int WindowManager::resolveWorkspace(const std::string& in, Monitor& m, bool* isS
     }
     if (s.starts_with("name:")) return s.size() > 5 ? namedWorkspace(s.substr(5)) : 0;
     const int cur = m.activeWorkspace;
-    std::set<int> open, foreign; // foreign: showing on, living on or bound to another monitor
+    std::set<int> open, foreign; // belongs to another monitor
     for (auto& ws : workspaces()) if (!ws.special()) { open.insert(ws.id); if (ws.monitor != m.id) foreign.insert(ws.id); }
-    if (s.starts_with("empty")) { // emptym: not one bound to another monitor; emptyn: from here on
+    if (s.starts_with("empty")) { // m skips other monitors and n starts here
         const std::string how = s.substr(5);
         const bool same = how.find('m') != std::string::npos;
         int id = how.find('n') != std::string::npos ? std::max(0, cur) : 0;
@@ -175,7 +173,7 @@ int WindowManager::resolveWorkspace(const std::string& in, Monitor& m, bool* isS
     }
     if (s == "next") return std::max(1, cur + 1);
     const bool relative = s.size() > 2 && (s[1] == '+' || s[1] == '-' || s[1] == '~') && isNumber(s.substr(2));
-    if (relative && (s[0] == 'e' || s[0] == 'm')) { // among the open ones
+    if (relative && (s[0] == 'e' || s[0] == 'm')) { // only open ones
         std::vector<int> v;
         for (int id : open) if (s[0] == 'e' || !foreign.contains(id)) v.push_back(id);
         if (v.empty()) return cur;
@@ -183,7 +181,7 @@ int WindowManager::resolveWorkspace(const std::string& in, Monitor& m, bool* isS
         if (s[1] == '~') return v[(size_t)std::clamp(std::atol(s.c_str() + 2) - 1, 0L, n - 1)];
         return v[(size_t)(((at + std::atol(s.c_str() + 1)) % n + n) % n)];
     }
-    if (relative && s[0] == 'r') { // also ones that don't exist yet, but not another monitor's
+    if (relative && s[0] == 'r') { // also new ones but not on another monitor
         std::vector<int> named;
         for (int id : open) if (id < 0 && !foreign.contains(id)) named.push_back(id);
         auto valid = [&](int id) { return !foreign.contains(id) && !isForeign(id, m); };
@@ -214,8 +212,8 @@ int WindowManager::resolveWorkspace(const std::string& in, Monitor& m, bool* isS
     return 0;
 }
 
-// ------------------------------------------------------------------ directions
-// The tile without its gaps. Neighbouring tiles share an edge.
+// directions
+// tiles with their gaps so neighbours touch
 Box WindowManager::tileOf(const Window& w) {
     if (w.floating || w.fullscreen) return w.target;
     if (auto t = layoutFor(w.workspace)->tile(w.id)) return *t;
@@ -227,7 +225,7 @@ Box WindowManager::tileOf(const Window& w) {
 Window* WindowManager::inDirection(const Box& a, int ws, int monitor, char dir, WindowID ignore, bool floating) {
     const bool history = m_cfg.getInt("binds:focus_preferred_method") == 0, others = m_cfg.getInt("binds:window_direction_monitor_fallback");
     const bool fs = std::ranges::any_of(m_windows, [&](auto& p) { return p.second.workspace == ws && p.second.fullscreen; });
-    Window *best = nullptr, *near = nullptr, *here = nullptr; // here: on the same workspace, which goes first when the scrolling layout reaches past the screen
+    Window *best = nullptr, *near = nullptr, *here = nullptr; // same workspace wins
     double  hereScore = -1;
     double  bestScore = -1, nearScore = 1e18, bestAngle = 7;
     for (auto& [id, w] : m_windows) {
@@ -237,7 +235,7 @@ Window* WindowManager::inDirection(const Box& a, int ws, int monitor, char dir, 
         if (!others && w.monitor != monitor) continue;
         if (w.away && w.workspace != ws) continue;
         const Box b = tileOf(w);
-        if (floating) { // by angle and distance
+        if (floating) { // by angle then distance
             const double dx = b.cx() - a.cx(), dy = b.cy() - a.cy(), dist = std::hypot(dx, dy);
             const double along = dir == 'l' ? -dx : dir == 'r' ? dx : dir == 'u' ? -dy : dy;
             const double angle = dist < 1e-6 ? 0 : std::acos(std::clamp(along / dist, -1.0, 1.0));
@@ -249,13 +247,13 @@ Window* WindowManager::inDirection(const Box& a, int ws, int monitor, char dir, 
         const bool   side   = dir == 'l' || dir == 'r';
         const double gap    = dir == 'l' ? a.x - b.right() : dir == 'r' ? b.x - a.right() : dir == 'u' ? a.y - b.bottom() : b.y - a.bottom();
         const double shared = side ? std::min(a.bottom(), b.bottom()) - std::max(a.y, b.y) : std::min(a.right(), b.right()) - std::max(a.x, b.x);
-        const double slack  = w.monitor == monitor ? 2 : 140; // between monitors lie menu bar and Dock
+        const double slack  = w.monitor == monitor ? 2 : 140; // the menu bar and dock are between monitors
         if (std::abs(gap) <= slack && shared > 0) {
             const double score = history ? (double)w.focusSerial : shared;
             if (!best || score > bestScore) { bestScore = score; best = &w; }
             if (w.workspace == ws && (!here || score > hereScore)) { hereScore = score; here = &w; }
         }
-        // An app that wouldn't shrink lies over its neighbours; then the nearest on that side will do.
+        // oversized windows overlap so take the nearest
         const bool beyond = dir == 'l' ? b.cx() < a.cx() - 1 : dir == 'r' ? b.cx() > a.cx() + 1 : dir == 'u' ? b.cy() < a.cy() - 1 : b.cy() > a.cy() + 1;
         if (!beyond || shared <= 0 || gap < -(side ? a.w : a.h) / 2) continue;
         if (const double score = std::max(gap, 0.0) * 10 - shared; score < nearScore) { nearScore = score; near = &w; }

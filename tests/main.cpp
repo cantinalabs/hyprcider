@@ -1,5 +1,4 @@
-// Portable tests for hyprmac's core. They run on Linux or macOS:
-//   cmake -B build && cmake --build build && (cd tests && ../build/hyprmac_tests)
+// core tests that run on linux and mac
 #include "core/Config.hpp"
 #include "core/Bezier.hpp"
 #include "core/Settings.hpp"
@@ -38,12 +37,12 @@ static void testBezier() {
     Bezier eq{0.23, 1, 0.32, 1}; // easeOutQuint
     CHECK(eq.value(0.0) == 0.0);
     CHECK(eq.value(1.0) == 1.0);
-    CHECK(eq.value(0.2) > 0.6); // fast start
+    CHECK(eq.value(0.2) > 0.6); // starts fast
     double last = 0;
     bool   mono = true;
     for (int i = 1; i <= 100; ++i) { double v = eq.value(i / 100.0); mono &= v >= last - 1e-9; last = v; }
     CHECK(mono);
-    // Hyprland 0.57's example "easy" spring: settles in well under a second and overshoots a little
+    // the easy spring from the example config
     Spring sp{1, 238.1191, 24.21279333};
     auto s = sp.samples(121);
     CHECK(s.front() == 0.0 && s.back() == 1.0);
@@ -64,7 +63,7 @@ static void testConfig() {
     CHECK(c.getStr("general:col.active_border").find("45deg") != std::string::npos);
     CHECK(c.getStr("hyprmac:animation_method") == "live");
 
-    // binds, flags, submaps, descriptions
+    // binds
     int ws = 0, resize = 0;
     bool sawDesc = false, sawMouse = false, sawRepeatLocked = false;
     for (auto& b : c.binds()) {
@@ -74,35 +73,35 @@ static void testConfig() {
         if (b.mouse && b.key == "mouse:272") sawMouse = b.dispatcher == "movewindow";
         if (b.key == "xf86audioraisevolume") sawRepeatLocked = b.repeat && b.locked;
     }
-    CHECK(ws == 5); // 1,2,3, mouse_down, mouse_up
+    CHECK(ws == 5); // numbers and the wheel
     CHECK(resize == 5);
     CHECK(sawDesc);
     CHECK(sawMouse);
     CHECK(sawRepeatLocked);
 
-    // animation tree inheritance
-    auto move = c.animation("windowsMove"); // inherits from "windows"
+    // animation inheritance
+    auto move = c.animation("windowsMove"); // from windows
     NEAR(move.durationMs, 479);
     CHECK(move.curve == "easeOutQuint");
     auto in = c.animation("windowsIn");
     CHECK(in.style == "popin 87%");
-    auto bangle = c.animation("borderangle"); // inherits global
+    auto bangle = c.animation("borderangle"); // from global
     NEAR(bangle.durationMs, 1000);
     CHECK(c.beziers().has("easeOutQuint"));
 
-    // Linux-only execs are skipped, the terminal is not
+    // linux only execs are skipped
     int skipped = 0, kept = 0;
     for (auto& e : c.execs()) (e.skippedBecause.empty() ? kept : skipped)++;
     CHECK(skipped == 5);
     CHECK(kept == 1);
 
-    // rules: modern syntax, v2 syntax
+    // rules in both syntaxes
     CHECK(c.windowRules().size() == 3);
     CHECK(c.windowRules()[0].matches[0].first == "class");
     CHECK(c.windowRules()[0].effects.size() == 2);
     CHECK(c.windowRules()[1].effects[0].second == "2 silent");
 
-    // dynamic keyword, as `hyprctl keyword` sends
+    // like hyprctl keyword
     CHECK(!c.keyword("general:gaps_in", "8"));
     NEAR(c.getGaps("general:gaps_in")[0], 8);
     CHECK(c.keyword("general:not_a_real_option", "1").has_value());
@@ -136,7 +135,7 @@ struct FakeBackend : IBackend {
     void runTimers() { auto t = std::move(timers); timers.clear(); for (auto& f : t) f(); }
 };
 
-// A config written on the spot, next to nothing else.
+// temp config
 struct TempConfig {
     std::filesystem::path dir;
     std::string file;
@@ -174,53 +173,53 @@ static void testDwindle() {
     wm.setMonitors({testMonitor()});
     wm.windowOpened(mk(1, "net.kovidgoyal.kitty"));
     auto& w1 = wm.windows().at(1);
-    // one window: gaps_out 20 + border 2 on every side of the usable area
+    // one window with gaps and border
     CHECK(w1.target == (Box{22, 47, 1876, 1011}));
     CHECK(w1.cls == "kitty");
-    CHECK(be.calls.back().second.style == "popin 87%"); // windowsIn
+    CHECK(be.calls.back().second.style == "popin 87%");
     wm.windowOpened(mk(2, "com.apple.Terminal"));
     auto& a = wm.windows().at(1); auto& b = wm.windows().at(2);
-    // side by side: inner edges get gaps_in 5 + border 2
+    // side by side
     CHECK(a.target.x == 22 && b.target.right() == 1898);
     CHECK(std::abs((b.target.x - a.target.right()) - 14) < 1.01);
     CHECK(a.target.h == b.target.h);
-    // the existing window moved, so that change went out as windowsMove (4.79 ds)
+    // the old window moved
     bool sawMove = false;
     for (auto& [ch, spec] : be.calls) for (auto& x : ch) if (x.id == 1 && std::abs(spec.durationMs - 479) < 1) sawMove = true;
     CHECK(sawMove);
-    // third window splits the focused (2) top/bottom since it is taller than wide
-    wm.windowOpened(mk(3, "org.mozilla.firefox")); // rule: workspace 2 silent
+    // third one splits the focused window
+    wm.windowOpened(mk(3, "org.mozilla.firefox")); // opens on workspace 2
     CHECK(wm.windows().at(3).workspace == 2);
     CHECK(std::ranges::find(be.hidden, 3) != be.hidden.end());
     wm.windowOpened(mk(4, "com.google.Chrome"));
     auto& c4 = wm.windows().at(4); auto& c2 = wm.windows().at(2);
     CHECK(c4.target.x == c2.target.x && c4.target.y > c2.target.y);
-    // togglesplit on 4 makes 2 and 4 side by side again
+    // side by side again
     CHECK(wm.dispatch("togglesplit", "") == "ok");
     CHECK(wm.windows().at(4).target.y == wm.windows().at(2).target.y);
-    // resizeactive grows the focused window
+    // resizeactive
     double before = wm.windows().at(4).target.w;
     wm.dispatch("resizeactive", "100 0");
     CHECK(wm.windows().at(4).target.w > before);
-    // movefocus left goes to window 2 (left neighbour of 4 after togglesplit)
+    // movefocus
     wm.dispatch("movefocus", "l");
     CHECK(wm.focused() && wm.focused()->id == 2);
-    // workspace switch hides 1,2,4 and shows 3
+    // switch workspace
     be.hidden.clear();
     wm.dispatch("workspace", "2");
     CHECK(be.hidden.size() == 3);
     CHECK(wm.focused() && wm.focused()->id == 3);
     CHECK(std::ranges::find(events, std::string("workspace>>2")) != events.end());
     CHECK(std::ranges::find(events, std::string("openwindow>>1,1,kitty,net.kovidgoyal.kitty")) != events.end());
-    // floating rule from windowrule = match:class ^(pavucontrol)$ via the Linux alias of System Settings
+    // float rule by linux class
     wm.windowOpened(mk(5, "com.apple.systempreferences"));
     CHECK(wm.windows().at(5).floating);
     CHECK(wm.windows().at(5).target.w == 800 && wm.windows().at(5).target.h == 600);
-    // close re-tiles
+    // closing retiles
     wm.dispatch("workspace", "1");
     wm.windowClosed(4);
     CHECK(wm.windows().at(2).target.h > 900);
-    // submap binds only fire inside the submap
+    // submap
     CHECK(wm.handleKey(MOD_SUPER | MOD_ALT, "r", true, false));
     CHECK(wm.submap() == "resize");
     CHECK(wm.handleKey(0, "right", true, false));
@@ -238,7 +237,7 @@ static void testMaster() {
     WindowManager wm(c, be);
     wm.setMonitors({testMonitor()});
     wm.windowOpened(mk(1, "a"));
-    wm.windowOpened(mk(2, "b")); // new_status = master: 2 becomes master
+    wm.windowOpened(mk(2, "b")); // 2 becomes master
     wm.windowOpened(mk(4, "c"));
     auto& m = wm.windows().at(4); auto& s1 = wm.windows().at(2); auto& s2 = wm.windows().at(1);
     CHECK(m.target.x == 22);
@@ -251,11 +250,11 @@ static void testMaster() {
     CHECK(std::abs(wm.windows().at(4).target.w - (1920 * 0.7 - 22 - 7)) < 1.01);
 }
 
-// Apps that refuse to go below a size: every window stays on screen, and none overlap while they fit.
+// apps with a minimum size
 struct StubbornBackend : FakeBackend {
     WindowManager* wm = nullptr;
     std::map<WindowID, std::pair<double, double>> mins;
-    std::map<WindowID, Box> late; // the newest report only: MacBackend drops reports about older targets
+    std::map<WindowID, Box> late; // only the newest report
     void applyFrames(const std::vector<FrameChange>& c, const AnimationSpec& s) override {
         FakeBackend::applyFrames(c, s);
         for (auto& x : c) {
@@ -264,7 +263,7 @@ struct StubbornBackend : FakeBackend {
             late[x.id] = b;
         }
     }
-    int settle() { // deliver what the apps did, as the Mac backend does once they stop; returns the rounds it took
+    int settle() { // report real sizes until it settles
         int rounds = 0;
         for (; !late.empty() && rounds < 50; ++rounds) {
             auto now = std::move(late);
@@ -303,18 +302,18 @@ static void testMinimumSizes() {
             for (int i = 1; i <= count; ++i) {
                 be.mins[i] = {500, 300};
                 wm.windowOpened(mk(i, "app"));
-                CHECK(be.settle() < 50); // comes to rest
+                CHECK(be.settle() < 50); // settled
             }
             for (auto& [id, w] : wm.windows()) {
                 CHECK(onScreen(w.target, testMonitor().usable));
                 CHECK(w.target.w >= 500 && w.target.h >= 300);
             }
-            if (count <= 4) CHECK(overlaps(wm) == 0); // four fit easily (3 x 3 is the most that could)
-            for (auto& [i, a] : wm.windows()) for (auto& [j, b] : wm.windows()) // nobody is completely hidden
+            if (count <= 4) CHECK(overlaps(wm) == 0); // four fit
+            for (auto& [i, a] : wm.windows()) for (auto& [j, b] : wm.windows()) // none fully hidden
                 if (i < j) CHECK(std::abs(a.target.x - b.target.x) >= 31 || std::abs(a.target.y - b.target.y) >= 31);
         }
     }
-    // the split line moves instead of the window hanging out: 1200 wide on the right half of 1920
+    // the split moves instead
     Config c("../examples/hyprland.conf");
     c.load();
     StubbornBackend be;
@@ -327,17 +326,17 @@ static void testMinimumSizes() {
     be.settle();
     CHECK(wm.windows().at(2).target.w >= 1200 && wm.windows().at(2).target.right() == 1898);
     CHECK(overlaps(wm) == 0 && wm.windows().at(1).target.y == wm.windows().at(2).target.y);
-    // an app that wants more than the whole screen still starts at its top left corner
+    // bigger than the screen
     be.mins[2] = {2500, 2000};
     wm.dispatch("togglesplit", "");
     wm.windowSettled(2, Box{0, 0, 2500, 2000});
     CHECK(wm.windows().at(2).target.x == 0 && wm.windows().at(2).target.y == 25);
-    // closing it gives the room back
+    // closing gives the room back
     wm.windowClosed(2);
     CHECK(wm.windows().at(1).target == (Box{22, 47, 1876, 1011}));
 }
 
-static void testMouse(const char* path) { // the stock config's SUPER + left/right drag, in both config languages
+static void testMouse(const char* path) { // super drag in both config types
     Config c(path);
     c.load();
     FakeBackend be;
@@ -345,29 +344,29 @@ static void testMouse(const char* path) { // the stock config's SUPER + left/rig
     Monitor second = testMonitor();
     second.id = 1; second.name = "DP-1"; second.full.x = second.usable.x = 1920;
     wm.setMonitors({testMonitor(), second});
-    for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, "app")); // 1 left; 2 top right, 3 bottom right
+    for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, "app")); // 1 left 2 top right 3 bottom right
     auto box = [&](int i) { return wm.windows().at(i).target; };
     const Box left = box(1), tr = box(2), br = box(3);
     CHECK(left.right() < tr.x && tr.bottom() < br.y);
 
-    CHECK(!wm.handleButton(0, 272, true, 300, 300)); // a plain click belongs to the app
+    CHECK(!wm.handleButton(0, 272, true, 300, 300)); // plain click
     CHECK(!wm.handleButton(0, 272, false, 300, 300));
-    CHECK(wm.handleButton(MOD_SUPER, 272, true, 300, 300));  // SUPER+click without moving changes nothing
+    CHECK(wm.handleButton(MOD_SUPER, 272, true, 300, 300));  // no movement no change
     CHECK(wm.handleButton(MOD_SUPER, 272, false, 300, 300));
     CHECK(box(1) == left && !wm.windows().at(1).floating);
 
-    // carry 1 to the lower half of 3: it leaves the layout, follows the cursor, and is tiled there
+    // carry 1 to the lower half of 3
     wm.handleButton(MOD_SUPER, 272, true, 300, 300);
     wm.handleMotion(400, 400);
     CHECK(wm.windows().at(1).floating && box(2).x < 100);
     CHECK(std::abs(box(1).cx() - 400) < 2 && std::abs(box(1).cy() - 400) < 2);
-    CHECK(!be.calls.empty() && !be.calls.back().second.enabled); // sticks to the cursor, no easing
+    CHECK(!be.calls.empty() && !be.calls.back().second.enabled); // no easing
     wm.handleMotion(1500, 900);
     CHECK(wm.handleButton(MOD_SUPER, 272, false, 1500, 900));
     CHECK(!wm.windows().at(1).floating && !wm.dragging());
     CHECK(overlaps(wm) == 0 && box(1).x <= 1500 && box(1).right() >= 1500 && box(1).y <= 900 && box(1).bottom() >= 900);
 
-    // right-drag moves the split line with the cursor
+    // resize with the right button
     int west = 0, east = 0;
     for (int i = 1; i <= 3; ++i) { if (box(i).x < 30 && box(i).right() < 1800) west = i; if (box(i).right() > 1890 && box(i).x > 30) east = i; }
     if (west && east) {
@@ -379,7 +378,7 @@ static void testMouse(const char* path) { // the stock config's SUPER + left/rig
         CHECK(std::abs(box(west).w - (w0 - 100)) < 3);
         CHECK(wm.handleButton(MOD_SUPER, 273, false, gx - 100, gy));
         CHECK(overlaps(wm) == 0);
-        // grabbed at the screen edge, the inner edge moves instead
+        // grabbed at the screen edge
         const double w1 = box(west).w;
         wm.handleButton(MOD_SUPER, 273, true, box(west).x + 5, gy);
         wm.handleMotion(box(west).x + 85, gy);
@@ -393,7 +392,7 @@ static void testMouse(const char* path) { // the stock config's SUPER + left/rig
     wm.handleButton(MOD_SUPER, 272, false, 2500, 500);
     CHECK(wm.windows().at(2).monitor == 1 && wm.windows().at(2).workspace == 2 && box(2).x == 1942);
 
-    // floating: moves freely, resizes from the nearest corner, stays floating
+    // floating
     wm.dispatch("focuswindow", "address:0x3");
     wm.dispatch("togglefloating", "");
     Box f = box(3);
@@ -405,19 +404,18 @@ static void testMouse(const char* path) { // the stock config's SUPER + left/rig
     wm.handleButton(MOD_SUPER, 273, false, f.x + 45, f.y + 25);
     CHECK(std::abs(box(3).x - f.x - 40) < 2 && std::abs(box(3).right() - f.right()) < 2 && std::abs(box(3).h - f.h + 20) < 2);
 
-    // SUPER + scroll goes through workspaces, one step per flick; plain scrolling is the app's
+    // super scroll
     CHECK(!wm.handleScroll(0, true));
     const int before = wm.focusedMonitor()->activeWorkspace;
     wm.dispatch("workspace", "1");
     wm.windowOpened(mk(9, "b"));
     wm.dispatch("movetoworkspacesilent", "7");
     CHECK(wm.handleScroll(MOD_SUPER, true));
-    CHECK(wm.handleScroll(MOD_SUPER, true)); // within scroll_event_delay: taken, not acted on
+    CHECK(wm.handleScroll(MOD_SUPER, true)); // too soon after the last one
     CHECK(wm.focusedMonitor()->activeWorkspace != 1 || before != 1);
 }
 
-// What used to make resizing stop: sizes read back halfway through a drag were taken for minimums
-// and pinned the split, a lost button release left the drag stuck, and the gap couldn't be grabbed.
+// cases where resizing used to stop working
 static void testResizeKeepsWorking() {
     for (const char* layout : {"dwindle", "master"}) {
         Config c("../examples/hyprland.lua");
@@ -438,7 +436,7 @@ static void testResizeKeepsWorking() {
                 const Box a = box(west), b = box(east);
                 wm.handleMotion(x + by * i / 30, y);
                 CHECK(be.calls.back().second.interim);
-                wm.windowSettled(west, a); // a slow app still shows the previous size
+                wm.windowSettled(west, a); // slow app with its old size
                 wm.windowSettled(east, b);
             }
             wm.handleButton(MOD_SUPER, 273, false, x + by, y);
@@ -446,7 +444,7 @@ static void testResizeKeepsWorking() {
             CHECK(std::abs(box(west).w - w0 - by) < 3);
             CHECK(wm.windows().at(1).minW == 0 && wm.windows().at(2).minW == 0);
         }
-        // the release got lost: the next press starts afresh
+        // missed release
         const double x = box(west).right() - 5, w0 = box(west).w;
         wm.handleButton(MOD_SUPER, 273, true, x, 500);
         wm.handleMotion(x - 50, 500);
@@ -454,7 +452,7 @@ static void testResizeKeepsWorking() {
         wm.handleMotion(x - 100, 500);
         wm.handleButton(MOD_SUPER, 273, false, x - 100, 500);
         CHECK(std::abs(box(west).w - (w0 - 100)) < 3 && !wm.dragging());
-        // a minimum that turns out wrong is forgotten
+        // wrong minimum is forgotten
         wm.windowRefused(west, 900, 0);
         CHECK(wm.windows().at(west).minW == 900);
         wm.windowSettled(west, Box{box(west).x, box(west).y, 700, box(west).h});
@@ -462,7 +460,7 @@ static void testResizeKeepsWorking() {
     }
 }
 
-// Tabs: the window that comes to the front takes over the tile. Closing one leaves no hole.
+// native tabs
 static void testNoHoles() {
     for (const char* layout : {"dwindle", "master"}) {
         Config c("../examples/hyprland.lua");
@@ -479,7 +477,7 @@ static void testNoHoles() {
         CHECK(wm.focused() && wm.focused()->id == 33 && wm.focused()->title == "tab");
         wm.retileAll();
         CHECK(wm.windows().at(33).target == t3 && overlaps(wm) == 0);
-        for (int gone : {33, 1, 4, 2}) { // tiles always cover the same area, give or take the gaps
+        for (int gone : {33, 1, 4, 2}) { // no holes
             wm.windowClosed(gone);
             double area = 0;
             for (auto& [id, w] : wm.windows()) area += (w.target.w + 14) * (w.target.h + 14);
@@ -488,7 +486,7 @@ static void testNoHoles() {
     }
 }
 
-// Every macOS Desktop has its own workspaces; windows on one never leave room on another.
+// each desktop has its own workspaces
 static void testDesktops() {
     Config c("../examples/hyprland.lua");
     c.load();
@@ -510,9 +508,9 @@ static void testDesktops() {
     const Box one = box(1), two = box(2);
 
     wm.desktopChanged(0, 200);
-    CHECK(wm.monitors()[0].activeWorkspace == 2 && be.hidden.empty()); // macOS hides Desktop 1's windows itself
+    CHECK(wm.monitors()[0].activeWorkspace == 2 && be.hidden.empty()); // macos hides these
     wm.windowOpened(mk(3, "b"));
-    CHECK(ws(3) == 2 && box(3) == whole); // the whole Desktop, not what 1 and 2 left over
+    CHECK(ws(3) == 2 && box(3) == whole); // the whole desktop
     wm.windowOpened(mk(4, "b"));
     CHECK(overlaps(wm) >= 0 && box(3).w < 1000 && box(1) == one && box(2) == two);
     wm.windowClosed(4);
@@ -523,42 +521,42 @@ static void testDesktops() {
     wm.windowClosed(2);
     CHECK(box(1) == whole);
 
-    // a workspace on another Desktop: macOS takes us there when its window gets focus
+    // workspace on another desktop
     be.focus.clear();
     wm.dispatch("workspace", "2");
     CHECK(wm.monitors()[0].activeWorkspace == 1 && be.focus == std::vector<WindowID>{3} && be.hidden.empty());
     wm.desktopChanged(0, 200);
     CHECK(wm.monitors()[0].activeWorkspace == 2);
-    // windows can't be sent across, and nothing is lost trying
+    // cant send windows across
     wm.dispatch("movetoworkspace", "1");
     CHECK(ws(3) == 2 && be.notes == 1 && box(3) == whole);
-    // several workspaces on one Desktop work as ever, and it remembers which was showing
+    // more than one workspace on a desktop
     wm.dispatch("workspace", "5");
     CHECK(be.hidden == std::vector<WindowID>{3});
     wm.windowOpened(mk(6, "c"));
     CHECK(ws(6) == 5 && box(6) == whole);
     wm.desktopChanged(0, 100);
     CHECK(wm.monitors()[0].activeWorkspace == 1);
-    wm.dispatch("workspace", "2"); // not the one that Desktop showed last
+    wm.dispatch("workspace", "2"); // not the last one shown
     wm.desktopChanged(0, 200);
     CHECK(wm.monitors()[0].activeWorkspace == 2);
 
-    // dragged over in Mission Control
+    // dragged in mission control
     wm.windowOnDesktop(1, 0, 200);
     CHECK(ws(1) == 2 && overlaps(wm) >= 0 && box(3).w < 1000);
-    wm.windowOnDesktop(3, 0, 300); // to one nobody has been to
+    wm.windowOnDesktop(3, 0, 300); // new desktop
     CHECK(ws(3) != 2 && box(1) == whole);
     const int third = ws(3);
     wm.desktopChanged(0, 300);
     CHECK(wm.monitors()[0].activeWorkspace == third && box(3) == whole);
-    // Cmd-Tab to a window on another Desktop: wait for macOS to go there
+    // cmd tab to another desktop
     wm.windowFocused(6);
     CHECK(wm.monitors()[0].activeWorkspace == third);
     wm.desktopChanged(0, 200);
     CHECK(wm.monitors()[0].activeWorkspace == 5);
 }
 
-// Desktops out of sight are laid out in advance: going there moves nothing at all.
+// hidden desktops are laid out early
 static void testDesktopsInAdvance() {
     for (const char* layout : {"dwindle", "master"}) {
         Config c("../examples/hyprland.lua");
@@ -584,18 +582,18 @@ static void testDesktopsInAdvance() {
             if (id > 3) smallest = std::min(smallest, w.target.w * w.target.h);
         }
         CHECK(wm.windows().at(4).workspace != wm.windows().at(1).workspace);
-        if (std::string(layout) == "dwindle") CHECK(smallest > 1876.0 * 1011 / 12); // six share the space, not a spiral
+        if (std::string(layout) == "dwindle") CHECK(smallest > 1876.0 * 1011 / 12); // no spiral
         be.calls.clear();
         for (int round = 0; round < 3; ++round) for (uint64_t d : {200, 100}) wm.desktopChanged(0, d);
         CHECK(be.calls.empty() && be.hidden.empty());
-        // one closes on the Desktop out of sight: the others fill up there and then
+        // close one on a hidden desktop
         wm.windowClosed(5);
         CHECK(!be.calls.empty() && !be.calls.back().second.enabled);
         be.calls.clear();
         wm.desktopChanged(0, 200);
         CHECK(be.calls.empty());
         for (auto& [id, w] : wm.windows()) if (id <= 3) CHECK(w.target == at[id]);
-        // a second workspace over there: it is brought up before macOS gets there
+        // second workspace over there
         wm.dispatch("workspace", "7");
         wm.windowOpened(mk(20, "b"));
         wm.desktopChanged(0, 100);
@@ -609,7 +607,7 @@ static void testDesktopsInAdvance() {
     }
 }
 
-// Stacks: windows dropped on each other share a tile and are switched like tabs.
+// stacks
 static void testStacks() {
     struct BarBackend : FakeBackend {
         std::vector<GroupBar> bars;
@@ -630,7 +628,7 @@ static void testStacks() {
         for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, i == 3 ? "c" : "a"));
         const Box one = win(1).target;
         c.keyword("hyprmac:title_bar_stacking", "0");
-        // switched off: a dropped window just goes back
+        // turned off
         CHECK(wm.dropAt(3, one.cx(), one.cy()).kind == Drop::Back);
         const Box three = win(3).target;
         wm.titleDrop(3, Box{300, 300, three.w, three.h}, one.cx(), one.cy());
@@ -638,13 +636,13 @@ static void testStacks() {
 
         c.keyword("hyprmac:title_bar_stacking", "1");
         CHECK(wm.dropAt(3, one.cx(), one.cy()).kind == Drop::Stack && wm.dropAt(3, one.cx(), one.cy()).target == 1);
-        CHECK(wm.dropAt(3, three.cx(), three.cy()).kind == Drop::Back); // on its own place
+        CHECK(wm.dropAt(3, three.cx(), three.cy()).kind == Drop::Back); // on itself
         wm.titleDrop(3, Box{300, 300, three.w, three.h}, one.cx(), one.cy());
         CHECK(win(3).group && win(3).group == win(1).group && win(1).behind && !win(3).behind);
         CHECK(win(1).target == win(3).target && wm.focused()->id == 3);
         CHECK(be.bars.size() == 1 && be.bars[0].tabs.size() == 2 && be.bars[0].front == 3 && be.bars[0].focused);
-        CHECK(be.bars[0].box.bottom() <= win(3).target.y && be.bars[0].box.y >= 47); // above the windows, on screen
-        // two tiles left, filling the screen
+        CHECK(be.bars[0].box.bottom() <= win(3).target.y && be.bars[0].box.y >= 47); // above the windows
+        // two tiles left
         CHECK(win(2).target.h == 1011 && win(3).target.h + 26 == 1011);
 
         // switching moves nothing
@@ -655,10 +653,10 @@ static void testStacks() {
         CHECK(wm.focused()->id == 3);
         wm.dispatch("changegroupactive", "1");
         CHECK(wm.focused()->id == 1);
-        wm.windowFocused(3); // Cmd-Tab
+        wm.windowFocused(3); // cmd tab
         CHECK(!win(3).behind && be.bars[0].front == 3);
 
-        // the whole stack goes to another workspace and comes along when it's shown
+        // the whole stack moves
         be.hidden.clear();
         wm.dispatch("movetoworkspacesilent", "4");
         CHECK(win(1).workspace == 4 && win(3).workspace == 4 && be.hidden.size() == 2 && win(2).target.w == 1876);
@@ -668,21 +666,21 @@ static void testStacks() {
         CHECK(be.bars.empty() || be.bars[0].outOfSight);
         wm.dispatch("workspace", "4");
 
-        // a new window joins the focused stack; the smallest size is that of the pickiest
+        // new window joins
         wm.dispatch("focuswindow", "address:0x3");
         wm.windowOpened(mk(5, "d"));
         CHECK(win(5).group == win(1).group && be.bars[0].tabs.size() == 3 && be.bars[0].tabs[2].id == 5);
-        // closing the one in front brings up a neighbour
+        // closing the front one
         const Box before = win(5).target;
         wm.windowClosed(5);
         CHECK(wm.focused() && !wm.focused()->behind && wm.focused()->target == before && be.bars[0].tabs.size() == 2);
         wm.windowReplaced(1, 11, "tab", before);
         CHECK(win(11).group && be.bars[0].tabs[0].id == 11);
         wm.windowClosed(11);
-        CHECK(win(3).group == 0 && !win(3).behind && be.bars.empty() && win(3).target.h == 1011); // one window is no stack
+        CHECK(win(3).group == 0 && !win(3).behind && be.bars.empty() && win(3).target.h == 1011); // one window isnt a stack
     }
 
-    // beside, apart again, floating
+    // beside then apart then floating
     Config c("../examples/hyprland.lua");
     c.load();
     c.keyword("hyprmac:title_bar_stacking", "1");
@@ -699,7 +697,7 @@ static void testStacks() {
     wm.titleDrop(3, one, win(1).target.cx(), win(1).target.y + 10);
     wm.titleDrop(2, one, win(3).target.cx(), win(3).target.y - 10); // on the tabs
     CHECK(be.bars.size() == 1 && be.bars[0].tabs.size() == 3);
-    wm.tabDrop(2, be.bars[0].box.cx(), be.bars[0].box.cy()); // let go where it was
+    wm.tabDrop(2, be.bars[0].box.cx(), be.bars[0].box.cy()); // dropped where it was
     CHECK(be.bars[0].tabs.size() == 3);
     wm.tabDrop(2, 900, 700);
     CHECK(win(2).group == 0 && be.bars[0].tabs.size() == 2 && !win(2).behind && win(2).target.w < 1000);
@@ -707,10 +705,10 @@ static void testStacks() {
     wm.dispatch("moveoutofgroup", "");
     CHECK(win(3).group == 0 && win(1).group == 0 && be.bars.empty() && overlaps(wm) == 0);
     wm.dispatch("togglegroup", "");
-    CHECK(win(3).group && be.bars.size() == 1); // a group of one, as in Hyprland
+    CHECK(win(3).group && be.bars.size() == 1); // group of one
     wm.dispatch("togglegroup", "");
     CHECK(!win(3).group && be.bars.empty());
-    auto stack31 = [&] { // 3 goes onto 1, whichever side that is on
+    auto stack31 = [&] { // 3 goes onto 1
         wm.dispatch("focuswindow", "address:0x3");
         const Box a = win(1).target, b = win(3).target;
         const bool beside = std::abs(a.cx() - b.cx()) > std::abs(a.cy() - b.cy());
@@ -727,7 +725,7 @@ static void testStacks() {
     for (auto& [id, w] : wm.windows()) area += (w.target.w + 14) * (w.target.h + 14);
     CHECK(area > 1876.0 * 1011);
 
-    // on several Desktops
+    // more than one desktop
     wm.desktopChanged(0, 100);
     stack31();
     wm.desktopChanged(0, 200);
@@ -738,7 +736,7 @@ static void testStacks() {
     wm.windowOnDesktop(moved, 0, 200);
     CHECK(win(moved).group == 0 && be.bars.empty());
 
-    // hyprctl and hyprland.lua
+    // hyprctl and lua
     Config x("groups.lua");
     for (auto& e : x.load()) { std::fprintf(stderr, "  groups.lua: %s\n", e.c_str()); CHECK(false); }
     BarBackend b2;
@@ -756,13 +754,13 @@ static void testStacks() {
     CHECK(w2.handleKey(MOD_SUPER, "l", true, false));
 }
 
-// First start without a config: Hyprland's own binds, all of them doing something.
+// first start without a config
 static void testDefaultConfig() {
     char dir[] = "/tmp/hyprmac-test-XXXXXX";
     CHECK(mkdtemp(dir));
     const std::string path = std::string(dir) + "/hypr/hyprland.lua";
     CHECK(writeDefaultConfig(path));
-    CHECK(!writeDefaultConfig(path)); // never over an existing file
+    CHECK(!writeDefaultConfig(path)); // never overwrite
     Config c(path), stock("../examples/hyprland.lua");
     CHECK(c.load().empty());
     stock.load();
@@ -774,7 +772,7 @@ static void testDefaultConfig() {
     wm.windowOpened(mk(1, "a"));
     wm.windowOpened(mk(2, "b"));
     const Box tile = wm.windows().at(2).target;
-    CHECK(wm.handleKey(MOD_SUPER, "p", true, false)); // pseudo: keeps the size it opened with
+    CHECK(wm.handleKey(MOD_SUPER, "p", true, false)); // pseudo
     CHECK(wm.windows().at(2).target.w == 800 && wm.windows().at(2).target.h == 600 && std::abs(wm.windows().at(2).target.cx() - tile.cx()) < 1);
     wm.handleKey(MOD_SUPER, "p", true, false);
     CHECK(wm.windows().at(2).target == tile);
@@ -798,16 +796,16 @@ static void testFollowMouse() {
     } be;
     WindowManager wm(c, be);
     wm.setMonitors({testMonitor()});
-    for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, "a")); // 1 left, 2 and 3 right
+    for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, "a")); // 1 left 2 and 3 right
     auto over = [&](int i) { auto& t = wm.windows().at(i).target; wm.handleHover(t.cx(), t.cy()); };
     over(1);
     CHECK(wm.focused()->id == 1);
-    wm.handleHover(15, 500); // the gap: focus stays
+    wm.handleHover(15, 500); // over the gap
     CHECK(wm.focused()->id == 1);
     wm.dispatch("focuswindow", "address:0x2");
-    wm.handleHover(500, 500); // still inside 1: the keyboard's choice stands
+    wm.handleHover(500, 500); // still inside 1
     CHECK(wm.focused()->id == 2);
-    // floating windows stay above the tile that gets focus
+    // floating stays on top
     wm.dispatch("togglefloating", "address:0x2");
     be.raised.clear();
     over(3);
@@ -819,7 +817,7 @@ static void testFollowMouse() {
     CHECK(wm.focused()->id == 1);
 }
 
-// The settings window's file: on top of either config language, never touching the config itself.
+// settings file
 static void testSettings() {
     for (const char* ext : {".lua", ".conf"}) {
         char dir[] = "/tmp/hyprmac-test-XXXXXX";
@@ -833,7 +831,7 @@ static void testSettings() {
         Settings s(Settings::pathFor(path));
         CHECK(s.empty());
         s.set("general:gaps_in", "3");
-        s.set("general:gaps_in", "9"); // replaces, doesn't pile up
+        s.set("general:gaps_in", "9"); // replaces the old value
         s.set("hyprmac:super_key", "option");
         s.setAnimation("windowsMove", true, 2.5, "easeOutQuint", "");
         s.moveBind(MOD_SUPER, "v", MOD_SUPER | MOD_ALT, "v");
@@ -847,14 +845,14 @@ static void testSettings() {
         CHECK(c.getStr("hyprmac:super_key") == "option");
         NEAR(c.animation("windowsMove").durationMs, 250);
         auto find = [&](uint32_t m, const std::string& k) { return std::ranges::find_if(c.binds(), [&](const Bind& b) { return b.mods == m && b.key == k; }); };
-        CHECK(c.binds().size() == binds); // one removed, one added
+        CHECK(c.binds().size() == binds);
         CHECK(find(MOD_SUPER, "v") == c.binds().end() && find(MOD_SUPER, "c") == c.binds().end());
         CHECK(find(MOD_SUPER | MOD_CTRL, "t")->arg == "open -a Notes, \"$HOME\" # x");
         FakeBackend be;
         WindowManager wm(c, be);
         wm.setMonitors({testMonitor()});
         wm.windowOpened(mk(1, "a"));
-        CHECK(wm.handleKey(MOD_SUPER | MOD_ALT, "v", true, false) && wm.windows().at(1).floating); // a moved bind still works
+        CHECK(wm.handleKey(MOD_SUPER | MOD_ALT, "v", true, false) && wm.windows().at(1).floating); // moved bind still works
         wm.windowOpened(mk(2, "com.apple.calculator"));
         wm.windowOpened(mk(3, "com.apple.Notes"));
         CHECK(wm.windows().at(2).floating && wm.windows().at(3).workspace == 4);
@@ -887,14 +885,14 @@ static void testMouseMaster() {
     FakeBackend be;
     WindowManager wm(c, be);
     wm.setMonitors({testMonitor()});
-    for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, "app")); // 3 is master; 2 then 1 on the right
+    for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, "app")); // 3 is master
     auto box = [&](int i) { return wm.windows().at(i).target; };
     const Box m = box(3), up = box(2);
-    wm.handleButton(MOD_SUPER, 273, true, up.x + 5, up.bottom() - 5); // bottom left corner of the upper stack window
+    wm.handleButton(MOD_SUPER, 273, true, up.x + 5, up.bottom() - 5); // bottom left corner
     wm.handleMotion(up.x - 95, up.bottom() + 45);
     wm.handleButton(MOD_SUPER, 273, false, up.x - 95, up.bottom() + 45);
     CHECK(std::abs(box(3).w - (m.w - 100)) < 3 && std::abs(box(2).h - (up.h + 50)) < 3 && overlaps(wm) == 0);
-    wm.handleButton(MOD_SUPER, 272, true, box(1).cx(), box(1).cy()); // drop 1 on the master: it takes its place
+    wm.handleButton(MOD_SUPER, 272, true, box(1).cx(), box(1).cy()); // drop 1 on the master
     wm.handleMotion(300, 300);
     wm.handleButton(MOD_SUPER, 272, false, 300, 300);
     CHECK(box(1).x == 22 && box(3).x > box(1).right() && overlaps(wm) == 0);
@@ -914,18 +912,18 @@ static void testWorkspaceAnimation() {
     c.keyword("animation", "workspacesIn, 1, 3, default, slide");
     c.keyword("animation", "workspacesOut, 1, 3, default, slide");
     const Box home = wm.windows().at(1).target;
-    wm.dispatch("workspace", "2"); // 1 leaves to the left by a monitor's width
+    wm.dispatch("workspace", "2"); // slides out left
     CHECK(be.out.size() == 1 && be.out[0].second.x == home.x - 1920);
     be.calls.clear();
-    wm.dispatch("workspace", "1"); // and comes back in from the left, animated
+    wm.dispatch("workspace", "1"); // and back in
     CHECK(be.calls.size() == 1 && be.calls[0].second.enabled);
     NEAR(be.calls[0].second.durationMs, 300);
     CHECK(be.calls[0].first[0].from.x == home.x - 1920 && be.calls[0].first[0].to == home);
-    // with a monitor alongside, nothing slides across it: a short glide from below instead
+    // glide when there is a monitor next to it
     Monitor second = testMonitor();
     second.id = 1; second.name = "DP-1"; second.full.x = second.usable.x = 1920;
     wm.setMonitors({testMonitor(), second});
-    // hidden windows wait at a corner that doesn't touch the other monitor
+    // corner away from the other monitor
     CHECK(parkedFrame(testMonitor(), wm.monitors(), Box{0, 0, 800, 600}).right() == 1);
     CHECK(parkedFrame(second, wm.monitors(), Box{0, 0, 800, 600}).x == second.full.right() - 1);
     be.out.clear();
@@ -934,7 +932,7 @@ static void testWorkspaceAnimation() {
     be.calls.clear();
     wm.dispatch("workspace", "1");
     CHECK(be.calls[0].first[0].from.x == home.x && be.calls[0].first[0].from.y > home.y);
-    // animations off: placed at once
+    // animations off
     c.keyword("animations:enabled", "0");
     wm.dispatch("workspace", "5");
     be.calls.clear();
@@ -959,13 +957,13 @@ static void testIPC(const char* hyprctlPath) {
     FakeBackend be;
     WindowManager wm(c, be);
     wm.setMonitors({testMonitor()});
-    // tests have no main run loop: run handlers inline (the server thread waits on a future)
+    // no run loop here so run it inline
     IPCServer ipc([&](const std::string& r) { return handleHyprCtl(wm, r, {}); }, [](std::function<void()> f) { f(); });
     wm.onEvent = [&](const std::string& n, const std::string& d) { ipc.broadcast(n, d); };
     CHECK(ipc.start());
     setenv("HYPRLAND_INSTANCE_SIGNATURE", ipc.signature().c_str(), 1);
 
-    // an events listener, like a Waybar module or a shell script with socat
+    // event listener
     int ev = socket(AF_UNIX, SOCK_STREAM, 0);
     sockaddr_un a{}; a.sun_family = AF_UNIX;
     std::strncpy(a.sun_path, (ipc.instanceDir() + "/.socket2.sock").c_str(), sizeof(a.sun_path) - 1);
@@ -1008,7 +1006,7 @@ static void testFrameStats() {
     for (int i = 0; i < 50; ++i) s.intervalsMs.push_back(8.33);
     CHECK(s.dropped() == 0);
     CHECK(s.smooth());
-    s.intervalsMs.push_back(25.0); // two frames missed at 120 Hz
+    s.intervalsMs.push_back(25.0); // two missed frames
     CHECK(s.dropped() == 2);
     s.commitMs.push_back(9.0);
     CHECK(s.dropped() == 3);
@@ -1017,7 +1015,7 @@ static void testFrameStats() {
 }
 
 static void testLua(const char* hyprctlPath) {
-    // Hyprland 0.57's own example hyprland.lua, unchanged
+    // the example config
     Config c("../examples/hyprland.lua");
     auto errs = c.load();
     for (auto& e : errs) std::fprintf(stderr, "  lua config error: %s\n", e.c_str());
@@ -1026,11 +1024,11 @@ static void testLua(const char* hyprctlPath) {
     CHECK(c.getInt("general:border_size") == 2);
     NEAR(c.getGaps("general:gaps_out")[0], 20);
     CHECK(c.getStr("general:col.active_border") == "rgba(33ccffee) rgba(00ff99ee) 45deg");
-    CHECK(c.getStr("decoration:shadow:color") == std::to_string(0xee1a1a1aLL)); // 0x number, as Hyprland reads it
+    CHECK(c.getStr("decoration:shadow:color") == std::to_string(0xee1a1a1aLL)); // hex number
     CHECK(c.getInt("dwindle:preserve_split") == 1);
     CHECK(c.getStr("master:new_status") == "master");
     CHECK(c.beziers().isSpring("easy"));
-    auto win = c.animation("windowsMove"); // windows uses the "easy" spring
+    auto win = c.animation("windowsMove"); // easy spring
     CHECK(win.curve == "easy" && win.durationMs > 200 && win.durationMs < 1500);
     CHECK(c.animation("windowsIn").style == "popin 87%");
     NEAR(c.animation("border").durationMs, 539);
@@ -1041,63 +1039,63 @@ static void testLua(const char* hyprctlPath) {
     wm.setMonitors({testMonitor()});
     wm.windowOpened(mk(1, "net.kovidgoyal.kitty"));
     wm.windowOpened(mk(2, "com.apple.Terminal"));
-    CHECK(wm.handleKey(MOD_SUPER, "q", true, false)); // hl.dsp.exec_cmd(terminal)
+    CHECK(wm.handleKey(MOD_SUPER, "q", true, false));
     CHECK(!be.execs.empty() && be.execs.back() == "kitty");
-    CHECK(wm.handleKey(MOD_SUPER, "2", true, false)); // hl.dsp.focus({ workspace = 2 })
+    CHECK(wm.handleKey(MOD_SUPER, "2", true, false));
     CHECK(wm.focusedMonitor()->activeWorkspace == 2);
     wm.handleKey(MOD_SUPER, "1", true, false);
     double before = wm.windows().at(2).target.y;
-    CHECK(wm.handleKey(MOD_SUPER, "j", true, false)); // hl.dsp.layout("togglesplit")
+    CHECK(wm.handleKey(MOD_SUPER, "j", true, false));
     CHECK(wm.windows().at(2).target.y != before);
-    CHECK(wm.handleKey(MOD_SUPER | MOD_SHIFT, "3", true, false)); // hl.dsp.window.move({ workspace = 3 })
+    CHECK(wm.handleKey(MOD_SUPER | MOD_SHIFT, "3", true, false));
     CHECK(wm.windows().at(2).workspace == 3 && wm.focusedMonitor()->activeWorkspace == 3);
-    CHECK(wm.handleKey(MOD_SUPER, "v", true, false)); // hl.dsp.window.float({ action = "toggle" })
+    CHECK(wm.handleKey(MOD_SUPER, "v", true, false));
     CHECK(wm.windows().at(2).floating);
-    CHECK(wm.handleKey(MOD_SUPER, "s", true, false)); // toggle_special("magic")
+    CHECK(wm.handleKey(MOD_SUPER, "s", true, false));
     CHECK(wm.focusedMonitor()->activeSpecial != 0);
-    // the move-hyprland-run rule floats a window by Linux class
+    // float by linux class
     CHECK(c.windowRules()[2].effects.size() == 2);
 
-    // features beyond the example
+    // more than the example
     Config x("extra.lua");
     auto xe = x.load();
     for (auto& e : xe) std::fprintf(stderr, "  extra.lua error: %s\n", e.c_str());
     CHECK(xe.empty());
     CHECK(x.getInt("decoration:rounding") == 7); // from hl.load
-    CHECK(x.getStr("hyprmac:super_key") == "option"); // the macOS-only block from docs/TESTING.md
+    CHECK(x.getStr("hyprmac:super_key") == "option"); // mac only options
     NEAR(x.getGaps("general:gaps_in")[1], 6);
     FakeBackend be2;
     WindowManager wm2(x, be2);
     wm2.setMonitors({testMonitor()});
     wm2.windowOpened(mk(1, "a"));
     wm2.startup();
-    CHECK(be2.execs.size() == 1 && be2.execs[0] == "kitty --single"); // waybar skipped
+    CHECK(be2.execs.size() == 1 && be2.execs[0] == "kitty --single"); // waybar is skipped
     CHECK(wm2.handleKey(MOD_SUPER | MOD_ALT, "r", true, false));
     CHECK(wm2.submap() == "resize");
     CHECK(wm2.handleKey(0, "right", true, false));
     CHECK(wm2.handleKey(0, "escape", true, false));
     CHECK(wm2.submap().empty());
-    CHECK(wm2.handleKey(MOD_SUPER, "f12", true, false)); // plain Lua function
+    CHECK(wm2.handleKey(MOD_SUPER, "f12", true, false)); // lua function
     CHECK(wm2.focusedMonitor()->activeWorkspace == 4);
-    CHECK(wm2.handleKey(MOD_SUPER, "g", true, false)); // unsupported dispatcher: consumed, harmless
+    CHECK(wm2.handleKey(MOD_SUPER, "g", true, false)); // unsupported but harmless
     CHECK(wm2.handleKey(MOD_SUPER, "h", true, false));
     CHECK(x.evalLua("marked") == "ok");
-    CHECK(wm2.handleKey(MOD_SUPER, "f11", true, false)); // reload from inside a bind
+    CHECK(wm2.handleKey(MOD_SUPER, "f11", true, false)); // reload inside a bind
     CHECK(x.getInt("decoration:rounding") == 7 && !x.binds().empty());
 
-    // hyprctl dispatch with a Lua dispatcher, as on Hyprland 0.57
+    // lua dispatch from hyprctl
     IPCServer ipc([&](const std::string& r) { return handleHyprCtl(wm2, r, {}); }, [](std::function<void()> f) { f(); });
     CHECK(ipc.start());
     setenv("HYPRLAND_INSTANCE_SIGNATURE", ipc.signature().c_str(), 1);
     std::string hc = hyprctlPath;
     CHECK(run(hc + " dispatch 'hl.dsp.focus({ workspace = 6 })'").starts_with("ok"));
     CHECK(wm2.focusedMonitor()->activeWorkspace == 6);
-    CHECK(run(hc + " dispatch workspace 5").starts_with("ok")); // old-style still works
+    CHECK(run(hc + " dispatch workspace 5").starts_with("ok")); // old syntax
     CHECK(wm2.focusedMonitor()->activeWorkspace == 5);
     ipc.stop();
 }
 
-// Two monitors side by side, and a config with no gaps, so that places are easy to say.
+// two monitors and no gaps
 struct Rig {
     TempConfig     file;
     Config         c;
@@ -1126,7 +1124,7 @@ struct Rig {
 
 static void testSelectors() {
     CHECK(regexFull("(?i)firefox", "FireFox"));
-    CHECK(!regexFull("fire", "firefox")); // the whole text, as in Hyprland
+    CHECK(!regexFull("fire", "firefox")); // has to match everything
     CHECK(!regexFull("((", "x"));
     Rig r("", 2);
     r.open(1, "net.kovidgoyal.kitty", "shell");
@@ -1134,7 +1132,7 @@ static void testSelectors() {
     r.open(3, "com.google.Chrome", "Mail");
     CHECK(r.d("focuswindow", "class:^(kitty)$") == "ok" && r.f() == 1);
     CHECK(r.d("focuswindow", "title:.*Firefox") == "ok" && r.f() == 2);
-    CHECK(r.d("focuswindow", "^(kitty)$") == "ok" && r.f() == 1); // class without a prefix
+    CHECK(r.d("focuswindow", "^(kitty)$") == "ok" && r.f() == 1); // plain class
     CHECK(r.d("focuswindow", "address:0x3") == "ok" && r.f() == 3);
     CHECK(r.d("focuswindow", "pid:1002") == "ok" && r.f() == 2);
     CHECK(r.d("focuswindow", "initialtitle:Mail") == "ok" && r.f() == 3);
@@ -1151,10 +1149,10 @@ static void testSelectors() {
     r.d("movetoworkspacesilent", "2,title:Mail");
     auto go = [&](const char* a) { r.d("workspace", a); return r.active(); };
     CHECK(go("1") == 1);
-    CHECK(go("emptynm") == 3); // 2 shows on the other monitor
-    CHECK(go("e+1") == 7);     // 1 2 3 7: 3 has nothing left but is where we are
+    CHECK(go("emptynm") == 3); // 2 is on the other monitor
+    CHECK(go("e+1") == 7);     // 3 is empty but focused
     CHECK(go("m-1") == 1);
-    CHECK(go("r+1") == 3);     // past 2, the other monitor's
+    CHECK(go("r+1") == 3);     // skips the other monitor
     CHECK(go("r-1") == 1);
     CHECK(go("r~2") == 3);
     CHECK(go("+3") == 6);
@@ -1175,27 +1173,27 @@ static void testSelectors() {
 
 static void testMovingAround() {
     Rig r("", 2);
-    r.open(1); r.open(2); r.open(3); // 1 | 2 over 3
+    r.open(1); r.open(2); r.open(3); // 1 left 2 over 3
     r.d("focuswindow", "address:0x2");
     r.d("focuswindow", "address:0x1");
     r.d("movefocus", "r");
-    CHECK(r.f() == 2); // had the focus last
+    CHECK(r.f() == 2); // last focused
     r.d("movefocus", "d");
     CHECK(r.f() == 3);
-    r.d("movefocus", "d"); // around to the top
+    r.d("movefocus", "d"); // wraps around
     CHECK(r.f() == 2);
-    r.d("movefocus", "r"); // nothing there but the other monitor, which is empty
+    r.d("movefocus", "r"); // only an empty monitor there
     CHECK(r.wm.focusedMonitor()->id == 1 && r.f() == 0);
     r.d("movefocus", "l");
     CHECK(r.f() == 2);
     CHECK(r.d("movefocus", "x") != "ok");
-    // movewindow takes the window out and splits the tile it lands on
+    // movewindow
     r.d("focuswindow", "address:0x3");
     r.d("movewindow", "l");
     CHECK(r.w(2).target == (Box{500, 0, 500, 800}));
     CHECK(r.w(3).target.x == 0 && r.w(1).target.x == 0 && r.w(3).target.h == 400);
     r.d("focuswindow", "address:0x2");
-    r.d("movewindow", "r"); // at the edge: to the next monitor
+    r.d("movewindow", "r"); // to the next monitor
     CHECK(r.w(2).workspace == 2 && r.w(2).target == (Box{1000, 0, 1000, 800}));
     CHECK(r.w(1).target.h == 800 && r.w(3).target.h == 800 && r.f() == 2);
     r.d("movewindow", "mon:eDP-1 silent");
@@ -1211,7 +1209,7 @@ static void testMovingAround() {
     r.d("workspace", "5");
     r.d("focusmonitor", "DP-1");
     CHECK(r.d("focusworkspaceoncurrentmonitor", "1") == "ok" && r.active(1) == 1 && r.w(1).target.x >= 1000);
-    // floating windows: moving goes to the edge, exact sizes in percent of the screen
+    // floating
     r.d("focuswindow", "address:0x1");
     r.d("setfloating");
     CHECK(r.d("resizeactive", "exact 50% 50%") == "ok" && r.w(1).target.w == 500 && r.w(1).target.h == 400);
@@ -1258,7 +1256,7 @@ static void testCycling() {
     CHECK(r.f() == 4);
     r.d("focuswindow", "address:0x1");
     r.d("focuswindow", "address:0x2");
-    r.d("cyclenext", "hist"); // the one before
+    r.d("cyclenext", "hist"); // the previous one
     CHECK(r.f() == 1);
     const Box a = r.w(1).target;
     r.d("swapnext");
@@ -1296,7 +1294,7 @@ unbind = $mod, code:99
     auto down = [&](uint32_t m, const char* k) { return r.wm.handleKey(m, k, true, false); };
     auto up   = [&](uint32_t m, const char* k) { return r.wm.handleKey(m, k, false, false); };
     auto last = [&] { return r.be.execs.empty() ? std::string() : r.be.execs.back(); };
-    // a tap on SUPER opens the launcher, SUPER+Q doesn't. macOS counts the modifier in while it goes down.
+    // tap on super
     down(MOD_SUPER, "super_l"); up(0, "super_l");
     CHECK(last() == "launcher");
     r.be.execs.clear();
@@ -1305,7 +1303,7 @@ unbind = $mod, code:99
     r.be.execs.clear();
     down(MOD_SUPER, "super_l"); CHECK(!down(MOD_SUPER, "c")); CHECK(!up(MOD_SUPER, "c")); up(0, "super_l");
     CHECK(r.be.execs.empty());
-    CHECK(r.wm.handleKey(0, "q", true, false, "a") && last() == "by-code"); // a French keyboard's Q sits where a US one has A
+    CHECK(r.wm.handleKey(0, "q", true, false, "a") && last() == "by-code"); // french layout
     up(0, "q");
     // long press
     r.be.execs.clear();
@@ -1335,9 +1333,9 @@ unbind = $mod, code:99
     down(MOD_SUPER, "o");
     CHECK(r.wm.submap() == "once");
     down(0, "x");
-    CHECK(last() == "x" && r.wm.submap().empty()); // submap = once, reset
+    CHECK(last() == "x" && r.wm.submap().empty()); // one shot submap
     CHECK(r.d("submap", "nowhere") != "ok");
-    // keys for another app: both the press and the release, whatever the modifiers do meanwhile
+    // keys for another app
     down(MOD_SUPER, "p"); up(0, "p");
     CHECK((r.be.sent == std::vector<std::string>{"64+p>1:1", "64+p>1:0"}));
     down(MOD_SUPER, "v"); up(MOD_SUPER, "v");
@@ -1382,13 +1380,13 @@ exec-shutdown = bye
 )", 2);
     for (auto& e : r.c.errors()) std::fprintf(stderr, "  %s\n", e.c_str());
     CHECK(r.c.errors().empty());
-    CHECK(r.active(1) == 1 && r.active(0) == 2); // 1 belongs to the other monitor
+    CHECK(r.active(1) == 1 && r.active(0) == 2); // on the other monitor
     CHECK(r.wm.workspaceName(5) == "mail");
     auto ws = r.wm.workspaces();
     CHECK(std::ranges::any_of(ws, [](auto& w) { return w.id == 5 && w.monitor == 1; }));
     r.d("focusmonitor", "eDP-1");
     r.open(1, "one");
-    CHECK(r.w(1).target == (Box{30, 70, 840, 700})); // w[t1], within what addreserved leaves
+    CHECK(r.w(1).target == (Box{30, 70, 840, 700})); // with reserved space
     r.open(2, "two");
     CHECK(r.w(1).target.x == 0 && r.w(1).target.y == 40);
     r.open(3, "calc");
@@ -1411,7 +1409,7 @@ exec-shutdown = bye
     CHECK(r.w(9).target.x == 12 && std::abs(r.w(10).target.x - r.w(9).target.right() - 12) < 1.01);
     r.d("workspace", "4");
     CHECK(r.be.execs.back() == "kitty --title a,b");
-    r.d("workspace", "5"); // bound elsewhere: opens there
+    r.d("workspace", "5"); // opens on its own monitor
     CHECK(r.active(1) == 5 && r.active(0) == 4 && r.wm.focusedMonitor()->id == 1);
     r.d("focusmonitor", "eDP-1");
     r.open(11, "boss"); r.open(12, "worker"); r.open(13, "loner");
@@ -1435,22 +1433,22 @@ static void testScrolling() {
     Rig r("general:layout = scrolling\nworkspace = 3, layout:master, layoutopt:orientation:right\nworkspace = 4, layoutopt:direction:down\nwindowrule = scrolling_width 0.8, match:class wide\n");
     CHECK(r.c.errors().empty());
     r.open(1);
-    CHECK(at(r.w(1), 0, 0, 1000, 800)); // alone it has the whole screen
+    CHECK(at(r.w(1), 0, 0, 1000, 800)); // full screen when alone
     r.open(2);
     CHECK(at(r.w(1), 0, 0, 500, 800) && at(r.w(2), 500, 0, 500, 800));
     r.open(3);
     CHECK(at(r.w(2), 0, 0, 500, 800) && at(r.w(3), 500, 0, 500, 800) && r.w(1).away);
-    CHECK(r.w(1).target.right() <= 2); // just past the edge, not over there somewhere
+    CHECK(r.w(1).target.right() <= 2); // just past the edge
     r.d("movefocus", "l");
-    CHECK(r.f() == 2 && r.w(1).away); // still in view: nothing moves
+    CHECK(r.f() == 2 && r.w(1).away); // still in view
     r.d("movefocus", "l");
     CHECK(r.f() == 1 && at(r.w(1), 0, 0, 500, 800) && r.w(3).away && !r.w(1).away);
-    r.d("movefocus", "l"); // round to the other end
+    r.d("movefocus", "l"); // wraps around
     CHECK(r.f() == 3 && at(r.w(3), 500, 0, 500, 800));
     CHECK(r.d("layoutmsg", "focus r") == "ok" && r.f() == 1);
     CHECK(r.d("layoutmsg", "colresize +conf") == "ok" && at(r.w(1), 0, 0, 667, 800));
     CHECK(r.d("layoutmsg", "colresize 0.5") == "ok" && at(r.w(1), 0, 0, 500, 800));
-    // into the next column, and out again
+    // into the next column and out
     r.be.cursor = {100, 700};
     r.d("movewindow", "r");
     CHECK(at(r.w(2), 0, 0, 500, 400) && at(r.w(1), 0, 400, 500, 400) && at(r.w(3), 500, 0, 500, 800));
@@ -1465,35 +1463,35 @@ static void testScrolling() {
     CHECK(r.d("layoutmsg", "expel") == "ok");
     CHECK(r.d("layoutmsg", "nonsense") != "ok");
     r.d("layoutmsg", "colresize all 0.5");
-    // closing makes the others close up
+    // closing
     r.wm.windowClosed(3);
     CHECK(!r.w(1).away && !r.w(2).away);
     r.open(9, "wide");
     CHECK(std::abs(r.w(9).target.w - 800) < 2 && r.w(9).target.right() <= 1001);
-    // an app that won't get small gets a wider column rather than overlapping
+    // minimum size gets a wider column
     r.wm.windowClosed(9);
     r.d("focuswindow", "address:0x1");
     r.wm.windowRefused(1, 700, 0);
     CHECK(std::abs(r.w(1).target.w - 700) < 2 && (r.w(2).away || r.w(2).target.x >= r.w(1).target.right() - 1 || r.w(2).target.right() <= r.w(1).target.x + 1));
 
-    // each workspace has its layout
+    // layout per workspace
     r.d("workspace", "3");
     r.open(11); r.open(12);
     CHECK(at(r.w(11), 450, 0, 550, 800) && at(r.w(12), 0, 0, 450, 800));
     r.d("workspace", "4");
     r.open(21); r.open(22); r.open(23);
     CHECK(at(r.w(22), 0, 0, 1000, 400) && at(r.w(23), 0, 400, 1000, 400) && r.w(21).away);
-    // changing the layout takes the windows along
+    // switching layouts
     r.c.keyword("general:layout", "dwindle");
     r.wm.retileAll();
     CHECK(!r.w(21).away && r.w(21).target.w * r.w(21).target.h + r.w(22).target.w * r.w(22).target.h + r.w(23).target.w * r.w(23).target.h > 799000);
 
-    // with a monitor beside this one a column that reaches over the edge is cut off there
+    // cut off next to a monitor
     Rig two("general:layout = scrolling\nscrolling:column_width = 0.6\n", 2);
     two.open(1); two.open(2);
-    CHECK(at(two.w(2), 400, 0, 600, 800) && at(two.w(1), -200, 0, 600, 800)); // nothing on the left: it may hang out
+    CHECK(at(two.w(2), 400, 0, 600, 800) && at(two.w(1), -200, 0, 600, 800)); // nothing on the left
     two.d("focuswindow", "address:0x1");
-    CHECK(at(two.w(1), 0, 0, 600, 800) && at(two.w(2), 600, 0, 400, 800)); // the other monitor is on the right
+    CHECK(at(two.w(1), 0, 0, 600, 800) && at(two.w(2), 600, 0, 400, 800)); // monitor on the right
     two.open(3); two.d("focuswindow", "address:0x1");
     for (WindowID id : {1, 2, 3}) CHECK(two.w(id).away || two.w(id).target.right() <= 1001);
     CHECK(two.w(2).away || two.w(3).away);
@@ -1537,7 +1535,7 @@ static void testLayoutMessages() {
     CHECK(at(s.w(2), 0, 0, 1000, 400));
     Rig a("layout:single_window_aspect_ratio = 1 1\n");
     a.open(1);
-    CHECK(at(a.w(1), 100, 0, 800, 800) || a.w(1).target.w == 1000); // 10% on each side is just the tolerance
+    CHECK(at(a.w(1), 100, 0, 800, 800) || a.w(1).target.w == 1000);
     a.c.keyword("layout:single_window_aspect_ratio", "3 4");
     a.wm.retileAll();
     CHECK(at(a.w(1), 200, 0, 600, 800));
@@ -1559,13 +1557,13 @@ static void testLayoutMessages() {
     CHECK(m.d("layoutmsg", "orientationcenter") == "ok" && at(m.w(1), 250, 0, 500, 800));
     int left = 0, right = 0;
     for (WindowID i : {2, 3, 4}) (m.w(i).target.x < 1 ? left : right)++;
-    CHECK(left == 2 && right == 1); // the left side is first
+    CHECK(left == 2 && right == 1); // left first
     CHECK(m.d("layoutmsg", "orientationcycle left top") == "ok" && m.w(1).target.x < 1);
     m.d("focuswindow", "address:0x1");
     m.d("layoutmsg", "orientationleft");
     CHECK(m.d("layoutmsg", "rollnext") == "ok" && m.w(m.f()).target.w == 500 && m.f() != 1);
     CHECK(m.d("layoutmsg", "rollprev") == "ok" && m.f() == 1);
-    // closing gives the focus to whoever fills the space
+    // focus after closing
     m.wm.windowClosed(1);
     CHECK(m.f() && m.w(m.f()).target.x < 1);
 }
@@ -1591,7 +1589,7 @@ static void testBorders() {
     CHECK(line(4)->color.colors == std::vector<uint32_t>{0xff020202});
     r.d("focuswindow", "address:0x1");
     r.d("fullscreen", "0");
-    CHECK(!line(1)); // as in Hyprland, none when it fills the screen
+    CHECK(!line(1)); // no border when alone
     r.d("fullscreen", "0");
     r.d("togglegroup");
     CHECK(line(1)->color.colors == std::vector<uint32_t>{0xffaaaaaa});
@@ -1599,7 +1597,7 @@ static void testBorders() {
     r.d("movetoworkspacesilent", "5");
     CHECK(!line(1));
     r.d("workspace", "5");
-    CHECK(r.be.borders.empty()); // this workspace has none, and the others are out of sight
+    CHECK(r.be.borders.empty()); // nothing here
     r.d("workspace", "1");
     r.wm.windowClosed(2);
     CHECK(!line(2) && line(4));
@@ -1608,7 +1606,7 @@ static void testBorders() {
     CHECK(r.be.borders.empty());
 }
 
-// hyprland.lua's objects, queries, events, timers and dispatchers
+// the lua api
 static void testLuaApi() {
     const std::string head = "hl.config({ general = { gaps_in = 0, gaps_out = 0, border_size = 0 }, animations = { enabled = false }, dwindle = { force_split = 2 } })\n";
     Rig r(head + R"(
@@ -1672,7 +1670,7 @@ rule = hl.window_rule({ match = { class = "gamma" }, float = true, enabled = fal
     r.be.cursor = {1200, 40};
     CHECK(is("hl.get_cursor_pos().x == 1200 and hl.get_monitor_at_cursor().name == 'DP-1'"));
 
-    // dispatchers, by selector and by object
+    // dispatchers
     CHECK(lua("hl.dispatch(hl.dsp.window.float({ window = hl.get_window('class:alpha'), action = 'on' }))"));
     CHECK(r.w(1).floating && !r.w(3).floating && r.f() == 3);
     CHECK(lua("hl.dispatch(hl.dsp.window.move({ window = 'class:alpha', x = 50, y = 60 }))"));
@@ -1719,7 +1717,7 @@ rule = hl.window_rule({ match = { class = "gamma" }, float = true, enabled = fal
     r.be.runTimers();
     CHECK(has("ws 4") && has("gone 4"));
 
-    // rules and binds that can be switched
+    // rules and binds
     CHECK(is("not rule:is_enabled()"));
     CHECK(lua("rule:set_enabled(true)") && is("rule:is_enabled()"));
     r.open(4, "gamma");
@@ -1743,7 +1741,7 @@ rule = hl.window_rule({ match = { class = "gamma" }, float = true, enabled = fal
     r.be.runTimers();
     CHECK(has("key 24 1"));
     const auto start = std::chrono::steady_clock::now();
-    CHECK(r.wm.handleKey(MOD_SUPER, "u", true, false)); // an endless loop is cut short
+    CHECK(r.wm.handleKey(MOD_SUPER, "u", true, false)); // endless loop
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
 
     // notifications
@@ -1752,14 +1750,14 @@ rule = hl.window_rule({ match = { class = "gamma" }, float = true, enabled = fal
     CHECK(lua("n:set_text('bye')") && r.be.notes.back().ends_with("bye"));
     CHECK(lua("n:dismiss()") && r.be.notes.back().empty() && is("not n:is_alive() and n:get_text() == nil"));
 
-    // a window that went: handlers still see what it was, others see nothing
+    // closed window
     CHECK(lua("old = hl.get_window('class:gamma')"));
     r.wm.windowClosed(3);
     r.wm.windowClosed(4);
     r.be.runTimers();
     CHECK(has("close gamma false") && is("old.class == nil and tostring(old) == 'HL.Window(expired)'"));
 
-    // a reload starts afresh: old timers and handlers are dead, and it happens once Lua has returned
+    // reload
     CHECK(lua("tick:set_enabled(true); marker = 1"));
     CHECK(lua("hl.dispatch(hl.dsp.reload_config())"));
     r.wm.flushPending();
@@ -1767,7 +1765,7 @@ rule = hl.window_rule({ match = { class = "gamma" }, float = true, enabled = fal
     r.be.runTimers();
     CHECK(is("ticks == 1"));
 
-    // mistakes are noted with their line, and the rest of the file still counts
+    // mistakes
     Rig bad("hl.bind('SUPER + A', nil)\nhl.on('window.nope', function() end)\nhl.dsp.window.move({ direction = 'sideways' })\nhl.bind('SUPER + B', hl.dsp.focus({ direction = 'left' }), { click = true, drag = true })\nhl.bind('SUPER + C', hl.dsp.no_op())\n", 1, "hyprland.lua");
     CHECK(bad.c.errors().size() == 4 && bad.c.binds().size() == 1);
     CHECK(bad.c.errors()[0].find(":1:") != std::string::npos && bad.c.errors()[2].find(":3:") != std::string::npos);
@@ -1795,7 +1793,7 @@ hl.bind("SUPER + G", function() hl.config({ general = { gaps_out = 50 } }) end)
 static void testControlShortcuts() {
     using enum ControlKey;
     for (const char* k : {"c", "v", "x", "z", "a", "1", "comma", "minus"}) CHECK(controlShortcut(k, false, "com.apple.Safari") == Command);
-    CHECK(controlShortcut("z", true, "com.apple.Safari") == Command); // redo keeps its Shift
+    CHECK(controlShortcut("z", true, "com.apple.Safari") == Command); // redo keeps shift
     for (const char* k : {"tab", "space", "left", "return", "f3", "escape"}) CHECK(controlShortcut(k, false, "com.apple.Safari") == Leave);
     CHECK(controlShortcut("c", false, "com.apple.Terminal") == Leave);
     CHECK(controlShortcut("c", true, "com.apple.Terminal") == CommandWithoutShift);
@@ -1816,10 +1814,10 @@ static void testExec() {
     Rig r("exec-once = [float; size 300 200] calc\nexec-once = [float] waybar\nworkspace = 5, on-created-empty:[float] pad\n"
           "bind = , XF86AudioMute, exec, wpctl set-mute X toggle\nbind = SUPER, XF86AudioMute, exec, wpctl set-mute Y toggle\nbind = , XF86AudioNext, exec, kitty\n");
     r.wm.startup();
-    CHECK(r.be.execs.size() == 1 && r.be.execs[0] == "calc"); // waybar is Linux's, rules or not
+    CHECK(r.be.execs.size() == 1 && r.be.execs[0] == "calc"); // still skipped
     r.open(1, "other");
     r.open(2, "calc");
-    r.open(3, "calc"); // the rules were for the first
+    r.open(3, "calc"); // only the first window
     CHECK(!r.w(1).floating && r.w(2).floating && !r.w(3).floating);
     CHECK(r.w(2).floatBox.w == 300 && r.w(2).floatBox.h == 200);
     CHECK(r.d("exec", "[workspace 3 silent; no_anim on; tag +mine] term") == "ok");
@@ -1829,8 +1827,8 @@ static void testExec() {
     r.open(5, "pad");
     CHECK(r.be.execs.back() == "pad" && r.w(5).workspace == 5 && r.w(5).floating);
     CHECK(r.d("execr", "[float] x") == "ok" && r.be.execs.back() == "[float] x");
-    CHECK(r.wm.mediaKeyIsSystems(0, "xf86audiomute"));            // macOS does the same
-    CHECK(!r.wm.mediaKeyIsSystems(MOD_SUPER, "xf86audiomute"));   // not with SUPER
+    CHECK(r.wm.mediaKeyIsSystems(0, "xf86audiomute"));            // macos does this
+    CHECK(!r.wm.mediaKeyIsSystems(MOD_SUPER, "xf86audiomute"));   // not with super
     CHECK(!r.wm.mediaKeyIsSystems(0, "xf86audionext"));           // bound to something else
     CHECK(r.wm.mediaKeyIsSystems(0, "xf86audioraisevolume"));     // not bound
 
@@ -1877,7 +1875,7 @@ static void testHyprctl() {
     const auto& f = r.w(1).frame;
     CHECK(r.wm.handleButton(0, 272, true, r.w(1).target.cx(), r.w(1).target.cy()) && r.be.signals.size() == 1 && r.be.signals[0].first >= 1001 && f.w > 0);
     r.wm.handleButton(0, 272, false, 0, 0);
-    CHECK(!r.wm.handleButton(0, 272, true, 10, 10) && r.be.signals.size() == 1); // just the one
+    CHECK(!r.wm.handleButton(0, 272, true, 10, 10) && r.be.signals.size() == 1); // just one
 
     Rig l("hl.config({ general = { gaps_in = 5 } })", 1, "hyprland.lua");
     auto ql = [&](const std::string& c) { return handleHyprCtl(l.wm, c, {}); };
@@ -1912,7 +1910,7 @@ int main(int argc, char** argv) {
     testDefaultConfig();
     testSettings();
     testWorkspaceAnimation();
-    if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
+    if (argc > 1) testIPC(argv[1]); // path to hyprctl
     if (argc > 1) testLuaApi();
     testChangesWhileRunning();
     testControlShortcuts();

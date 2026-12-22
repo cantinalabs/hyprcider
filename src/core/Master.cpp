@@ -1,5 +1,4 @@
-// Master: Hyprland's second layout. Masters take mfact of the screen on one
-// side; the other windows stack on the rest.
+// master layout
 #include "Layout.hpp"
 #include "WindowManager.hpp"
 #include <algorithm>
@@ -11,12 +10,12 @@ namespace hm {
 namespace {
 
 struct WsState {
-    std::vector<WindowID> order;   // masters first, in order
+    std::vector<WindowID> order;   // masters first
     int                   masters = 1;
-    double                mfact   = -1; // -1: use master:mfact
-    std::string           orientation;  // empty: use master:orientation
-    WindowID              before = 0;   // layoutmsg focusmaster previous
-    std::map<WindowID, double> weight;  // share of its column, once resized with the mouse
+    double                mfact   = -1; // -1 uses the config
+    std::string           orientation;  // empty uses the config
+    WindowID              before = 0;   // for focusmaster previous
+    std::map<WindowID, double> weight;  // share of its column
 };
 
 const char* const ORIENTS[] = {"left", "top", "right", "bottom", "center"};
@@ -26,7 +25,7 @@ class Master final : public Layout {
         const std::string o = s.orientation.empty() ? wm.layoutOption(ws, "orientation", "master:orientation") : s.orientation;
         return std::ranges::find(ORIENTS, o) == std::end(ORIENTS) ? "left" : o;
     }
-    // With the master in the middle the others go left and right in turn, starting on the fallback's side.
+    // centered master so the rest go left and right in turn
     static bool rightSide(WindowManager& wm, size_t slave) { return (slave % 2 == 0) == (wm.config().getStr("master:center_master_fallback") == "right"); }
     static bool centred(WindowManager& wm, const WsState& s, const std::string& o) { return o == "center" && (int64_t)s.order.size() - s.masters >= wm.config().getInt("master:slave_count_for_center_master"); }
 
@@ -37,7 +36,7 @@ class Master final : public Layout {
         auto& s   = m_ws[w.workspace];
         s.weight.clear();
         if (cursor && cursor->drop && wm.config().getInt("master:drop_at_cursor")) {
-            // take the place of the window under the cursor, or the one after it from its far half
+            // take the spot of the window under the cursor
             const std::string o = orientationOf(wm, w.workspace, s);
             const bool vertical = o != "top" && o != "bottom";
             for (size_t i = 0; i < s.order.size(); ++i) {
@@ -83,7 +82,7 @@ class Master final : public Layout {
         const bool   middle  = centred(wm, s, orient);
         if (orient == "center" && !middle) orient = wm.config().getStr("master:center_master_fallback");
 
-        // Room each window needs if its app refuses to go smaller (0 when it never has).
+        // 0 if it never refused a size
         auto needs = [&](size_t i, bool h) { auto [mw, mh] = wm.minTile(s.order[i], {true, true, true, true}); return h ? mh : mw; };
         auto widest = [&](size_t from, size_t count, bool h) {
             double m = 0;
@@ -121,7 +120,7 @@ class Master final : public Layout {
             stack(run(0, masters), all, sideways);
             return;
         }
-        // The master's share, moved off mfact only as far as minimum sizes force it.
+        // mfact unless minimum sizes push it
         auto masterSize = [&](double total, bool h) { return shareOut(total, {mfact, 1 - mfact}, {widest(0, masters, h), widest(masters, slaves, h)})[0]; };
         Box m = area, r = area;
         if (orient == "right") { m.w = masterSize(area.w, false); m.x = area.right() - m.w; r.w = area.w - m.w; }
@@ -165,7 +164,7 @@ class Master final : public Layout {
         const std::string o = orientationOf(wm, w.workspace, s);
         const long at = std::ranges::find(s.order, w.id) - s.order.begin();
         if (at >= (long)s.order.size()) return;
-        // the edge that has a neighbour moves; growing is always positive
+        // move the edge that has a neighbour
         const bool master = at < s.masters, columns = o != "top" && o != "bottom";
         const bool lastRow = columns ? w.target.bottom() >= wm.layoutArea(w.workspace).bottom() - 40 : w.target.right() >= wm.layoutArea(w.workspace).right() - 40;
         bool low = o == "center" ? !master && w.target.cx() > wm.layoutArea(w.workspace).cx() : (o == "right" || o == "bottom") == master;
@@ -181,7 +180,7 @@ class Master final : public Layout {
         std::string o = orientationOf(wm, w.workspace, s);
         if (o == "center" && !centred(wm, s, o)) o = wm.config().getStr("master:center_master_fallback");
         const bool columns = o != "top" && o != "bottom";
-        // the line between master and stack
+        // line between master and stack
         const double along = columns ? dx / mon->usable.w : dy / mon->usable.h;
         if (n > s.masters && along != 0) {
             double mf = s.mfact > 0 ? s.mfact : wm.config().getFloat("master:mfact");
@@ -189,7 +188,7 @@ class Master final : public Layout {
             else mf += o == "right" || o == "bottom" ? -along : along;
             s.mfact = std::clamp(mf, 0.05, 0.95);
         }
-        // the line between two windows of the same column
+        // line between two in a column
         std::vector<long> group;
         long me = 0;
         for (long k = 0; k < n; ++k) {
@@ -225,7 +224,7 @@ class Master final : public Layout {
         auto go = [&](WindowID id) { wm.focusFromLayout(id, Focus::Hard, true); };
         const auto all = splitArgs(full, ' ');
 
-        if (msg == "swapwithmaster") { // master|child|auto [ignoremaster]
+        if (msg == "swapwithmaster") {
             if (!tiled) return f ? "focused window isn't tiled" : "No focused window";
             const WindowID me = f->id;
             if (p != 0) {
@@ -241,7 +240,7 @@ class Master final : public Layout {
             }
             return "ok";
         }
-        if (msg == "focusmaster") { // master|previous|auto
+        if (msg == "focusmaster") {
             if (!f || !n) return f ? "no master" : "no focused window";
             if (p != 0) {
                 if (arg == "previous") s.before = f->id;
@@ -256,7 +255,7 @@ class Master final : public Layout {
         if (msg == "addmaster") {
             if (!tiled) return "no window";
             if (s.masters + (wm.config().getInt("master:allow_small_split") ? 1 : 2) > n) return "nothing to do";
-            if (p > s.masters) std::rotate(s.order.begin() + s.masters, s.order.begin() + p, s.order.begin() + p + 1); // the focused one becomes a master
+            if (p > s.masters) std::rotate(s.order.begin() + s.masters, s.order.begin() + p, s.order.begin() + p + 1); // focused becomes master
             ++s.masters;
             return "ok";
         }
@@ -290,7 +289,7 @@ class Master final : public Layout {
             s.mfact = std::clamp(exact ? d : (s.mfact > 0 ? s.mfact : wm.config().getFloat("master:mfact")) + d, 0.05, 0.95);
             return "ok";
         }
-        if (msg == "cyclenext" || msg == "cycleprev" || msg == "swapnext" || msg == "swapprev") { // [noloop]
+        if (msg == "cyclenext" || msg == "cycleprev" || msg == "swapnext" || msg == "swapprev") {
             const bool next = msg.ends_with("next");
             if (!f) return "no window";
             if (f->floating && msg.starts_with("swap")) return wm.dispatch("swapnext", next ? "" : "prev");
@@ -303,7 +302,7 @@ class Master final : public Layout {
             go(f->id);
             return "ok";
         }
-        if (msg == "rollnext" || msg == "rollprev") { // the next window becomes master, the old one goes to the other end
+        if (msg == "rollnext" || msg == "rollprev") { // next becomes master and the old one goes last
             if (!tiled) return "window couldnt be found";
             if (n <= s.masters) return "ok";
             const size_t m = p < s.masters ? (size_t)p : 0, k = (size_t)s.masters;

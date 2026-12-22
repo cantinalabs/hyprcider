@@ -1,5 +1,4 @@
-// hyprmac: Hyprland's tiling, config and IPC on macOS.
-//   hyprmac [-c ~/.config/hypr/hyprland.conf] [-v]
+// hyprmac main
 #include "MacBackend.hpp"
 #include "SettingsUI.hpp"
 #include "Welcome.hpp"
@@ -17,7 +16,7 @@
 
 using namespace hm;
 
-// Hyprland 0.57+ reads hyprland.lua; older versions hyprland.conf. Prefer .lua, like Hyprland.
+// lua first like hyprland
 static std::string defaultConfigPath() {
     std::string dir = (getenv("XDG_CONFIG_HOME") && *getenv("XDG_CONFIG_HOME")) ? std::string(getenv("XDG_CONFIG_HOME")) + "/hypr"
                                                                                   : std::string(getenv("HOME") ?: "") + "/.config/hypr";
@@ -31,7 +30,8 @@ struct Options {
     std::set<pid_t> onlyPids;
 };
 
-// Two of us would fight over every window. The lock goes away with the process.
+// only one instance
+// the lock goes away with the process
 static bool onlyInstance() {
     const std::string dir = IPCServer::runtimeDir() + "/hypr";
     std::error_code   ec;
@@ -40,14 +40,14 @@ static bool onlyInstance() {
     return fd < 0 || flock(fd, LOCK_EX | LOCK_NB) == 0;
 }
 
-// Everything from reading the config to tiling. Accessibility has to be allowed by now.
+// needs accessibility by now
 static std::pair<WindowManager*, MacBackend*> start(Options& o) {
-    if (!o.ownPath && !std::filesystem::exists(o.cfgPath)) { // like Hyprland's first start
+    if (!o.ownPath && !std::filesystem::exists(o.cfgPath)) { // like hyprland on first start
         o.cfgPath = std::filesystem::path(o.cfgPath).replace_extension(".lua").string();
         if (writeDefaultConfig(o.cfgPath)) log(LogLevel::Info, "wrote Hyprland's default config to {}", o.cfgPath);
         else log(LogLevel::Warn, "could not write a default config to {}", o.cfgPath);
     }
-    signal(SIGCHLD, SIG_IGN); // children started by exec are reaped automatically
+    signal(SIGCHLD, SIG_IGN); // children are reaped automatically
     signal(SIGPIPE, SIG_IGN);
 
     static Config        cfg(o.cfgPath);
@@ -78,7 +78,7 @@ static std::pair<WindowManager*, MacBackend*> start(Options& o) {
     installMenuBarItem(wm, backend);
     wm.startup();
 
-    // Ctrl-C / kill: never leave windows parked off-screen, hidden or scaled.
+    // put windows back when killed
     for (int sig : {SIGINT, SIGTERM, SIGHUP}) {
         signal(sig, SIG_IGN);
         dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, sig, 0, dispatch_get_main_queue());
@@ -89,14 +89,14 @@ static std::pair<WindowManager*, MacBackend*> start(Options& o) {
             exit(0);
         });
         dispatch_resume(s);
-        CFBridgingRetain(s); // keep the source alive for the life of the process
+        CFBridgingRetain(s); // keep it alive
     }
     return {&wm, &backend};
 }
 
 int main(int argc, char** argv) {
     @autoreleasepool {
-        static Options o; // the guide may start tiling much later
+        static Options o; // the guide can start tiling later
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
             if ((a == "-c" || a == "--config") && i + 1 < argc) { o.cfgPath = argv[++i]; o.ownPath = true; }
@@ -116,8 +116,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "hyprmac is already running. Quit it from its menu bar icon first.\n");
             return 1;
         }
-        // The guide opens the first time; a missing permission is asked for whenever it's missing.
-        // Trying something out with -c or --only-pid shows neither.
+        // guide on first launch
+        // skipped with -c and --only-pid
         const std::string marker  = std::filesystem::path(o.cfgPath).parent_path().string() + "/.hyprmac-welcome-done";
         const bool        trying  = o.ownPath || !o.onlyPids.empty();
         const bool        trusted = AXIsProcessTrusted();
@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
             ask.guide      = guide;
             ask.marker     = marker;
             ask.start      = [] { return start(o); };
-            // Once the run loop turns: windows shown before that don't come to the front.
+            // wait for the run loop or the window stays behind
             dispatch_async(dispatch_get_main_queue(), ^{ showWelcome(ask); });
         } else start(o);
         [app run];
