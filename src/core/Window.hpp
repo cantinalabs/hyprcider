@@ -1,5 +1,6 @@
 #pragma once
 #include "Types.hpp"
+#include <functional>
 #include <string>
 #include <sys/types.h>
 #include <vector>
@@ -21,6 +22,7 @@ struct Window {
     int         fullscreen = 0;  // 0 none, 1 maximized, 2 fullscreen (Hyprland's fullscreen modes)
     Box         frame;           // last frame we set or saw (top-left origin, global points)
     Box         target;          // where the layout wants it
+    double      openW = 0, openH = 0; // size it opened with: what pseudotiling keeps
     Box         arriving;        // set while its workspace slides in: the offset it starts from
     Box         floatBox;        // remembered floating geometry
     double      minW = 0, minH = 0; // smallest size the app has accepted when asked for less; 0 = never refused
@@ -58,5 +60,8 @@ std::vector<std::string> linuxClassesFor(const std::string& bundleID);
 std::string              preferredClassFor(const std::string& bundleID, const std::string& appName);
 // `exec, firefox` on a Mac: the bundle ID of the app a Linux command name stands for, or "".
 std::string              bundleForLinuxCommand(const std::string& cmd);
+// The same, but when that app isn't installed, one that does the same job: another terminal for `kitty`,
+// the Mac's app launcher for `hyprlauncher` or `rofi`.
+std::string              macAppFor(const std::string& cmd, const std::function<bool(const std::string&)>& installed);
 
 } // namespace hm

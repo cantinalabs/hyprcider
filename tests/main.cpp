@@ -383,6 +383,39 @@ static void testMouse(const char* path) { // the stock config's SUPER + left/rig
     CHECK(wm.focusedMonitor()->activeWorkspace != 1 || before != 1);
 }
 
+// First start without a config: Hyprland's own binds, all of them doing something.
+static void testDefaultConfig() {
+    char dir[] = "/tmp/hyprmac-test-XXXXXX";
+    CHECK(mkdtemp(dir));
+    const std::string path = std::string(dir) + "/hypr/hyprland.lua";
+    CHECK(writeDefaultConfig(path));
+    CHECK(!writeDefaultConfig(path)); // never over an existing file
+    Config c(path), stock("../examples/hyprland.lua");
+    CHECK(c.load().empty());
+    stock.load();
+    CHECK(c.binds().size() == stock.binds().size());
+    CHECK(c.getStr("hyprmac:super_key") == "cmd");
+    FakeBackend be;
+    WindowManager wm(c, be);
+    wm.setMonitors({testMonitor()});
+    wm.windowOpened(mk(1, "a"));
+    wm.windowOpened(mk(2, "b"));
+    const Box tile = wm.windows().at(2).target;
+    CHECK(wm.handleKey(MOD_SUPER, "p", true, false)); // pseudo: keeps the size it opened with
+    CHECK(wm.windows().at(2).target.w == 800 && wm.windows().at(2).target.h == 600 && std::abs(wm.windows().at(2).target.cx() - tile.cx()) < 1);
+    wm.handleKey(MOD_SUPER, "p", true, false);
+    CHECK(wm.windows().at(2).target == tile);
+    CHECK(wm.handleKey(MOD_SUPER, "r", true, false) && be.execs.back() == "hyprlauncher");
+    auto only = [](std::string have) { return [have](const std::string& b) { return b == have; }; };
+    CHECK(macAppFor("kitty", only("net.kovidgoyal.kitty")) == "net.kovidgoyal.kitty");
+    CHECK(macAppFor("kitty", only("com.apple.Terminal")) == "com.apple.Terminal");
+    CHECK(macAppFor("hyprlauncher", only("com.apple.apps.launcher")) == "com.apple.apps.launcher");
+    CHECK(macAppFor("dolphin", only("com.apple.finder")) == "com.apple.finder");
+    unlink(path.c_str());
+    rmdir((std::string(dir) + "/hypr").c_str());
+    rmdir(dir);
+}
+
 static void testMouseMaster() {
     Config c("../examples/hyprland.conf");
     c.load();
@@ -606,6 +639,7 @@ int main(int argc, char** argv) {
     testMouse("../examples/hyprland.conf");
     testMouse("../examples/hyprland.lua");
     testMouseMaster();
+    testDefaultConfig();
     testWorkspaceAnimation();
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
     if (argc > 1) testLua(argv[1]);

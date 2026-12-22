@@ -1,4 +1,5 @@
 #include "Window.hpp"
+#include <functional>
 #include <unordered_map>
 
 namespace hm {
@@ -55,6 +56,17 @@ std::string bundleForLinuxCommand(const std::string& cmd) {
         for (auto& n : names)
             if (n == cmd) return bundle;
     return "";
+}
+
+std::string macAppFor(const std::string& cmd, const std::function<bool(const std::string&)>& installed) {
+    static const std::vector<std::string> TERMINALS = {"com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "com.googlecode.iterm2", "com.apple.Terminal"};
+    static const std::vector<std::string> LAUNCHERS = {"com.apple.apps.launcher", "com.apple.launchpad.launcher"}; // macOS 26; before
+    const std::string own = bundleForLinuxCommand(cmd);
+    if (!own.empty() && installed(own)) return own;
+    auto firstOf = [&](const std::vector<std::string>& l) { for (auto& b : l) if (installed(b)) return b; return own; };
+    for (const char* t : {"kitty", "alacritty", "foot", "wezterm", "ghostty", "konsole", "gnome-terminal", "xterm"}) if (cmd == t) return firstOf(TERMINALS);
+    for (const char* t : {"hyprlauncher", "rofi", "wofi", "fuzzel", "tofi", "walker", "anyrun", "bemenu", "dmenu"}) if (cmd == t) return firstOf(LAUNCHERS);
+    return own;
 }
 
 std::string preferredClassFor(const std::string& bundleID, const std::string& appName) {

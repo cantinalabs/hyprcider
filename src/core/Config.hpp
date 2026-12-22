@@ -153,6 +153,11 @@ class Config {
 // Why an exec line is skipped on macOS ("" when it runs): waybar, rofi, hyprpaper...
 std::string linuxOnlyReason(const std::string& cmd);
 
+// Hyprland's own example hyprland.lua, with a note for the Mac on top.
+std::string defaultConfigText();
+// First start: write it to `path` unless anything is there. False when it couldn't be written.
+bool        writeDefaultConfig(const std::string& path);
+
 std::string trim(std::string s);
 std::vector<std::string> splitArgs(const std::string& s, char sep = ',', size_t maxParts = 0);
 

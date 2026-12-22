@@ -347,14 +347,16 @@ void MacBackend::closeWindow(WindowID id) {
 void MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<std::string, std::string>>& env) {
     std::string cmd = trim(cmdIn);
     if (cmd.empty()) return;
-    std::string path = std::string(getenv("PATH") ?: "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin";
+    std::string path = std::string(getenv("PATH") ?: "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin:" + [NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent UTF8String]; // and our own hyprctl
     // `exec, firefox`: if the first word isn't a command here but names a Linux app we know, open the Mac app.
     std::string first = cmd.substr(0, cmd.find(' '));
     bool onPath = first.find('/') != std::string::npos;
     for (auto& dir : splitArgs(path, ':')) if (!onPath && access((dir + "/" + first).c_str(), X_OK) == 0) onPath = true;
     if (!onPath) {
-        auto bundle = bundleForLinuxCommand(first);
-        if (!bundle.empty()) cmd = "open -b " + bundle + (cmd.size() > first.size() ? " --args" + cmd.substr(first.size()) : "");
+        auto installed = [](const std::string& b) { return [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:[NSString stringWithUTF8String:b.c_str()]] != nil; };
+        auto bundle = macAppFor(first, installed);
+        if (bundle == "com.apple.finder") cmd = "open \"$HOME\""; // Finder always runs; this gives it a window
+        else if (!bundle.empty()) cmd = "open -b " + bundle + (cmd.size() > first.size() ? " --args" + cmd.substr(first.size()) : "");
     }
     std::vector<std::string> envs;
     for (char** e = environ; *e; ++e) {
@@ -426,7 +428,7 @@ void MacBackend::showErrorBar(const std::vector<std::string>& lines) {
 
 void MacBackend::notify(const std::string& text, int ms) {
     NSScreen* s = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
-    NSRect r = NSMakeRect(NSMaxX(s.visibleFrame) - 380, NSMaxY(s.visibleFrame) - 60, 360, 44);
+    NSRect r = NSMakeRect(NSMaxX(s.visibleFrame) - 440, NSMaxY(s.visibleFrame) - 66, 420, 50);
     NSPanel* p = (__bridge NSPanel*)m_notifyPanel;
     if (!p) { p = makeBar(r, [NSColor colorWithWhite:0.12 alpha:0.92]); m_notifyPanel = (__bridge_retained void*)p; }
     [p setFrame:r display:YES];

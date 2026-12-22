@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <glob.h>
 
 namespace hm {
@@ -509,6 +510,34 @@ std::optional<std::string> Config::onEnv(const std::string& v) {
     if (p.size() < 2) return "env: expected NAME,VALUE";
     m_env.emplace_back(p[0], p[1]);
     return std::nullopt;
+}
+
+std::string defaultConfigText() {
+    std::string stock =
+#include "DefaultConfig.inc"
+        ;
+    // drop the two lines saying where our copy came from
+    for (int i = 0; i < 2 && stock.starts_with("-- "); ++i) stock.erase(0, stock.find('\n') + 1);
+    return R"(-- Hyprland's example config (BSD-3-Clause), written by hyprmac because there was none here.
+-- Change it, or replace it with your own: hyprmac reloads it when you save.
+--
+-- SUPER is the Cmd key, so while hyprmac runs these binds win over the Mac shortcuts of the same name:
+--   Cmd+C closes the window, Cmd+V floats it, Cmd+Q opens a terminal, Cmd+M quits hyprmac.
+-- To keep the Mac shortcuts and use Option as SUPER instead, change "cmd" to "option":
+if tostring(hl.version()):find("hyprmac") then
+    hl.config({ hyprmac = { super_key = "cmd" } })
+end
+
+)" + stock;
+}
+
+bool writeDefaultConfig(const std::string& path) {
+    std::error_code ec;
+    if (std::filesystem::exists(std::filesystem::symlink_status(path, ec))) return false;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    std::ofstream f(path);
+    f << defaultConfigText();
+    return (bool)f.flush();
 }
 
 } // namespace hm

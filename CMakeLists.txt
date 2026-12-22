@@ -45,8 +45,12 @@ set_target_properties(lua55 PROPERTIES LINKER_LANGUAGE C)
 
 # ---------------------------------------------------------------- core (portable)
 file(GLOB CORE_SRC CONFIGURE_DEPENDS src/core/*.cpp)
+# Hyprland's example hyprland.lua, built in: written out on first start, as Hyprland does.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS examples/hyprland.lua)
+file(READ examples/hyprland.lua HM_DEFAULT_CONFIG)
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/DefaultConfig.inc CONTENT "R\"HMCFG(@HM_DEFAULT_CONFIG@)HMCFG\"" @ONLY)
 add_library(hyprmac_core STATIC ${CORE_SRC})
-target_include_directories(hyprmac_core PUBLIC src third_party/hyprland-values)
+target_include_directories(hyprmac_core PUBLIC src third_party/hyprland-values PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(hyprmac_core PUBLIC hyprlang lua55 ${CMAKE_DL_LIBS})
 target_compile_options(hyprmac_core PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 find_package(Threads REQUIRED)

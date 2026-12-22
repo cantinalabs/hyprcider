@@ -9,6 +9,7 @@
 #include <csignal>
 #include <cstdio>
 #include <filesystem>
+#include <mach-o/dyld.h>
 
 using namespace hm;
 
@@ -23,10 +24,11 @@ static std::string defaultConfigPath() {
 int main(int argc, char** argv) {
     @autoreleasepool {
         std::string cfgPath = defaultConfigPath();
+        bool        ownPath = false, wroteConfig = false;
         std::set<pid_t> onlyPids;
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
-            if ((a == "-c" || a == "--config") && i + 1 < argc) cfgPath = argv[++i];
+            if ((a == "-c" || a == "--config") && i + 1 < argc) { cfgPath = argv[++i]; ownPath = true; }
             else if (a == "--only-pid" && i + 1 < argc) onlyPids.insert(std::atoi(argv[++i]));
             else if (a == "-v" || a == "--verbose") g_logLevel = LogLevel::Trace;
             else if (a == "-h" || a == "--help") {
@@ -34,7 +36,7 @@ int main(int argc, char** argv) {
                 return 0;
             }
         }
-        if (!std::filesystem::exists(cfgPath)) log(LogLevel::Warn, "no config at {}: running with Hyprland's defaults", cfgPath);
+        if (ownPath && !std::filesystem::exists(cfgPath)) log(LogLevel::Warn, "no config at {}: running with Hyprland's defaults", cfgPath);
 
         NSApplication* app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -45,6 +47,12 @@ int main(int argc, char** argv) {
                                  "Allow it in System Settings > Privacy & Security > Accessibility (for your terminal, or for hyprmac),\n"
                                  "then run hyprmac again.\n");
             return 1;
+        }
+        if (!ownPath && !std::filesystem::exists(cfgPath)) { // like Hyprland's first start
+            cfgPath = std::filesystem::path(cfgPath).replace_extension(".lua").string();
+            wroteConfig = writeDefaultConfig(cfgPath);
+            if (wroteConfig) log(LogLevel::Info, "wrote Hyprland's default config to {}", cfgPath);
+            else log(LogLevel::Warn, "could not write a default config to {}", cfgPath);
         }
         signal(SIGCHLD, SIG_IGN); // children started by exec are reaped automatically
         signal(SIGPIPE, SIG_IGN);
@@ -75,6 +83,7 @@ int main(int argc, char** argv) {
         for (auto& w : cfg.warnings()) log(LogLevel::Warn, "config: {}", w);
         backend.showErrorBar(errors);
         wm.startup();
+        if (wroteConfig) backend.notify("Wrote Hyprland's default config. SUPER is Cmd: Cmd+C closes, Cmd+Q opens a terminal, Cmd+M quits.", 12000);
 
         // Ctrl-C / kill: never leave windows parked off-screen, hidden or scaled.
         for (int sig : {SIGINT, SIGTERM, SIGHUP}) {

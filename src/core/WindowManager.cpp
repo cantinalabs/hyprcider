@@ -221,6 +221,7 @@ void WindowManager::applyRules(Window& w) {
             auto args = splitArgs(val, ' ');
             if (eff == "float") w.floating = val != "off" && val != "0" && val != "false";
             else if (eff == "tile") w.floating = false;
+            else if (eff == "pseudo") w.pseudo = val != "off" && val != "0" && val != "false";
             else if (eff == "fullscreen") w.fullscreen = 2;
             else if (eff == "maximize") w.fullscreen = 1;
             else if (eff == "pin") { w.pinned = true; w.floating = true; }
@@ -304,6 +305,12 @@ void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
     }
     layoutFor(ws)->arrange(*this, ws, area);
 
+    if (layoutFor(ws) == m_dwindle.get()) // pseudotiled: its own size, centred in the tile
+        for (auto& [id, w] : m_windows)
+            if (w.workspace == ws && w.pseudo && !w.floating && w.openW > 0) {
+                const double pw = std::min(w.openW, w.target.w), ph = std::min(w.openH, w.target.h);
+                w.target = Box{w.target.cx() - pw / 2, w.target.cy() - ph / 2, pw, ph}.round();
+            }
     growToMinimum(ws, m);
     std::vector<FrameChange> moves, opens;
     for (auto& [id, w] : m_windows) {
@@ -361,6 +368,7 @@ void WindowManager::windowOpened(Window w) {
     w.cls          = preferredClassFor(w.bundleID, w.appName);
     w.initialClass = w.cls;
     w.initialTitle = w.title;
+    w.openW = w.frame.w; w.openH = w.frame.h;
     auto* mon      = focusedMonitor();
     w.workspace    = mon->activeSpecial ? mon->activeSpecial : mon->activeWorkspace;
     applyRules(w);
@@ -989,7 +997,13 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         arrange(f ? f->workspace : mon->activeWorkspace);
         return r;
     }
-    if (name == "pseudo") return "ok"; // accepted; pseudotiling arrives with M1
+    if (name == "pseudo") {
+        Window* w = byAddressOrFocused(arg);
+        if (!w) return "no window";
+        w->pseudo = !w->pseudo;
+        arrange(w->workspace);
+        return "ok";
+    }
     if (name == "submap") {
         m_submap = (arg == "reset" || arg.empty()) ? "" : arg;
         emit("submap", m_submap);
