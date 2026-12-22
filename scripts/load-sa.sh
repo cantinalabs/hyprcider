@@ -17,14 +17,13 @@ fi
 
 STATUS="$(csrutil status 2>/dev/null || true)"
 if ! printf '%s' "$STATUS" | grep -qi "debugging restrictions: disabled\|status: disabled"; then
-    echo "SIP still blocks attaching to Dock. Turning SIP partly off is your step; see the plan's" >&2
-    echo "\"Cost of SIP off\" section. Current status:" >&2
+    echo "SIP still blocks attaching to Dock. The steps are at the top of this script. Current status:" >&2
     printf '%s\n' "$STATUS" >&2
     exit 1
 fi
 if [ "$(uname -m)" = "arm64" ] && ! nvram boot-args 2>/dev/null | grep -q arm64e_preview_abi; then
     echo "The -arm64e_preview_abi boot argument isn't set, so Dock won't load a third-party arm64e library." >&2
-    echo "Setting it is part of your SIP step (see the plan's \"Cost of SIP off\" section)." >&2
+    echo "The steps are at the top of this script." >&2
     exit 1
 fi
 
