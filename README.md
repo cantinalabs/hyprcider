@@ -19,7 +19,7 @@ Works with SIP fully on. What still needs SIP partly off is listed under
 | `hyprland.conf` through Hyprland's own parser (hyprlang 0.6.8) | All 406 Hyprland 0.56 and 0.57 options known; `source=`, variables, categories, `device{}`, `windowrule{}` blocks |
 | Binds | `bind` + all flags (`e l r n m t i d o`), `unbind`, submaps; SUPER = Cmd (or Option/Control) |
 | Layouts | dwindle (split ratio, preserve_split, force_split, togglesplit, swapsplit, resizeactive) and master (mfact, orientations, add/remove master, swap/cycle/roll) |
-| Workspaces | emulated like AeroSpace: numbered, named, `e+1`/`previous`, special workspaces |
+| Workspaces | emulated like AeroSpace: numbered, named, `e+1`/`previous`, special workspaces. Each macOS Desktop has its own |
 | Window rules | 0.53+ `windowrule` syntax and `windowrulev2`; Linux class names (`kitty`, `firefox`, `code`...) match the Mac apps |
 | IPC | `.socket.sock` with Hyprland's request grammar and JSON, `.socket2.sock` events, a compatible `hyprctl` |
 | Feel at home | red config error bar, live reload on save, `exec, firefox` opens Firefox.app, Linux-only `exec-once` lines (waybar, rofi, hyprpaper...) skipped with a warning |
@@ -38,8 +38,13 @@ multi-monitor rules from `monitor=`, `hl.on` events other than start, `hl.get_*`
   Accessibility. hyprmac finds out each window's minimum and gives it that much room; if the tiles can't
   all fit, windows overlap inside the screen, with every title bar reachable. SIP partly off would let a
   window be *drawn* smaller, which hyprmac doesn't do; the app itself still wouldn't lay out any smaller.
-- **Animations.** Accessibility asks the app to redraw at every step, so an app that is slow to resize
-  animates less smoothly (others aren't affected). Fading, and closing animations, need SIP partly off.
+- **Animations.** Accessibility asks the app to lay itself out again at every size. Apps that keep up are
+  resized every frame. Browsers, terminals and other apps that don't get their new size at once and glide
+  into place. Resizing those smoothly, fading, and closing animations need SIP partly off.
+- **macOS Desktops.** `workspace N` goes to the Desktop that workspace is on, which macOS only does if
+  "When switching to an application, switch to a Space with open windows" is on (System Settings, Desktop
+  & Dock). Sending a window to a workspace on another Desktop needs SIP partly off: drag it over in
+  Mission Control and hyprmac tiles it there.
 - **Workspace slides** only run where no other display is in the way; otherwise workspaces glide up.
 - **SUPER = Cmd** takes over Cmd+C, Cmd+V, Cmd+Q and Cmd+M with Hyprland's default binds. Settings can
   make Option the Super key instead.
