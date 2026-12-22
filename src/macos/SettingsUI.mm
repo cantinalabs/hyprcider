@@ -1,5 +1,8 @@
 #include "SettingsUI.hpp"
+#include "LoginItem.hpp"
 #include "MacBackend.hpp"
+#include "UI.hpp"
+#include "Welcome.hpp"
 #include "core/Settings.hpp"
 #include "core/WindowManager.hpp"
 #import <AppKit/AppKit.h>
@@ -10,7 +13,7 @@
 
 using namespace hm;
 
-static NSString* ns(const std::string& s) { return [NSString stringWithUTF8String:s.c_str()] ?: @""; }
+NSString* ns(const std::string& s) { return [NSString stringWithUTF8String:s.c_str()] ?: @""; }
 
 // Target/action with a block.
 @interface HMAction : NSObject
@@ -20,7 +23,7 @@ static NSString* ns(const std::string& s) { return [NSString stringWithUTF8Strin
 @implementation HMAction
 - (void)run:(id)sender { self.block(sender); }
 @end
-static void onAction(id control, void (^block)(id)) {
+void onAction(id control, void (^block)(id)) {
     HMAction* a = [HMAction new];
     a.block = block;
     [control setTarget:a];
@@ -208,10 +211,14 @@ static const ActionChoice ACTIONS[] = {
         pct.stringValue   = [NSString stringWithFormat:@"%.0f%%", mfact.doubleValue];
     }];
     NSStackView* share = [NSStackView stackViewWithViews:@[mfact, pct]];
+    NSButton* login = [NSButton checkboxWithTitle:@"Open hyprmac at login" target:nil action:nil];
+    onAction(login, ^(NSButton* x) { setOpensAtLogin(x.state == NSControlStateValueOn); [me refresh]; });
+    [_refreshers addObject:^{ login.state = opensAtLogin() ? NSControlStateValueOn : NSControlStateValueOff; }];
     NSView* none = NSGridCell.emptyContentView;
     return [self form:@[
+        @[[self label:@"Startup:"], login],
         @[[self label:@"Super key:"], [self popup:@[@[@"Command ⌘", @"cmd"], @[@"Option ⌥", @"option"], @[@"Control ⌃", @"ctrl"]] option:"hyprmac:super_key" label:@"Super key"]],
-        @[none, [self hint:@"With Command, shortcuts such as Super + C replace the Mac’s own ⌘C while hyprmac runs. Option keeps the Mac’s."]],
+        @[none, [self hint:@"With Command, shortcuts such as Super + C replace the Mac’s own ⌘C while hyprmac runs. Control and Option keep those."]],
         @[[self label:@"Focus:"], [self check:@"Follows the mouse" option:"input:follow_mouse"]],
         @[[self label:@"Gap between windows:"], [self gap:"general:gaps_in" label:@"Gap between windows"]],
         @[[self label:@"Gap at the screen edge:"], [self gap:"general:gaps_out" label:@"Gap at the screen edge"]],
@@ -609,7 +616,7 @@ void installMenuBarItem(WindowManager& wm, MacBackend& backend) {
     WindowManager* w = &wm;
     MacBackend*    b = &backend;
     g_settings = [[HMSettings alloc] initWithManager:w backend:b];
-    b->ownWindowHasKeys = [] { return g_settings.window.visible && NSApp.active; };
+    b->ownWindowHasKeys = [] { return (g_settings.window.visible && g_settings.window.keyWindow && NSApp.active) || welcomeHasKeys(); };
 
     // The app has no menu bar of its own, but text fields still need their shortcuts.
     NSMenu* main = [NSMenu new];
@@ -632,6 +639,7 @@ void installMenuBarItem(WindowManager& wm, MacBackend& backend) {
     g_item.button.toolTip = @"hyprmac";
     NSMenu* m = [NSMenu new];
     [m addItem:entry(@"Settings…", ^(id) { openSettings(); })];
+    [m addItem:entry(@"Welcome Guide…", ^(id) { showGuide(*w, *b); })];
     [m addItem:NSMenuItem.separatorItem];
     [m addItem:entry(@"Open Config File", ^(id) {
         NSURL* cfg = [NSURL fileURLWithPath:ns(w->config().path())];
