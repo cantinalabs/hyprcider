@@ -30,6 +30,7 @@ WindowManager::WindowManager(Config& cfg, IBackend& backend) : m_cfg(cfg), m_bac
 
 void WindowManager::runBind(const Bind& b) {
     if (b.luaRef >= 0) m_cfg.runLuaRef(b.luaRef);
+    else if (b.mouse && (b.dispatcher == "movewindow" || b.dispatcher == "resizewindow")) dispatch("mouse", b.dispatcher); // bindm
     else dispatch(b.dispatcher, b.arg);
 }
 
@@ -366,7 +367,11 @@ void WindowManager::windowOpened(Window w) {
     const WindowID id = w.id;
     auto& ref = m_windows[id] = std::move(w);
     ref.monitor = monitorFor(ref.workspace).id;
-    if (!ref.floating) layoutFor(ref.workspace)->add(*this, ref, focused());
+    if (!ref.floating) {
+        auto [cx, cy] = m_backend.cursorPos();
+        const Layout::Cursor cursor{cx, cy};
+        layoutFor(ref.workspace)->add(*this, ref, focused(), &cursor);
+    }
     emit("openwindow", std::format("{},{},{},{}", hexAddr(id), workspaceName(ref.workspace), ref.cls, ref.title));
     if (!visible(ref)) {
         ref.isNew = false;
@@ -381,6 +386,7 @@ void WindowManager::windowClosed(WindowID id) {
     auto* w = window(id);
     if (!w) return;
     const int ws = w->workspace;
+    if (m_drag.id == id) m_drag = {};
     if (!w->floating) layoutFor(ws)->remove(*this, *w);
     m_windows.erase(id);
     emit("closewindow", hexAddr(id));
@@ -422,6 +428,7 @@ void WindowManager::windowTitleChanged(WindowID id, const std::string& t) {
 void WindowManager::windowFrameChanged(WindowID id, const Box& b, bool byUser) {
     auto* w = window(id);
     if (!w) return;
+    if (m_drag.id == id) return; // we are moving it
     if (w->floating) { w->frame = b; w->floatBox = b; w->hasFloatBox = true; return; }
     if (byUser && !b.near(w->target, 2)) {
         // Tiled windows snap back, like Hyprland. If this one can be smaller than we thought, note it.
@@ -650,6 +657,141 @@ void WindowManager::moveToWorkspace(Window& w, int id, bool follow) {
     }
 }
 
+// ------------------------------------------------------------------ mouse
+Monitor* WindowManager::monitorAt(double x, double y) {
+    for (auto& m : m_monitors) if (x >= m.full.x && x < m.full.right() && y >= m.full.y && y < m.full.bottom()) return &m;
+    return nullptr;
+}
+
+Window* WindowManager::windowUnder(double x, double y) {
+    if (auto id = m_backend.windowAt(x, y)) { auto* w = window(*id); return w && visible(*w) ? w : nullptr; }
+    Window* best = nullptr; // floating windows are above tiled ones, then the most recently focused
+    for (auto& [id, w] : m_windows) {
+        if (!visible(w) || x < w.target.x || x >= w.target.right() || y < w.target.y || y >= w.target.bottom()) continue;
+        if (!best || std::pair(w.floating, w.focusSerial) > std::pair(best->floating, best->focusSerial)) best = &w;
+    }
+    return best;
+}
+
+bool WindowManager::bindMatches(const Bind& b, uint32_t mods, const std::string& key) const {
+    return b.submap == m_submap && b.key == key && (b.ignoreMods || b.mods == (mods & ~(uint32_t)MOD_CAPS & ~(uint32_t)MOD_MOD2));
+}
+
+bool WindowManager::handleButton(uint32_t mods, int button, bool pressed, double x, double y) {
+    const std::string key = std::format("mouse:{}", button);
+    if (!pressed) {
+        if (m_drag.id && m_drag.button == button) { handleMotion(x, y); endDrag(); }
+        handleKey(mods, key, false, false); // release binds
+        return m_heldButtons.erase(button) > 0;
+    }
+    if (m_drag.id) return true; // another button while dragging
+    m_press = {button, x, y};
+    bool consumed = false;
+    std::vector<Bind> hits;
+    for (auto& b : m_cfg.binds()) if (b.mouse && bindMatches(b, mods, key)) hits.push_back(b);
+    for (auto& b : hits) { consumed |= !b.nonConsuming; runBind(b); }
+    consumed |= handleKey(mods, key, true, false);
+    m_press = {};
+    if (consumed) m_heldButtons.insert(button);
+    return consumed;
+}
+
+bool WindowManager::handleScroll(uint32_t mods, bool up) {
+    const std::string key = up ? "mouse_down" : "mouse_up"; // Hyprland's names: mouse_down is the wheel turned away from you
+    if (!std::ranges::any_of(m_cfg.binds(), [&](const Bind& b) { return !b.mouse && bindMatches(b, mods, key); })) return false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - m_lastScroll < std::chrono::milliseconds(m_cfg.getInt("binds:scroll_event_delay"))) return true;
+    m_lastScroll = now;
+    return handleKey(mods, key, true, false);
+}
+
+void WindowManager::beginDrag(bool resize) {
+    if (!m_press.button || m_drag.id) return;
+    Window* w = windowUnder(m_press.x, m_press.y);
+    if (!w || w->fullscreen) return;
+    focus(w);
+    const Box& t = w->target;
+    m_drag = Drag{.id = w->id, .resize = resize, .button = m_press.button, .x0 = m_press.x, .y0 = m_press.y, .x = m_press.x, .y = m_press.y, .box = t};
+    m_drag.left = m_press.x < t.cx(); // the corner nearest the cursor follows it
+    m_drag.top  = m_press.y < t.cy();
+    if (const auto c = m_cfg.getInt("general:resize_corner"); c >= 1 && c <= 4 && w->floating) { // 1..4: clockwise from top left
+        m_drag.left = c == 1 || c == 4;
+        m_drag.top  = c == 1 || c == 2;
+    }
+}
+
+void WindowManager::placeNow(Window& w) {
+    AnimationSpec now;
+    now.enabled = false;
+    w.target = w.floatBox.round();
+    m_backend.applyFrames({FrameChange{.id = w.id, .from = w.frame, .to = w.target}}, now);
+    w.frame = w.target;
+}
+
+void WindowManager::handleMotion(double x, double y) {
+    Window* w = window(m_drag.id);
+    if (!w) return;
+    if (!m_drag.started) {
+        // a click that trembles is not a drag
+        if (std::hypot(x - m_drag.x0, y - m_drag.y0) < std::max<double>(3, (double)m_cfg.getInt("binds:drag_threshold"))) return;
+        m_drag.started  = true;
+        m_drag.wasTiled = !w->floating;
+        if (m_drag.wasTiled && !m_drag.resize) {
+            m_drag.oldFloatBox = w->floatBox;
+            m_drag.hadFloatBox = w->hasFloatBox;
+            layoutFor(w->workspace)->remove(*this, *w);
+            w->floating = w->hasFloatBox = true;
+            // Hyprland carries a tiled window a little smaller, centred on the cursor
+            const double fw = std::max(w->target.w * 0.85, w->minW), fh = std::max(w->target.h * 0.85, w->minH);
+            m_drag.box  = Box{m_drag.x0 - fw / 2, m_drag.y0 - fh / 2, fw, fh}.round();
+            w->floatBox = m_drag.box;
+            placeNow(*w);
+            arrange(w->workspace); // the others close the gap
+        }
+    }
+    const double dx = x - m_drag.x0, dy = y - m_drag.y0, sx = x - m_drag.x, sy = y - m_drag.y;
+    if (sx == 0 && sy == 0) return;
+    m_drag.x = x; m_drag.y = y;
+    if (!m_drag.resize) {
+        w->floatBox.x = m_drag.box.x + dx;
+        w->floatBox.y = m_drag.box.y + dy;
+        placeNow(*w);
+    } else if (w->floating) {
+        const Box& b = m_drag.box;
+        const double nw = std::max({20.0, w->minW, b.w + (m_drag.left ? -dx : dx)}), nh = std::max({20.0, w->minH, b.h + (m_drag.top ? -dy : dy)});
+        w->floatBox = {m_drag.left ? b.right() - nw : b.x, m_drag.top ? b.bottom() - nh : b.y, nw, nh};
+        placeNow(*w);
+    } else {
+        layoutFor(w->workspace)->dragEdges(*this, *w, m_drag.left, m_drag.top, sx, sy);
+        arrange(w->workspace, m_cfg.getInt("misc:animate_manual_resizes"));
+    }
+}
+
+void WindowManager::endDrag() {
+    const Drag d = m_drag;
+    m_drag = {};
+    Window* w = window(d.id);
+    if (!w || !d.started || d.resize) return;
+    // the workspace under the cursor gets it
+    const int old = w->workspace;
+    if (Monitor* m = monitorAt(d.x, d.y); m && m->id != w->monitor && !w->pinned) {
+        w->monitor   = m->id;
+        w->workspace = m->activeSpecial ? m->activeSpecial : m->activeWorkspace;
+        m_focusedMonitor = m->id;
+        emit("movewindow", std::format("{},{}", hexAddr(w->id), workspaceName(w->workspace)));
+        emit("movewindowv2", std::format("{},{},{}", hexAddr(w->id), w->workspace, workspaceName(w->workspace)));
+    }
+    if (d.wasTiled) {
+        w->floating    = false;
+        w->floatBox    = d.oldFloatBox;
+        w->hasFloatBox = d.hadFloatBox;
+        const Layout::Cursor cursor{d.x, d.y, true};
+        layoutFor(w->workspace)->add(*this, *w, nullptr, &cursor);
+    }
+    if (old != w->workspace) arrange(old);
+    arrange(w->workspace);
+}
+
 // ------------------------------------------------------------------ binds
 bool WindowManager::handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat) {
     bool consumed = false;
@@ -665,8 +807,7 @@ bool WindowManager::handleKey(uint32_t mods, const std::string& key, bool presse
     }
     std::vector<Bind> hits; // copies: a bind may reload the config, which replaces the bind list
     for (auto& b : m_cfg.binds()) {
-        if (b.mouse || b.submap != m_submap || b.key != key) continue;
-        if (!b.ignoreMods && b.mods != (mods & ~(uint32_t)MOD_CAPS & ~(uint32_t)MOD_MOD2)) continue;
+        if (b.mouse || !bindMatches(b, mods, key)) continue;
         hits.push_back(b);
     }
     for (auto& b : hits) {
@@ -775,6 +916,10 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         }
         emit("changefloatingmode", std::format("{},{}", hexAddr(w->id), w->floating ? 1 : 0));
         arrange(w->workspace);
+        return "ok";
+    }
+    if (name == "mouse") { // from a mouse bind: hl.dsp.window.drag() / resize(), bindm = ..., movewindow / resizewindow
+        beginDrag(arg == "resizewindow");
         return "ok";
     }
     if (name == "fullscreen") {

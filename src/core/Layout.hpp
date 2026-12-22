@@ -20,11 +20,16 @@ class Layout {
   public:
     virtual ~Layout() = default;
     virtual const char* name() const = 0;
-    virtual void        add(WindowManager& wm, Window& w, Window* focused) = 0;
+    // cursor: where the mouse is, if known. drop: the window was dragged there, so it goes where the
+    // cursor is rather than next to the focused window.
+    struct Cursor { double x = 0, y = 0; bool drop = false; };
+    virtual void        add(WindowManager& wm, Window& w, Window* focused, const Cursor* cursor = nullptr) = 0;
     virtual void        remove(WindowManager& wm, Window& w) = 0;
     virtual void        arrange(WindowManager& wm, int workspace, const Box& area) = 0;
     virtual void        swap(WindowManager& wm, Window& a, Window& b) = 0;
     virtual void        resizeActive(WindowManager& wm, Window& w, double dx, double dy) {}
+    // Mouse resize: move the window's left or right and top or bottom edge by dx, dy.
+    virtual void        dragEdges(WindowManager& wm, Window& w, bool left, bool top, double dx, double dy) {}
     virtual std::string message(WindowManager& wm, Window* focused, const std::string& msg) { return "unknown layoutmsg"; }
     virtual std::string toggleSplit(WindowManager& wm, Window& w) { return "togglesplit is a dwindle dispatcher"; }
     virtual std::string swapSplit(WindowManager& wm, Window& w) { return "swapsplit is a dwindle dispatcher"; }

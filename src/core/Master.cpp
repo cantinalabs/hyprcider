@@ -15,14 +15,28 @@ struct WsState {
     int                   masters = 1;
     double                mfact   = -1; // -1: use master:mfact
     std::string           orientation;  // empty: use master:orientation
+    std::map<WindowID, double> weight;  // share of its column, once resized with the mouse
 };
 
 class Master final : public Layout {
   public:
     const char* name() const override { return "master"; }
 
-    void add(WindowManager& wm, Window& w, Window* focused) override {
+    void add(WindowManager& wm, Window& w, Window* focused, const Cursor* cursor) override {
         auto& s   = m_ws[w.workspace];
+        s.weight.clear();
+        if (cursor && cursor->drop && wm.config().getInt("master:drop_at_cursor")) {
+            // take the place of the window under the cursor, or the one after it from its far half
+            const std::string o = s.orientation.empty() ? wm.config().getStr("master:orientation") : s.orientation;
+            const bool vertical = o != "top" && o != "bottom";
+            for (size_t i = 0; i < s.order.size(); ++i) {
+                auto* t = wm.window(s.order[i]);
+                if (!t || cursor->x < t->target.x || cursor->x > t->target.right() || cursor->y < t->target.y || cursor->y > t->target.bottom()) continue;
+                const bool after = vertical ? cursor->y > t->target.cy() : cursor->x > t->target.cx();
+                s.order.insert(s.order.begin() + i + (after && (int)i >= s.masters ? 1 : 0), w.id);
+                return;
+            }
+        }
         auto  st  = wm.config().getStr("master:new_status");
         bool  top = wm.config().getInt("master:new_on_top");
         if (s.order.empty() || st == "master") s.order.insert(s.order.begin(), w.id);
@@ -34,6 +48,7 @@ class Master final : public Layout {
         auto it = m_ws.find(w.workspace);
         if (it == m_ws.end()) return;
         std::erase(it->second.order, w.id);
+        it->second.weight.clear();
     }
 
     void arrange(WindowManager& wm, int ws, const Box& area) override {
@@ -56,9 +71,13 @@ class Master final : public Layout {
             return m;
         };
         auto stack = [&](size_t from, size_t count, Box b, bool vertical) {
-            std::vector<double> mins;
-            for (size_t i = 0; i < count; ++i) mins.push_back(needs(from + i, vertical));
-            const auto sizes = shareOut(vertical ? b.h : b.w, std::vector<double>(count, 1.0), mins);
+            std::vector<double> mins, weights;
+            for (size_t i = 0; i < count; ++i) {
+                mins.push_back(needs(from + i, vertical));
+                auto k = s.weight.find(s.order[from + i]);
+                weights.push_back(k == s.weight.end() ? 1.0 : k->second);
+            }
+            const auto sizes = shareOut(vertical ? b.h : b.w, weights, mins);
             double at = vertical ? b.y : b.x;
             for (size_t i = 0; i < count; ++i) {
                 Box c = b;
@@ -111,6 +130,36 @@ class Master final : public Layout {
         double mf = s.mfact > 0 ? s.mfact : wm.config().getFloat("master:mfact");
         mf += (isMaster != flipped ? delta : -delta);
         s.mfact = std::clamp(mf, 0.05, 0.95);
+    }
+
+    void dragEdges(WindowManager& wm, Window& w, bool left, bool top, double dx, double dy) override {
+        auto& s   = m_ws[w.workspace];
+        auto* mon = wm.monitorById(w.monitor);
+        const long i = std::ranges::find(s.order, w.id) - s.order.begin(), n = s.order.size();
+        if (!mon || i >= n) return;
+        const std::string o = s.orientation.empty() ? wm.config().getStr("master:orientation") : s.orientation;
+        const bool columns = o != "top" && o != "bottom";
+        // the line between master and stack
+        const double along = columns ? dx / mon->usable.w : dy / mon->usable.h;
+        if (n > s.masters && along != 0) {
+            double mf = s.mfact > 0 ? s.mfact : wm.config().getFloat("master:mfact");
+            if (o == "center") mf += 2 * ((i < s.masters ? left : w.target.cx() < mon->usable.cx()) ? -along : along);
+            else mf += o == "right" || o == "bottom" ? -along : along;
+            s.mfact = std::clamp(mf, 0.05, 0.95);
+        }
+        // the line between two windows of the same column
+        const long   lo = i < s.masters ? 0 : s.masters, hi = i < s.masters ? std::min<long>(s.masters, n) : n;
+        const double d  = columns ? dy : dx;
+        if (d == 0 || hi - lo < 2 || o == "center") return;
+        bool nearEdge = columns ? top : left;
+        if (nearEdge && i == lo) nearEdge = false;
+        else if (!nearEdge && i == hi - 1) nearEdge = true;
+        auto size = [&](long k) { auto* t = wm.window(s.order[k]); return !t ? 1.0 : columns ? t->target.h : t->target.w; };
+        const long   j = nearEdge ? i - 1 : i + 1;
+        const double grow = std::clamp(nearEdge ? -d : d, -(size(i) - 20), size(j) - 20);
+        std::map<WindowID, double> share;
+        for (long k = lo; k < hi; ++k) share[s.order[k]] = std::max(1.0, size(k) + (k == i ? grow : k == j ? -grow : 0));
+        for (auto& [id, v] : share) s.weight[id] = v;
     }
 
     std::string message(WindowManager& wm, Window* f, const std::string& full) override {

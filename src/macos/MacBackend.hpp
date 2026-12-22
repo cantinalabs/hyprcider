@@ -31,6 +31,7 @@ class MacBackend final : public IBackend {
     void exec(const std::string& cmd, const std::vector<std::pair<std::string, std::string>>& env) override;
     void warpCursor(double x, double y) override;
     std::pair<double, double> cursorPos() override;
+    std::optional<WindowID> windowAt(double x, double y) override;
     void showErrorBar(const std::vector<std::string>& lines) override;
     void notify(const std::string& text, int ms) override;
     void quit() override;
@@ -38,6 +39,8 @@ class MacBackend final : public IBackend {
     // called from C callbacks
     void onAXEvent(AXUIElementRef el, CFStringRef notif);
     bool onKey(CGEventType type, CGEventRef ev);
+    bool onMouse(CGEventType type, CGEventRef ev);
+    void tapRestarted();
     void watchApp(pid_t pid);
     void unwatchApp(pid_t pid);
     void appActivated(pid_t pid);
@@ -59,6 +62,8 @@ class MacBackend final : public IBackend {
     bool     throughDock(); // animate with the Dock payload rather than Accessibility
     void     settled(WindowID id, const Box& asked, const Box& got);
     void     startEventTap();
+    uint32_t modsFrom(CGEventFlags f) const;
+    void     flushMotion();
     void     watchConfig();
     std::string method() const;
 
@@ -75,6 +80,9 @@ class MacBackend final : public IBackend {
     std::map<WindowID, int>           m_moveSerial;
     std::string                       m_methodOverride;
     uint32_t                          m_lastFlags = 0;
+    CGPoint                           m_mouse{};            // newest position, handled at most once per frame
+    bool                              m_mouseQueued = false;
+    CFAbsoluteTime                    m_mouseHandled = 0;
     void*                             m_errorPanel = nullptr; // NSPanel*, bridged
     void*                             m_notifyPanel = nullptr;
     void*                             m_configSource = nullptr;

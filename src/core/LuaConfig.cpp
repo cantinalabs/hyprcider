@@ -142,6 +142,7 @@ DSP(dClose) { pushDsp(L, self(L), "killactive", ""); return 1; }
 DSP(dPseudo) { pushDsp(L, self(L), "pseudo", ""); return 1; }
 DSP(dCenter) { pushDsp(L, self(L), "centerwindow", ""); return 1; }
 DSP(dPin) { pushDsp(L, self(L), "pin", ""); return 1; }
+DSP(dDrag) { pushDsp(L, self(L), "mouse", "movewindow"); return 1; }
 DSP(dNoop) { pushDsp(L, self(L), "pass", ""); return 1; }
 DSP(dToggleSpecial) { pushDsp(L, self(L), "togglespecialworkspace", lua_isstring(L, 1) ? lua_tostring(L, 1) : ""); return 1; }
 DSP(dFloat) {
@@ -182,7 +183,7 @@ DSP(dSwap) {
     return 1;
 }
 DSP(dResize) {
-    if (!lua_istable(L, 1)) { pushDsp(L, self(L), "pass", ""); return 1; } // mouse resize: M1
+    if (!lua_istable(L, 1)) { pushDsp(L, self(L), "mouse", "resizewindow"); return 1; } // hl.bind(..., { mouse = true })
     auto x = optNum(L, 1, "x"), y = optNum(L, 1, "y");
     bool rel = optBool(L, 1, "relative").value_or(false);
     pushDsp(L, self(L), "resizeactive", std::format("{}{} {}", rel ? "" : "exact ", x.value_or(0), y.value_or(0)));
@@ -518,7 +519,7 @@ void Config::loadLua() {
     setFn(L, this, "pin", dPin);
     setFn(L, this, "cycle_next", dCycle);
     setFn(L, this, "resize", dResize);
-    setFn(L, this, "drag", dNoop); // mouse drag binds: M1
+    setFn(L, this, "drag", dDrag);
     setUnknownHandler(L, this, "dsp.window.");
     lua_setfield(L, -2, "window");
     lua_newtable(L); // hl.dsp.workspace

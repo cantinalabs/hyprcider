@@ -47,9 +47,11 @@ static CGEventRef tapCallback(CGEventTapProxy, CGEventType type, CGEventRef ev, 
     if (!g_backend) return ev;
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         if (g_backend->tap) CGEventTapEnable(g_backend->tap, true);
+        g_backend->tapRestarted();
         return ev;
     }
-    return g_backend->onKey(type, ev) ? nullptr : ev;
+    const bool key = type == kCGEventKeyDown || type == kCGEventKeyUp || type == kCGEventFlagsChanged;
+    return (key ? g_backend->onKey(type, ev) : g_backend->onMouse(type, ev)) ? nullptr : ev;
 }
 
 // ------------------------------------------------------------------ setup
@@ -435,7 +437,11 @@ void MacBackend::notify(const std::string& text, int ms) {
 
 // ------------------------------------------------------------------ keybinds
 void MacBackend::startEventTap() {
-    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventFlagsChanged);
+    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventFlagsChanged) |
+                       CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp) | CGEventMaskBit(kCGEventLeftMouseDragged) |
+                       CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventRightMouseUp) | CGEventMaskBit(kCGEventRightMouseDragged) |
+                       CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp) | CGEventMaskBit(kCGEventOtherMouseDragged) |
+                       CGEventMaskBit(kCGEventScrollWheel);
     tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, tapCallback, nullptr);
     if (!tap) { log(LogLevel::Err, "could not create the key event tap: allow hyprmac in Privacy & Security > Accessibility and Input Monitoring"); return; }
     CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(nullptr, tap, 0);
@@ -444,10 +450,7 @@ void MacBackend::startEventTap() {
     CGEventTapEnable(tap, true);
 }
 
-bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
-    if (!m_wm) return false;
-    const uint16_t code  = (uint16_t)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
-    const CGEventFlags f = CGEventGetFlags(ev);
+uint32_t MacBackend::modsFrom(CGEventFlags f) const {
     // SUPER is Cmd by default (where Super sits on a Mac keyboard); hyprmac:super_key can make it Option or Control.
     const std::string superKey = m_cfg.getStr("hyprmac:super_key");
     const bool cmd = f & kCGEventFlagMaskCommand, opt = f & kCGEventFlagMaskAlternate, ctl = f & kCGEventFlagMaskControl;
@@ -457,7 +460,68 @@ bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
     if (superKey == "option") { if (opt) mods |= MOD_SUPER; if (cmd) mods |= MOD_ALT; if (ctl) mods |= MOD_CTRL; }
     else if (superKey == "ctrl") { if (ctl) mods |= MOD_SUPER; if (cmd) mods |= MOD_CTRL; if (opt) mods |= MOD_ALT; }
     else { if (cmd) mods |= MOD_SUPER; if (opt) mods |= MOD_ALT; if (ctl) mods |= MOD_CTRL; }
+    return mods;
+}
 
+void MacBackend::flushMotion() {
+    m_mouseQueued  = false;
+    m_mouseHandled = CFAbsoluteTimeGetCurrent();
+    if (m_wm) m_wm->handleMotion(m_mouse.x, m_mouse.y);
+}
+
+// The tap was off for a moment, so a button release may have been missed.
+void MacBackend::tapRestarted() {
+    if (!m_wm || !m_wm->dragging()) return;
+    for (auto b : {kCGMouseButtonLeft, kCGMouseButtonRight, kCGMouseButtonCenter})
+        if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, b)) return;
+    m_wm->endDrag();
+}
+
+bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
+    if (!m_wm) return false;
+    const CGPoint  p    = CGEventGetLocation(ev);
+    const uint32_t mods = modsFrom(CGEventGetFlags(ev));
+    if (type == kCGEventScrollWheel) {
+        const int64_t dy = CGEventGetIntegerValueField(ev, kCGScrollWheelEventPointDeltaAxis1);
+        return dy != 0 && m_wm->handleScroll(mods, dy > 0);
+    }
+    if (type == kCGEventLeftMouseDragged || type == kCGEventRightMouseDragged || type == kCGEventOtherMouseDragged) {
+        if (!m_wm->dragging()) return false;
+        // Mice report up to 1000 times a second; the screen can't show more than one position per frame.
+        m_mouse = p;
+        if (!m_mouseQueued) {
+            m_mouseQueued = true;
+            const double wait = std::clamp(m_mouseHandled + 0.008 - CFAbsoluteTimeGetCurrent(), 0.0, 0.008);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (m_mouseQueued) this->flushMotion(); });
+        }
+        return true;
+    }
+    const bool down = type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown;
+    const int64_t n = CGEventGetIntegerValueField(ev, kCGMouseEventButtonNumber);
+    m_mouseQueued = false; // the release carries the final position itself
+    return m_wm->handleButton(mods, 272 + (int)n, down, p.x, p.y);
+}
+
+std::optional<WindowID> MacBackend::windowAt(double x, double y) {
+    // front to back; a menu, the Dock or another app's panel on top means "none of ours"
+    NSArray* infos = (__bridge_transfer NSArray*)CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    for (NSDictionary* d in infos) {
+        CGRect r;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d[(__bridge id)kCGWindowBounds], &r) || !CGRectContainsPoint(r, CGPointMake(x, y))) continue;
+        if ([d[(__bridge id)kCGWindowAlpha] doubleValue] < 0.05) continue;
+        const WindowID wid = [d[(__bridge id)kCGWindowNumber] unsignedIntValue];
+        if (m_windows.contains(wid)) return wid;
+        if ([d[(__bridge id)kCGWindowLayer] intValue] >= 1000 || [d[(__bridge id)kCGWindowOwnerPID] intValue] == getpid()) continue; // screen-wide overlays, our own bar
+        return 0;
+    }
+    return 0;
+}
+
+bool MacBackend::onKey(CGEventType type, CGEventRef ev) {
+    if (!m_wm) return false;
+    const uint16_t code  = (uint16_t)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
+    const CGEventFlags f = CGEventGetFlags(ev);
+    const uint32_t mods = modsFrom(f);
     std::string name = keyNameFor(code);
     if (name.empty()) return false;
     if (type == kCGEventFlagsChanged) {

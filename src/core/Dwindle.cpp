@@ -27,14 +27,16 @@ class Dwindle final : public Layout {
   public:
     const char* name() const override { return "dwindle"; }
 
-    void add(WindowManager& wm, Window& w, Window* focused) override {
+    void add(WindowManager& wm, Window& w, Window* focused, const Cursor* cursor) override {
         auto& root = m_roots[w.workspace];
         auto  leaf = std::make_unique<Node>();
         leaf->wid  = w.id;
         if (!root) { root = std::move(leaf); return; }
 
         Node* target = nullptr;
-        if (focused && focused->workspace == w.workspace && !focused->floating && focused->id != w.id) target = find(root.get(), focused->id);
+        const bool drop = cursor && cursor->drop;
+        if (drop) target = leafAt(root.get(), cursor->x, cursor->y);
+        else if (focused && focused->workspace == w.workspace && !focused->floating && focused->id != w.id) target = find(root.get(), focused->id);
         if (!target) target = lastLeaf(root.get());
 
         auto& cfg      = wm.config();
@@ -44,8 +46,14 @@ class Dwindle final : public Layout {
         const double mult = std::max(0.01, cfg.getFloat("dwindle:split_width_multiplier"));
         split->splitTop = split->box.h * mult > split->box.w;
         const int force = (int)cfg.getInt("dwindle:force_split");
-        // force_split 1 puts the new window left/top, 0 (follow mouse, no cursor info here) and 2 put it right/bottom.
-        const bool newFirst = force == 1;
+        // force_split 1 puts the new window left/top, 2 right/bottom. 0, and any dropped window, follows
+        // the mouse: left/top when the cursor is in that half.
+        bool newFirst = force == 1;
+        if (cursor && (force == 0 || drop)) {
+            const Box& b = split->box;
+            const double h = split->splitTop ? b.h / 2 : b.h, v = split->splitTop ? b.w : b.w / 2;
+            newFirst = cursor->x >= b.x && cursor->x < b.x + v && cursor->y >= b.y && cursor->y < b.y + h;
+        }
 
         Node* parent = target->parent;
         std::unique_ptr<Node> targetOwned = parent ? std::move(parent->child[parent->child[0].get() == target ? 0 : 1]) : std::move(root);
@@ -112,6 +120,13 @@ class Dwindle final : public Layout {
         adjust(true, dy);
     }
 
+    void dragEdges(WindowManager& wm, Window& w, bool left, bool top, double dx, double dy) override {
+        Node* n = findOn(w);
+        if (!n) return;
+        dragEdge(n, false, left, dx);
+        dragEdge(n, true, top, dy);
+    }
+
     std::string toggleSplit(WindowManager& wm, Window& w) override {
         Node* n = findOn(w);
         if (!n || !n->parent) return "ok";
@@ -136,6 +151,37 @@ class Dwindle final : public Layout {
     }
 
   private:
+    // Moves the split line at n's near (left/top) or far edge. An edge on the screen border has no
+    // line, so the opposite one moves instead (Hyprland's smart_resizing).
+    static void dragEdge(Node* n, bool vertical, bool nearEdge, double d) {
+        if (d == 0) return;
+        auto lineAt = [&](bool atNear) -> Node* {
+            for (Node* c = n; c->parent; c = c->parent)
+                if (c->parent->top == vertical && (c->parent->child[1].get() == c) == atNear) return c->parent;
+            return nullptr;
+        };
+        Node* line = lineAt(nearEdge);
+        if (!line) { nearEdge = !nearEdge; line = lineAt(nearEdge); }
+        if (!line) return;
+        const double size = vertical ? line->box.h : line->box.w;
+        if (size <= 0) return;
+        line->ratio = std::clamp(line->used + 2 * d / size, 0.1, 1.9);
+        d = (line->ratio - line->used) * size / 2;
+        // splits between the line and the window: keep the window's other edge where it is
+        for (Node* c = n; c->parent != line; c = c->parent) {
+            Node* p = c->parent;
+            if (p->top != vertical) continue;
+            const double s = vertical ? p->box.h : p->box.w, first = p->used / 2 * s, now = nearEdge ? s - d : s + d;
+            if (now > 1) p->ratio = std::clamp(2 * (nearEdge ? first - d : first) / now, 0.1, 1.9);
+        }
+    }
+    static Node* leafAt(Node* n, double x, double y) {
+        while (n && !n->leaf()) { // the half the point is in, or the nearer one
+            const Box& a = n->child[0]->box;
+            n = n->child[(n->top ? y >= a.bottom() : x >= a.right()) ? 1 : 0].get();
+        }
+        return n;
+    }
     Node* findOn(Window& w) {
         auto it = m_roots.find(w.workspace);
         return it == m_roots.end() ? nullptr : find(it->second.get(), w.id);

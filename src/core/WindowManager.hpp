@@ -3,8 +3,10 @@
 #include "Config.hpp"
 #include "Layout.hpp"
 #include "Window.hpp"
+#include <chrono>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <string>
@@ -35,6 +37,13 @@ class WindowManager {
     void windowSettled(WindowID id, const Box& got); // the size an app really took after we placed it
     // Returns true when a bind consumed the key. key uses Hyprland names.
     bool handleKey(uint32_t mods, const std::string& key, bool pressed, bool isRepeat);
+    // Mouse, in the same coordinates as window frames. button is a Linux code: 272 left, 273 right, 274 middle.
+    // True when a bind took it, and then the app under the cursor shouldn't see it.
+    bool handleButton(uint32_t mods, int button, bool pressed, double x, double y);
+    void handleMotion(double x, double y);
+    bool handleScroll(uint32_t mods, bool up);
+    bool dragging() const { return m_drag.id != 0; }
+    void endDrag();
     void reloadConfig();
     void retileAll() { for (auto& m : m_monitors) arrangeMonitor(m); }
     // hyprland.lua can ask for a reload from inside a bind; it runs once the Lua call returns.
@@ -102,6 +111,25 @@ class WindowManager {
     std::vector<Bind>          m_heldReleaseBinds;
     bool                       m_reloadPending = false;
     void                       runBind(const Bind& b);
+    bool                       bindMatches(const Bind& b, uint32_t mods, const std::string& key) const;
+
+    // SUPER+drag. A tiled window leaves the layout while it is carried and is tiled again where it is dropped.
+    struct Drag {
+        WindowID id = 0;
+        bool     resize = false, started = false, wasTiled = false, left = false, top = false;
+        int      button = 0;
+        double   x0 = 0, y0 = 0, x = 0, y = 0; // where the button went down; last position
+        Box      box, oldFloatBox;             // geometry at the start; to restore after a tiled drag
+        bool     hadFloatBox = false;
+    };
+    Drag                       m_drag;
+    struct { int button = 0; double x = 0, y = 0; } m_press; // set while mouse binds run
+    std::set<int>              m_heldButtons;                // presses we took, whose release is ours too
+    std::chrono::steady_clock::time_point m_lastScroll{};
+    void                       beginDrag(bool resize);
+    void                       placeNow(Window& w);
+    Window*                    windowUnder(double x, double y);
+    Monitor*                   monitorAt(double x, double y);
 };
 
 } // namespace hm

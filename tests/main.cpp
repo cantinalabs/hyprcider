@@ -304,6 +304,105 @@ static void testMinimumSizes() {
     CHECK(wm.windows().at(1).target == (Box{22, 47, 1876, 1011}));
 }
 
+static void testMouse(const char* path) { // the stock config's SUPER + left/right drag, in both config languages
+    Config c(path);
+    c.load();
+    FakeBackend be;
+    WindowManager wm(c, be);
+    Monitor second = testMonitor();
+    second.id = 1; second.name = "DP-1"; second.full.x = second.usable.x = 1920;
+    wm.setMonitors({testMonitor(), second});
+    for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, "app")); // 1 left; 2 top right, 3 bottom right
+    auto box = [&](int i) { return wm.windows().at(i).target; };
+    const Box left = box(1), tr = box(2), br = box(3);
+    CHECK(left.right() < tr.x && tr.bottom() < br.y);
+
+    CHECK(!wm.handleButton(0, 272, true, 300, 300)); // a plain click belongs to the app
+    CHECK(!wm.handleButton(0, 272, false, 300, 300));
+    CHECK(wm.handleButton(MOD_SUPER, 272, true, 300, 300));  // SUPER+click without moving changes nothing
+    CHECK(wm.handleButton(MOD_SUPER, 272, false, 300, 300));
+    CHECK(box(1) == left && !wm.windows().at(1).floating);
+
+    // carry 1 to the lower half of 3: it leaves the layout, follows the cursor, and is tiled there
+    wm.handleButton(MOD_SUPER, 272, true, 300, 300);
+    wm.handleMotion(400, 400);
+    CHECK(wm.windows().at(1).floating && box(2).x < 100);
+    CHECK(std::abs(box(1).cx() - 400) < 2 && std::abs(box(1).cy() - 400) < 2);
+    CHECK(!be.calls.empty() && !be.calls.back().second.enabled); // sticks to the cursor, no easing
+    wm.handleMotion(1500, 900);
+    CHECK(wm.handleButton(MOD_SUPER, 272, false, 1500, 900));
+    CHECK(!wm.windows().at(1).floating && !wm.dragging());
+    CHECK(overlaps(wm) == 0 && box(1).x <= 1500 && box(1).right() >= 1500 && box(1).y <= 900 && box(1).bottom() >= 900);
+
+    // right-drag moves the split line with the cursor
+    int west = 0, east = 0;
+    for (int i = 1; i <= 3; ++i) { if (box(i).x < 30 && box(i).right() < 1800) west = i; if (box(i).right() > 1890 && box(i).x > 30) east = i; }
+    if (west && east) {
+        const double w0 = box(west).w;
+        const double gx = box(west).right() - 10, gy = box(west).cy();
+        CHECK(wm.handleButton(MOD_SUPER, 273, true, gx, gy));
+        wm.handleMotion(gx - 60, gy);
+        wm.handleMotion(gx - 100, gy);
+        CHECK(std::abs(box(west).w - (w0 - 100)) < 3);
+        CHECK(wm.handleButton(MOD_SUPER, 273, false, gx - 100, gy));
+        CHECK(overlaps(wm) == 0);
+        // grabbed at the screen edge, the inner edge moves instead
+        const double w1 = box(west).w;
+        wm.handleButton(MOD_SUPER, 273, true, box(west).x + 5, gy);
+        wm.handleMotion(box(west).x + 85, gy);
+        wm.handleButton(MOD_SUPER, 273, false, box(west).x + 85, gy);
+        CHECK(std::abs(box(west).w - (w1 + 80)) < 3);
+    } else CHECK(!"windows side by side");
+
+    // to the other monitor
+    wm.handleButton(MOD_SUPER, 272, true, box(2).cx(), box(2).cy());
+    wm.handleMotion(2500, 500);
+    wm.handleButton(MOD_SUPER, 272, false, 2500, 500);
+    CHECK(wm.windows().at(2).monitor == 1 && wm.windows().at(2).workspace == 2 && box(2).x == 1942);
+
+    // floating: moves freely, resizes from the nearest corner, stays floating
+    wm.dispatch("focuswindow", "address:0x3");
+    wm.dispatch("togglefloating", "");
+    Box f = box(3);
+    wm.handleButton(MOD_SUPER, 272, true, f.cx(), f.cy());
+    wm.handleButton(MOD_SUPER, 272, false, f.cx() + 30, f.cy() - 20);
+    CHECK(wm.windows().at(3).floating && std::abs(box(3).x - f.x - 30) < 2 && std::abs(box(3).y - f.y + 20) < 2);
+    f = box(3);
+    wm.handleButton(MOD_SUPER, 273, true, f.x + 5, f.y + 5);
+    wm.handleButton(MOD_SUPER, 273, false, f.x + 45, f.y + 25);
+    CHECK(std::abs(box(3).x - f.x - 40) < 2 && std::abs(box(3).right() - f.right()) < 2 && std::abs(box(3).h - f.h + 20) < 2);
+
+    // SUPER + scroll goes through workspaces, one step per flick; plain scrolling is the app's
+    CHECK(!wm.handleScroll(0, true));
+    const int before = wm.focusedMonitor()->activeWorkspace;
+    wm.dispatch("workspace", "1");
+    wm.windowOpened(mk(9, "b"));
+    wm.dispatch("movetoworkspacesilent", "7");
+    CHECK(wm.handleScroll(MOD_SUPER, true));
+    CHECK(wm.handleScroll(MOD_SUPER, true)); // within scroll_event_delay: taken, not acted on
+    CHECK(wm.focusedMonitor()->activeWorkspace != 1 || before != 1);
+}
+
+static void testMouseMaster() {
+    Config c("../examples/hyprland.conf");
+    c.load();
+    c.keyword("general:layout", "master");
+    FakeBackend be;
+    WindowManager wm(c, be);
+    wm.setMonitors({testMonitor()});
+    for (int i = 1; i <= 3; ++i) wm.windowOpened(mk(i, "app")); // 3 is master; 2 then 1 on the right
+    auto box = [&](int i) { return wm.windows().at(i).target; };
+    const Box m = box(3), up = box(2);
+    wm.handleButton(MOD_SUPER, 273, true, up.x + 5, up.bottom() - 5); // bottom left corner of the upper stack window
+    wm.handleMotion(up.x - 95, up.bottom() + 45);
+    wm.handleButton(MOD_SUPER, 273, false, up.x - 95, up.bottom() + 45);
+    CHECK(std::abs(box(3).w - (m.w - 100)) < 3 && std::abs(box(2).h - (up.h + 50)) < 3 && overlaps(wm) == 0);
+    wm.handleButton(MOD_SUPER, 272, true, box(1).cx(), box(1).cy()); // drop 1 on the master: it takes its place
+    wm.handleMotion(300, 300);
+    wm.handleButton(MOD_SUPER, 272, false, 300, 300);
+    CHECK(box(1).x == 22 && box(3).x > box(1).right() && overlaps(wm) == 0);
+}
+
 static void testWorkspaceAnimation() {
     Config c("../examples/hyprland.conf");
     c.load();
@@ -504,6 +603,9 @@ int main(int argc, char** argv) {
     testDwindle();
     testMaster();
     testMinimumSizes();
+    testMouse("../examples/hyprland.conf");
+    testMouse("../examples/hyprland.lua");
+    testMouseMaster();
     testWorkspaceAnimation();
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
     if (argc > 1) testLua(argv[1]);
