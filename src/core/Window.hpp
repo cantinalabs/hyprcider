@@ -31,6 +31,7 @@ struct Window {
     uint64_t    focusSerial = 0; // bigger = more recently focused
     float       opacityActive = 1.f, opacityInactive = 1.f;
     bool        noInitialFocus = false, noAnim = false;
+    uint64_t    desktop = 0;     // when it was found there: the macOS Desktop it is on
 
     std::string address() const { return addressOf(id); }
 };

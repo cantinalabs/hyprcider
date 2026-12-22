@@ -4,6 +4,7 @@
 #include "SAClient.hpp"
 #include "core/Backend.hpp"
 #include "core/Config.hpp"
+#include "core/Window.hpp"
 #import <ApplicationServices/ApplicationServices.h>
 #include <atomic>
 #include <functional>
@@ -61,11 +62,13 @@ class MacBackend final : public IBackend {
         AXUIElementRef ax  = nullptr;
         pid_t          pid = 0;
     };
-    void     trackWindow(AXUIElementRef win, pid_t pid);
+    void     trackWindow(AXUIElementRef win, pid_t pid, uint64_t desktop = 0);
+    std::map<WindowID, AXUIElementRef> elementsFor(pid_t pid, const std::set<WindowID>& wanted);
     void     untrack(WindowID id);
     // Apps don't report every window that goes or comes: many only hide the window you close, tabs
     // swap one window for another, some start too slowly to be asked. So compare what we tile with
-    // what is really on screen, twice a second and right after anything that hints at a change.
+    // what macOS says is on each Desktop, twice a second and right after anything that hints at a
+    // change. Desktops out of sight are included: they are laid out before the user gets there.
     void     reconcile();
     void     reconcileSoon();
     void     refreshDesktops();
@@ -99,6 +102,7 @@ class MacBackend final : public IBackend {
     std::map<WindowID, int>           m_untaken;  // on screen, but not (yet) a window we tile: times looked at
     bool                              m_soon = false;
     std::set<uint64_t>                m_desktops;       // showing now
+    std::vector<Window>*              m_batch = nullptr; // set while windows that were there already are collected
     CFAbsoluteTime                    m_desktopSince = 0;
     std::set<WindowID>                m_parked;   // hidden with their workspace
     std::map<WindowID, int>           m_moveSerial;

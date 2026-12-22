@@ -30,6 +30,8 @@ CGError      SLSTransactionCommit(CFTypeRef transaction, int synchronous);
 CGError      SLSTransactionSetWindowTransform(CFTypeRef transaction, uint32_t wid, int unknown, int unknown2, CGAffineTransform t);
 CFArrayRef   SLSCopyManagedDisplaySpaces(int cid);                               // reading these works with SIP on
 CFArrayRef   SLSCopySpacesForWindows(int cid, int selector, CFArrayRef windows);
+CFArrayRef   SLSCopyWindowsWithOptionsAndTags(int cid, uint32_t owner, CFArrayRef spaces, uint32_t options, uint64_t* set_tags, uint64_t* clear_tags);
+AXUIElementRef _AXUIElementCreateWithRemoteToken(CFDataRef token);
 CFArrayRef   SLSHWCaptureWindowList(int cid, uint32_t* window_list, int window_count, uint32_t options);
 }
 

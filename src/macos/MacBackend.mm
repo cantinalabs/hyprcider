@@ -138,9 +138,14 @@ void MacBackend::start() {
     for (NSDictionary* d in infos) if ([d[(__bridge id)kCGWindowLayer] intValue] == 0) all.push_back([d[(__bridge id)kCGWindowNumber] unsignedIntValue]);
     m_anim.restoreAll(all);
 
+    std::vector<Window> there;
+    m_batch = &there;
     for (NSRunningApplication* app in NSWorkspace.sharedWorkspace.runningApplications)
         if (app.activationPolicy == NSApplicationActivationPolicyRegular) watchApp(app.processIdentifier);
     for (pid_t pid : onlyPids) watchApp(pid); // asked for by name, so even one without a Dock icon
+    reconcile(); // the other Desktops
+    m_batch = nullptr;
+    m_wm->windowsFound(std::move(there));
 
     NSNotificationCenter* nc = NSWorkspace.sharedWorkspace.notificationCenter;
     [nc addObserverForName:NSWorkspaceDidLaunchApplicationNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* n) {
@@ -226,7 +231,7 @@ void MacBackend::unwatchApp(pid_t pid) {
     if (auto it = m_apps.find(pid); it != m_apps.end()) { CFRelease(it->second); m_apps.erase(it); }
 }
 
-void MacBackend::trackWindow(AXUIElementRef win, pid_t pid) {
+void MacBackend::trackWindow(AXUIElementRef win, pid_t pid, uint64_t desktop) {
     uint32_t wid = 0;
     if (_AXUIElementGetWindow(win, &wid) != kAXErrorSuccess || !wid || m_windows.contains(wid)) return;
     if (axString(win, kAXRoleAttribute) != "AXWindow" || axBool(win, kAXMinimizedAttribute)) return;
@@ -234,8 +239,8 @@ void MacBackend::trackWindow(AXUIElementRef win, pid_t pid) {
     const bool standard   = sub == "AXStandardWindow";
     if (!standard && sub != "AXDialog" && sub != "AXFloatingWindow") return; // sheets, popovers, tooltips
 
-    // On another Desktop: it gets its place when the user goes there.
-    if (const auto on = desktopsOf(wid); !on.empty() && !m_desktops.empty() && std::ranges::none_of(on, [&](uint64_t d) { return m_desktops.contains(d); })) return;
+    // On another Desktop: reconcile knows which.
+    if (const auto on = desktopsOf(wid); !desktop && !on.empty() && !m_desktops.empty() && std::ranges::none_of(on, [&](uint64_t d) { return m_desktops.contains(d); })) return;
 
     // Exactly where another window of the app is? That is a new tab. Wait and see which of the two stays.
     const Box frame = axFrame(win);
@@ -258,7 +263,10 @@ void MacBackend::trackWindow(AXUIElementRef win, pid_t pid) {
     w.frame    = frame;
     w.floating = !standard || !settable;
     m_expected[wid] = w.frame;
-    if (m_wm) m_wm->windowOpened(w);
+    if (auto* m = monitorAt(frame)) w.monitor = m->id;
+    w.desktop = desktop;
+    if (m_batch) m_batch->push_back(w);
+    else if (m_wm) m_wm->windowOpened(w);
 }
 
 void MacBackend::listen(WindowID id) {
@@ -284,92 +292,147 @@ void MacBackend::reconcile() {
     NSDictionary* session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
     if (!session || [session[@"CGSSessionScreenIsLocked"] boolValue] || ![session[(__bridge NSString*)kCGSessionOnConsoleKey] boolValue]) return;
 
-    struct Shown { pid_t pid; Box frame; };
-    std::map<WindowID, Shown> shown;
-    NSArray* infos = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-    if (!infos.count) return;
     refreshDesktops();
-    if (CFAbsoluteTimeGetCurrent() - m_desktopSince < 0.05) return; // still changing
+    if (m_desktops.empty()) return;
+    // Which windows are on which Desktop. Only those that show there: not minimised, not a tab in the
+    // background, not hidden. This holds for every Desktop, also while macOS slides from one to another.
+    std::map<WindowID, std::vector<uint64_t>> on;
+    std::set<uint64_t> ordinary; // not taken by a full-screen app
+    NSArray* displays = CFBridgingRelease(SLSCopyManagedDisplaySpaces(SLSMainConnectionID()));
+    for (NSDictionary* d in displays)
+        for (NSDictionary* sp in d[@"Spaces"]) {
+            const uint64_t desk = [sp[@"id64"] unsignedLongLongValue];
+            if ([sp[@"type"] intValue] == 0) ordinary.insert(desk);
+            uint64_t set = 0, clear = 0;
+            CFArrayRef list = SLSCopyWindowsWithOptionsAndTags(SLSMainConnectionID(), 0, (__bridge CFArrayRef) @[@(desk)], 2, &set, &clear);
+            if (!list) return; // no answer is not the same as no windows
+            NSArray* ids = CFBridgingRelease(list);
+            for (NSNumber* n in ids) on[n.unsignedIntValue].push_back(desk);
+        }
+    if (on.empty()) return;
+
+    struct Shown { pid_t pid; Box frame; uint64_t desktop; };
+    std::map<WindowID, Shown> shown;
+    NSArray* infos = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
     for (NSDictionary* d in infos) {
+        const WindowID id = [d[(__bridge NSString*)kCGWindowNumber] unsignedIntValue];
+        auto where = on.find(id);
+        if (where == on.end()) continue;
         CGRect r{};
         CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d[(__bridge NSString*)kCGWindowBounds], &r);
-        if ([d[(__bridge NSString*)kCGWindowAlpha] doubleValue] <= 0) continue;
-        const WindowID id = [d[(__bridge NSString*)kCGWindowNumber] unsignedIntValue];
-        if (m_windows.contains(id) || ([d[(__bridge NSString*)kCGWindowLayer] intValue] == 0 && r.size.width > 60 && r.size.height > 60))
-            shown[id] = {[d[(__bridge NSString*)kCGWindowOwnerPID] intValue], Box{r.origin.x, r.origin.y, r.size.width, r.size.height}};
+        const bool sizeable = [d[(__bridge NSString*)kCGWindowLayer] intValue] == 0 && [d[(__bridge NSString*)kCGWindowAlpha] doubleValue] > 0 && r.size.width > 60 && r.size.height > 60;
+        if (!sizeable && !m_windows.contains(id)) continue;
+        uint64_t desk = where->second.front(); // on all Desktops: count it to the one in view
+        for (uint64_t x : where->second) if (m_desktops.contains(x)) desk = x;
+        shown[id] = {[d[(__bridge NSString*)kCGWindowOwnerPID] intValue], Box{r.origin.x, r.origin.y, r.size.width, r.size.height}, desk};
     }
+
     std::vector<WindowID> gone;
-    const auto now = CFAbsoluteTimeGetCurrent();
     struct Moved { WindowID id; int monitor; uint64_t desktop; };
-    std::vector<Moved>    moved;
-    std::set<uint64_t>    ordinary;
-    NSArray* displays = CFBridgingRelease(SLSCopyManagedDisplaySpaces(SLSMainConnectionID()));
-    for (NSDictionary* d in displays) for (NSDictionary* s in d[@"Spaces"]) if ([s[@"type"] intValue] == 0) ordinary.insert([s[@"id64"] unsignedLongLongValue]);
+    std::vector<Moved> moved;
+    const auto now = CFAbsoluteTimeGetCurrent();
     for (auto& [id, t] : m_windows) {
         auto& p = m_presence[id];
-        Window* w = m_wm->window(id);
+        const Window* w = m_wm->window(id);
         const uint64_t home = w ? m_wm->desktopOf(w->workspace) : 0;
-        if (shown.contains(id)) {
-            p.seen = true;
-            // on this Desktop, though its workspace is on another: moved in Mission Control
-            if (!home || m_desktops.contains(home) || m_mover.busy(id)) { p.missing = 0; continue; }
-            if (++p.missing >= 2) if (auto* m = monitorAt(shown[id].frame); m && m->desktop && m_desktops.contains(m->desktop)) moved.push_back({id, m->id, m->desktop});
+        auto s = shown.find(id);
+        if (s == shown.end()) {
+            if (!p.seen && now - p.since < 3) continue; // reported before it is shown
+            if (++p.missing >= 2) gone.push_back(id);
             continue;
         }
-        if (!p.seen && now - p.since < 3) continue; // reported before it is shown
-        const auto on = desktopsOf(id);
-        if (!on.empty() && std::ranges::none_of(on, [&](uint64_t d) { return m_desktops.contains(d); })) { // it is on a Desktop we don't see
-            if (std::ranges::find(on, home) != on.end() || !home) { p.missing = 0; continue; }
-            if (++p.missing < 2) continue;
-            if (ordinary.contains(on.front())) moved.push_back({id, w ? w->monitor : 0, on.front()});
-            else gone.push_back(id); // gone full screen: it has that Desktop to itself
-            continue;
-        }
-        if (home && !m_desktops.contains(home)) { p.missing = 0; continue; }
-        if (++p.missing >= 2) gone.push_back(id);
+        p.seen = true;
+        const auto&    where = on[id];
+        const uint64_t desk  = s->second.desktop;
+        // two monitors can show a Desktop each; between those we move windows ourselves
+        const bool right = !home || std::ranges::find(where, home) != where.end() || (m_desktops.contains(home) && m_desktops.contains(desk)) || m_mover.busy(id);
+        if (right) { p.missing = 0; continue; }
+        if (++p.missing < 2) continue;
+        if (!ordinary.contains(desk)) { gone.push_back(id); continue; } // full screen: it has that Desktop to itself
+        const Monitor* m = m_desktops.contains(desk) ? monitorAt(s->second.frame) : nullptr;
+        moved.push_back({id, m && m->desktop == desk ? m->id : w->monitor, desk});
     }
     for (auto& mv : moved) {
         m_presence[mv.id].missing = 0;
         m_wm->windowOnDesktop(mv.id, mv.monitor, mv.desktop);
     }
-    // Windows on screen that we don't know: a tab that came to the front, or one the app didn't report.
+
+    // Windows we don't know: a tab that came to the front, one the app didn't report, or on another Desktop.
     std::erase_if(m_untaken, [&](auto& u) { return !shown.contains(u.first); });
-    std::map<pid_t, NSArray*> lists;
+    std::map<pid_t, std::set<WindowID>> wanted;
     for (auto& [id, s] : shown) {
-        if (m_windows.contains(id) || m_untaken[id] >= 12) continue;
-        if (!m_observers.contains(s.pid)) {
-            ++m_untaken[id];
-            NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:s.pid];
-            if (app.activationPolicy == NSApplicationActivationPolicyRegular) watchApp(s.pid);
-            continue;
-        }
-        if (!lists.contains(s.pid)) {
-            CFTypeRef v = nullptr;
-            AXUIElementCopyAttributeValue(m_apps[s.pid], kAXWindowsAttribute, &v);
-            lists[s.pid] = v ? CFBridgingRelease(v) : @[];
-        }
+        if (m_windows.contains(id) || !ordinary.contains(s.desktop) || m_untaken[id] >= 12) continue;
         ++m_untaken[id];
-        for (__strong ::id el in lists[s.pid]) {
-            AXUIElementRef win = (__bridge AXUIElementRef)el;
-            uint32_t wid = 0;
-            if (_AXUIElementGetWindow(win, &wid) != kAXErrorSuccess || wid != id) continue;
+        if (m_observers.contains(s.pid)) { wanted[s.pid].insert(id); continue; }
+        NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:s.pid];
+        if (app.activationPolicy == NSApplicationActivationPolicyRegular) watchApp(s.pid);
+    }
+    const bool justArrived = now - m_desktopSince < 1.5;
+    std::vector<Window> there;
+    for (auto& [pid, ids] : wanted) {
+        for (auto& [id, win] : elementsFor(pid, ids)) {
+            const Shown s = shown[id];
             auto old = std::ranges::find_if(m_windows, [&](auto& w) {
-                return w.second.pid == s.pid && !shown.contains(w.first) && m_presence[w.first].seen && m_expected.contains(w.first) && m_expected[w.first].near(s.frame, 3);
+                return w.second.pid == pid && !shown.contains(w.first) && m_presence[w.first].seen && m_expected.contains(w.first) && m_expected[w.first].near(s.frame, 3);
             });
-            if (old == m_windows.end()) { trackWindow(win, s.pid); break; }
-            const WindowID was = old->first;
-            m_mover.forget(was);
-            CFRelease(old->second.ax);
-            m_windows.erase(old);
-            m_presence.erase(was); m_expected.erase(was); m_parked.erase(was);
-            m_windows[id]  = Tracked{(AXUIElementRef)CFRetain(win), s.pid};
-            m_expected[id] = s.frame;
-            listen(id);
-            m_wm->windowReplaced(was, id, axString(win, kAXTitleAttribute), s.frame);
-            break;
+            if (old == m_windows.end() || !m_wm->window(old->first)) {
+                // one that was there before we looked just takes its place; a new one makes an entrance
+                const bool found = m_batch || justArrived || !m_desktops.contains(s.desktop);
+                auto* outer = m_batch;
+                if (found && !m_batch) m_batch = &there;
+                trackWindow(win, pid, s.desktop);
+                m_batch = outer;
+            } else {
+                const WindowID was = old->first;
+                m_mover.forget(was);
+                CFRelease(old->second.ax);
+                m_windows.erase(old);
+                m_presence.erase(was); m_expected.erase(was); m_parked.erase(was);
+                m_windows[id]  = Tracked{(AXUIElementRef)CFRetain(win), pid};
+                m_expected[id] = s.frame;
+                listen(id);
+                m_wm->windowReplaced(was, id, axString(win, kAXTitleAttribute), s.frame);
+            }
+            CFRelease(win);
         }
     }
+    if (!there.empty()) m_wm->windowsFound(std::move(there));
     for (auto id : gone) untrack(id); // does nothing for those just replaced
+}
+
+// The Accessibility side of these windows (retained). An app only lists the windows on the Desktop in
+// view, but it numbers what it has ever handed out, and those numbers work for the others too.
+std::map<WindowID, AXUIElementRef> MacBackend::elementsFor(pid_t pid, const std::set<WindowID>& wanted) {
+    std::map<WindowID, AXUIElementRef> out;
+    CFTypeRef v = nullptr;
+    AXUIElementCopyAttributeValue(m_apps[pid], kAXWindowsAttribute, &v);
+    if (v) {
+        for (CFIndex i = 0; i < CFArrayGetCount((CFArrayRef)v); ++i) {
+            AXUIElementRef win = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)v, i);
+            uint32_t wid = 0;
+            if (_AXUIElementGetWindow(win, &wid) == kAXErrorSuccess && wanted.contains(wid) && !out.contains(wid)) out[wid] = (AXUIElementRef)CFRetain(win);
+        }
+        CFRelease(v);
+    }
+    bool search = false; // a few times is enough: numbers only appear when something asks for a window
+    for (WindowID id : wanted) search |= !out.contains(id) && m_untaken[id] <= 3;
+    const auto began = CFAbsoluteTimeGetCurrent();
+    for (uint64_t n = 0; search && n < 2000 && out.size() < wanted.size() && CFAbsoluteTimeGetCurrent() - began < 0.06; ++n) {
+        uint8_t       token[20] = {};
+        const int32_t magic = 0x636f636f; // 'coco'
+        memcpy(token, &pid, 4);
+        memcpy(token + 8, &magic, 4);
+        memcpy(token + 12, &n, 8);
+        CFDataRef      data = CFDataCreate(nullptr, token, sizeof token);
+        AXUIElementRef el   = _AXUIElementCreateWithRemoteToken(data);
+        CFRelease(data);
+        if (!el) break;
+        uint32_t wid = 0;
+        // buttons and text answer with their window's number as well
+        if (_AXUIElementGetWindow(el, &wid) == kAXErrorSuccess && wanted.contains(wid) && !out.contains(wid) && axString(el, kAXRoleAttribute) == "AXWindow") out[wid] = el;
+        else CFRelease(el);
+    }
+    return out;
 }
 
 void MacBackend::untrack(WindowID id) {

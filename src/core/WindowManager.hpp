@@ -29,6 +29,9 @@ class WindowManager {
     // ---- platform -> core
     void setMonitors(std::vector<Monitor> mons);
     void windowOpened(Window w);
+    // Windows that were there already, on any Desktop (their desktop and monitor are set). They are laid
+    // out together and put in place at once: nobody opened them just now, so nothing is animated.
+    void windowsFound(std::vector<Window> found);
     void windowClosed(WindowID id);
     void windowReplaced(WindowID old, WindowID now, const std::string& title, const Box& frame); // switched tabs: same place, other window
     // macOS Desktops. A workspace lives on the Desktop its windows are on, and each Desktop shows its own.
@@ -94,6 +97,9 @@ class WindowManager {
     Box    slideOffset(const Monitor& m, const AnimationSpec& spec, int dir) const;
     void   moveToWorkspace(Window& w, int id, bool follow);
     bool   elsewhere(int workspace) const;            // has windows, on a Desktop that isn't showing
+    bool   laidOut(int workspace) const;              // showing, or what a hidden Desktop will show
+    WindowID admit(Window w, bool found);
+    void   prepareDesktop(int workspace);             // make its hidden Desktop show this one
     bool   goToDesktopOf(int workspace);              // macOS only goes there by focusing a window
     int    workspaceForDesktop(int monitor, uint64_t desktop);
     void   settleOnDesktop(int workspace);            // it belongs to the Desktop its monitor shows now

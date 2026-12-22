@@ -527,6 +527,57 @@ static void testDesktops() {
     CHECK(wm.monitors()[0].activeWorkspace == 5);
 }
 
+// Desktops out of sight are laid out in advance: going there moves nothing at all.
+static void testDesktopsInAdvance() {
+    for (const char* layout : {"dwindle", "master"}) {
+        Config c("../examples/hyprland.lua");
+        c.load();
+        c.keyword("general:layout", layout);
+        struct HidingBackend : FakeBackend {
+            std::vector<WindowID> hidden;
+            void hideWindow(WindowID id, const Monitor&) override { hidden.push_back(id); }
+        } be;
+        WindowManager wm(c, be);
+        wm.setMonitors({testMonitor()});
+        wm.desktopChanged(0, 100);
+        std::vector<Window> there;
+        for (int i = 1; i <= 9; ++i) { Window w = mk(i, "a"); w.desktop = i <= 3 ? 100 : 200; w.monitor = 0; there.push_back(w); }
+        wm.windowsFound(there);
+        for (auto& [frames, spec] : be.calls) CHECK(!spec.enabled);
+        CHECK(be.hidden.empty());
+        std::map<WindowID, Box> at;
+        double smallest = 1e9;
+        for (auto& [id, w] : wm.windows()) {
+            at[id] = w.target;
+            CHECK(w.frame == w.target && !w.target.empty());
+            if (id > 3) smallest = std::min(smallest, w.target.w * w.target.h);
+        }
+        CHECK(wm.windows().at(4).workspace != wm.windows().at(1).workspace);
+        if (std::string(layout) == "dwindle") CHECK(smallest > 1876.0 * 1011 / 12); // six share the space, not a spiral
+        be.calls.clear();
+        for (int round = 0; round < 3; ++round) for (uint64_t d : {200, 100}) wm.desktopChanged(0, d);
+        CHECK(be.calls.empty() && be.hidden.empty());
+        // one closes on the Desktop out of sight: the others fill up there and then
+        wm.windowClosed(5);
+        CHECK(!be.calls.empty() && !be.calls.back().second.enabled);
+        be.calls.clear();
+        wm.desktopChanged(0, 200);
+        CHECK(be.calls.empty());
+        for (auto& [id, w] : wm.windows()) if (id <= 3) CHECK(w.target == at[id]);
+        // a second workspace over there: it is brought up before macOS gets there
+        wm.dispatch("workspace", "7");
+        wm.windowOpened(mk(20, "b"));
+        wm.desktopChanged(0, 100);
+        be.calls.clear(); be.hidden.clear();
+        const int six = wm.windows().at(4).workspace;
+        wm.dispatch("workspace", std::to_string(six));
+        CHECK(be.hidden == std::vector<WindowID>{20} && !be.calls.empty());
+        be.calls.clear(); be.hidden.clear();
+        wm.desktopChanged(0, 200);
+        CHECK(wm.monitors()[0].activeWorkspace == six && be.calls.empty() && be.hidden.empty());
+    }
+}
+
 // First start without a config: Hyprland's own binds, all of them doing something.
 static void testDefaultConfig() {
     char dir[] = "/tmp/hyprmac-test-XXXXXX";
@@ -878,6 +929,7 @@ int main(int argc, char** argv) {
     testResizeKeepsWorking();
     testNoHoles();
     testDesktops();
+    testDesktopsInAdvance();
     testDefaultConfig();
     testSettings();
     testWorkspaceAnimation();
