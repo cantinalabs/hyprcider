@@ -1,10 +1,12 @@
 #pragma once
+#include "AXMover.hpp"
 #include "Animator.hpp"
 #include "SAClient.hpp"
 #include "core/Backend.hpp"
 #include "core/Config.hpp"
 #import <ApplicationServices/ApplicationServices.h>
 #include <map>
+#include <set>
 #include <string>
 
 namespace hm {
@@ -18,12 +20,14 @@ class MacBackend final : public IBackend {
     void shutdown();
     std::string platformCommand(const std::string& req);
     std::string signature, runtimeDir;
+    std::set<pid_t> onlyPids; // --only-pid: leave every other app alone (for trying things out)
 
     // IBackend
     void applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec) override;
     void focusWindow(WindowID id) override;
     void closeWindow(WindowID id) override;
     void hideWindow(WindowID id, const Monitor& m) override;
+    void slideOut(WindowID id, const Monitor& m, const Box& to, const AnimationSpec& spec) override;
     void exec(const std::string& cmd, const std::vector<std::pair<std::string, std::string>>& env) override;
     void warpCursor(double x, double y) override;
     std::pair<double, double> cursorPos() override;
@@ -49,7 +53,11 @@ class MacBackend final : public IBackend {
     void     untrack(WindowID id);
     WindowID idFor(AXUIElementRef el);
     void     setFrame(WindowID id, const Box& b);
-    Box      axFrame(AXUIElementRef win);
+    Box      axFrame(AXUIElementRef win) { return AXMover::read(win); }
+    AXUIElementRef appFor(pid_t pid) { auto it = m_apps.find(pid); return it == m_apps.end() ? nullptr : it->second; }
+    const Monitor* monitorAt(const Box& b);
+    bool     throughDock(); // animate with the Dock payload rather than Accessibility
+    void     settled(WindowID id, const Box& asked, const Box& got);
     void     startEventTap();
     void     watchConfig();
     std::string method() const;
@@ -57,11 +65,13 @@ class MacBackend final : public IBackend {
     Config&                           m_cfg;
     WindowManager*                    m_wm = nullptr;
     SAClient                          m_sa;
+    AXMover                           m_mover;
     Animator                          m_anim;
     std::map<WindowID, Tracked>       m_windows;
     std::map<pid_t, AXObserverRef>    m_observers;
     std::map<pid_t, AXUIElementRef>   m_apps;
     std::map<WindowID, Box>           m_expected; // frames we set, so our own moves aren't taken for the user's
+    std::set<WindowID>                m_parked;   // hidden with their workspace
     std::map<WindowID, int>           m_moveSerial;
     std::string                       m_methodOverride;
     uint32_t                          m_lastFlags = 0;

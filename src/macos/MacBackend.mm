@@ -39,24 +39,6 @@ static bool axBool(AXUIElementRef el, CFStringRef attr) {
 static double primaryHeight() { return NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0; }
 static Box flip(NSRect r) { return {r.origin.x, primaryHeight() - r.origin.y - r.size.height, r.size.width, r.size.height}; }
 
-Box MacBackend::axFrame(AXUIElementRef win) {
-    Box b;
-    CFTypeRef p = nullptr, s = nullptr;
-    if (AXUIElementCopyAttributeValue(win, kAXPositionAttribute, &p) == kAXErrorSuccess && p) {
-        CGPoint pt;
-        AXValueGetValue((AXValueRef)p, (AXValueType)kAXValueCGPointType, &pt);
-        b.x = pt.x; b.y = pt.y;
-        CFRelease(p);
-    }
-    if (AXUIElementCopyAttributeValue(win, kAXSizeAttribute, &s) == kAXErrorSuccess && s) {
-        CGSize sz;
-        AXValueGetValue((AXValueRef)s, (AXValueType)kAXValueCGSizeType, &sz);
-        b.w = sz.width; b.h = sz.height;
-        CFRelease(s);
-    }
-    return b;
-}
-
 // ------------------------------------------------------------------ C callbacks
 static void axCallback(AXObserverRef, AXUIElementRef el, CFStringRef notif, void*) {
     if (g_backend) g_backend->onAXEvent(el, notif);
@@ -72,7 +54,7 @@ static CGEventRef tapCallback(CGEventTapProxy, CGEventType type, CGEventRef ev, 
 
 // ------------------------------------------------------------------ setup
 MacBackend::MacBackend(Config& cfg)
-    : m_cfg(cfg), m_anim(m_sa, [this](WindowID id, const Box& b) { setFrame(id, b); }) {
+    : m_cfg(cfg), m_mover([this](WindowID id, const Box& asked, const Box& got) { settled(id, asked, got); }), m_anim(m_sa, [this](WindowID id, const Box& b) { setFrame(id, b); }) {
     g_backend = this;
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0);
 }
@@ -144,17 +126,16 @@ void MacBackend::shutdown() {
     // bring parked windows back on screen so nothing is lost when hyprmac stops
     if (m_wm && !m_wm->monitors().empty()) {
         const Box u = m_wm->monitors().front().usable;
-        for (auto& [id, e] : m_expected) {
-            bool parked = false;
-            for (auto& m : m_wm->monitors()) parked |= std::abs(e.x - (m.full.right() - 1)) < 2 && std::abs(e.y - (m.full.bottom() - 1)) < 2;
-            if (parked) setFrame(id, Box{u.x + 40, u.y + 40, std::min(e.w, u.w - 80), std::min(e.h, u.h - 80)});
+        for (auto& [id, e] : std::map<WindowID, Box>(m_expected)) { // a copy: setFrame writes to it
+            if (m_parked.contains(id)) setFrame(id, Box{u.x + 40, u.y + 40, std::min(e.w, u.w - 80), std::min(e.h, u.h - 80)});
         }
     }
+    m_mover.finishAll(1500); // moves are asynchronous and we are about to exit
 }
 
 // ------------------------------------------------------------------ apps and windows
 void MacBackend::watchApp(pid_t pid) {
-    if (m_observers.contains(pid) || pid == getpid()) return;
+    if (m_observers.contains(pid) || pid == getpid() || (!onlyPids.empty() && !onlyPids.contains(pid))) return;
     AXObserverRef obs = nullptr;
     if (AXObserverCreate(pid, axCallback, &obs) != kAXErrorSuccess) return;
     AXUIElementRef app = AXUIElementCreateApplication(pid);
@@ -214,9 +195,11 @@ void MacBackend::trackWindow(AXUIElementRef win, pid_t pid) {
 void MacBackend::untrack(WindowID id) {
     auto it = m_windows.find(id);
     if (it == m_windows.end()) return;
+    m_mover.forget(id);
     CFRelease(it->second.ax);
     m_windows.erase(it);
     m_expected.erase(id);
+    m_parked.erase(id);
     if (m_wm) m_wm->windowClosed(id);
 }
 
@@ -247,12 +230,13 @@ void MacBackend::onAXEvent(AXUIElementRef el, CFStringRef notif) {
     if (CFEqual(notif, kAXUIElementDestroyedNotification) || CFEqual(notif, kAXWindowMiniaturizedNotification)) { untrack(id); return; }
     if (CFEqual(notif, kAXTitleChangedNotification)) { m_wm->windowTitleChanged(id, axString(el, kAXTitleAttribute)); return; }
     // moved / resized: ignore our own moves and anything mid-animation; debounce the user's drags
-    if (m_anim.busy(id)) return;
+    // (macOS nudges parked windows a little; that isn't the user either)
+    if (m_anim.busy(id) || m_mover.busy(id) || m_parked.contains(id)) return;
     Box now = axFrame(el);
     if (auto e = m_expected.find(id); e != m_expected.end() && now.near(e->second, 2)) return;
     const int serial = ++m_moveSerial[id];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (m_moveSerial[id] != serial || !m_windows.contains(id) || !m_wm) return;
+        if (m_moveSerial[id] != serial || !m_windows.contains(id) || !m_wm || m_parked.contains(id) || m_mover.busy(id)) return;
         Box f = this->axFrame(m_windows[id].ax);
         if (auto e = m_expected.find(id); e != m_expected.end() && f.near(e->second, 2)) return;
         m_expected[id] = f;
@@ -261,40 +245,80 @@ void MacBackend::onAXEvent(AXUIElementRef el, CFStringRef notif) {
 }
 
 // ------------------------------------------------------------------ IBackend
+bool MacBackend::throughDock() {
+    const auto m = method();
+    return (m == "live" || m == "snapshot") && m_sa.available();
+}
+
+const Monitor* MacBackend::monitorAt(const Box& b) {
+    if (!m_wm || m_wm->monitors().empty()) return nullptr;
+    for (auto& m : m_wm->monitors())
+        if (b.cx() >= m.full.x && b.cx() < m.full.right() && b.cy() >= m.full.y && b.cy() < m.full.bottom()) return &m;
+    return &m_wm->monitors().front();
+}
+
 void MacBackend::setFrame(WindowID id, const Box& b) {
     auto it = m_windows.find(id);
     if (it == m_windows.end()) return;
-    AXUIElementRef win = it->second.ax;
-    m_expected[id]     = b;
-    // AXEnhancedUserInterface (set by some assistive apps) makes resizes animate and lag; turn it off around the move, as yabai does.
-    AXUIElementRef app = m_apps.contains(it->second.pid) ? m_apps[it->second.pid] : nullptr;
-    const bool enhanced = app && axBool(app, CFSTR("AXEnhancedUserInterface"));
-    if (enhanced) AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanFalse);
-    CGPoint pt = CGPointMake(b.x, b.y);
-    CGSize  sz = CGSizeMake(b.w, b.h);
-    AXValueRef pv = AXValueCreate((AXValueType)kAXValueCGPointType, &pt);
-    AXValueRef sv = AXValueCreate((AXValueType)kAXValueCGSizeType, &sz);
-    AXUIElementSetAttributeValue(win, kAXPositionAttribute, pv);
-    AXUIElementSetAttributeValue(win, kAXSizeAttribute, sv);
-    AXUIElementSetAttributeValue(win, kAXPositionAttribute, pv); // again: some apps clamp position to the old size
-    CFRelease(pv);
-    CFRelease(sv);
-    if (enhanced) AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    m_expected[id] = b;
+    m_parked.erase(id);
+    auto*     mon    = monitorAt(b);
+    const Box bounds = mon ? mon->usable : Box{};
+    if (throughDock()) {
+        AXMover::place(it->second.ax, appFor(it->second.pid), b, bounds);
+        m_mover.verify(id, it->second.pid, it->second.ax, b, bounds);
+        return;
+    }
+    AnimationSpec now;
+    now.enabled = false;
+    m_mover.start({.id = id, .pid = it->second.pid, .win = it->second.ax, .to = b, .bounds = bounds}, now);
 }
 
 void MacBackend::applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec) {
     std::vector<FrameChange> known;
     for (auto& c : changes) if (m_windows.contains(c.id)) known.push_back(c);
-    m_anim.animate(known, spec, method());
+    if (method() == "none" || !spec.enabled) { for (auto& c : known) setFrame(c.id, c.to); return; }
+    if (throughDock()) {
+        for (auto& c : known) m_parked.erase(c.id);
+        m_anim.animate(known, spec, method());
+        return;
+    }
+    for (auto& c : known) {
+        auto& t = m_windows[c.id];
+        m_parked.erase(c.id);
+        m_expected[c.id] = c.to;
+        auto* mon = monitorAt(c.to);
+        m_mover.start({.id = c.id, .pid = t.pid, .win = t.ax, .from = c.from, .to = c.to, .bounds = mon ? mon->usable : Box{}, .hz = mon ? mon->refreshRate : 60}, spec);
+    }
+}
+
+// A window has stopped: remember what the app really did with it, so the difference
+// isn't taken for a move by the user.
+void MacBackend::settled(WindowID id, const Box& asked, const Box& got) {
+    auto e = m_expected.find(id);
+    if (e == m_expected.end() || !e->second.near(asked, 2)) return; // it has somewhere new to be
+    e->second = got;
 }
 
 void MacBackend::hideWindow(WindowID id, const Monitor& m) {
+    AnimationSpec now;
+    now.enabled = false;
+    slideOut(id, m, Box{}, now);
+}
+
+void MacBackend::slideOut(WindowID id, const Monitor& m, const Box& to, const AnimationSpec& spec) {
     auto it = m_windows.find(id);
     if (it == m_windows.end()) return;
-    // AeroSpace's trick: park the window in the monitor's bottom-right corner with
-    // one pixel left on screen, so macOS keeps it on this Space. No SIP needed.
-    Box cur = axFrame(it->second.ax);
-    setFrame(id, Box{m.full.right() - 1, m.full.bottom() - 1, cur.w, cur.h});
+    auto& t    = it->second;
+    Box   cur  = m_expected.contains(id) ? m_expected[id] : axFrame(t.ax);
+    Box   park = parkedFrame(m, m_wm ? m_wm->monitors() : std::vector<Monitor>{m}, cur);
+    if (throughDock()) { setFrame(id, park); m_parked.insert(id); return; }
+    m_parked.insert(id);
+    m_expected[id]  = park;
+    const bool slide = spec.enabled && !to.empty() && method() != "none";
+    AnimationSpec s  = spec;
+    s.enabled        = slide;
+    m_mover.start({.id = id, .pid = t.pid, .win = t.ax, .from = cur, .to = slide ? to : park, .park = park, .hz = m.refreshRate}, s);
 }
 
 void MacBackend::focusWindow(WindowID id) {
@@ -469,14 +493,14 @@ void MacBackend::watchConfig() {
 std::string MacBackend::platformCommand(const std::string& req) {
     auto parts = splitArgs(req, ' ');
     if (parts[0] == "animstats")
-        return std::format("{{\"method\": \"{}\", \"dockPayload\": {}, \"last\": {}, \"summary\": {}, \"log\": \"{}\"}}", method(),
-                           m_sa.available(true) ? "true" : "false", m_anim.lastJson(), m_anim.summary(), m_anim.logPath());
+        return std::format("{{\"method\": \"{}\", \"dockPayload\": {}, \"accessibility\": {}, \"last\": {}, \"summary\": {}, \"log\": \"{}\"}}", method(),
+                           m_sa.available(true) ? "true" : "false", m_mover.statsJson(), m_anim.lastJson(), m_anim.summary(), m_anim.logPath());
     if (parts[0] == "animtest") {
-        // hyprctl animtest [live|snapshot] [N]: retile the focused workspace N times with one method
+        // hyprctl animtest [ax|live|snapshot] [N]: retile the focused workspace N times with one method
         std::string m = parts.size() > 1 ? parts[1] : method();
         int n = parts.size() > 2 ? std::max(1, std::atoi(parts[2].c_str())) : 10;
-        if (m != "live" && m != "snapshot") return "animtest: method must be live or snapshot";
-        if (!m_sa.available(true)) return "animtest: the Dock payload is not loaded, so nothing can animate. See docs/TESTING.md, step 4";
+        if (m != "live" && m != "snapshot" && m != "ax") return "animtest: method must be ax, live or snapshot";
+        if (m != "ax" && !m_sa.available(true)) m = "ax"; // no Dock payload: Accessibility is what runs
         m_methodOverride = m;
         const bool master = m_cfg.getStr("general:layout") == "master";
         for (int i = 0; i < n; ++i)

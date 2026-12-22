@@ -218,6 +218,48 @@ static void testMaster() {
     CHECK(std::abs(wm.windows().at(4).target.w - (1920 * 0.7 - 22 - 7)) < 1.01);
 }
 
+static void testWorkspaceAnimation() {
+    Config c("../examples/hyprland.conf");
+    c.load();
+    struct SlideBackend : FakeBackend {
+        std::vector<std::pair<WindowID, Box>> out;
+        void slideOut(WindowID id, const Monitor&, const Box& to, const AnimationSpec&) override { out.push_back({id, to}); }
+    } be;
+    WindowManager wm(c, be);
+    wm.setMonitors({testMonitor()});
+    wm.windowOpened(mk(1, "a"));
+    c.keyword("animation", "workspaces, 1, 3, default, slide");
+    c.keyword("animation", "workspacesIn, 1, 3, default, slide");
+    c.keyword("animation", "workspacesOut, 1, 3, default, slide");
+    const Box home = wm.windows().at(1).target;
+    wm.dispatch("workspace", "2"); // 1 leaves to the left by a monitor's width
+    CHECK(be.out.size() == 1 && be.out[0].second.x == home.x - 1920);
+    be.calls.clear();
+    wm.dispatch("workspace", "1"); // and comes back in from the left, animated
+    CHECK(be.calls.size() == 1 && be.calls[0].second.enabled);
+    NEAR(be.calls[0].second.durationMs, 300);
+    CHECK(be.calls[0].first[0].from.x == home.x - 1920 && be.calls[0].first[0].to == home);
+    // with a monitor alongside, nothing slides across it: a short glide from below instead
+    Monitor second = testMonitor();
+    second.id = 1; second.name = "DP-1"; second.full.x = second.usable.x = 1920;
+    wm.setMonitors({testMonitor(), second});
+    // hidden windows wait at a corner that doesn't touch the other monitor
+    CHECK(parkedFrame(testMonitor(), wm.monitors(), Box{0, 0, 800, 600}).right() == 1);
+    CHECK(parkedFrame(second, wm.monitors(), Box{0, 0, 800, 600}).x == second.full.right() - 1);
+    be.out.clear();
+    wm.dispatch("workspace", "5");
+    CHECK(be.out.empty() && be.hidden.back() == 1);
+    be.calls.clear();
+    wm.dispatch("workspace", "1");
+    CHECK(be.calls[0].first[0].from.x == home.x && be.calls[0].first[0].from.y > home.y);
+    // animations off: placed at once
+    c.keyword("animations:enabled", "0");
+    wm.dispatch("workspace", "5");
+    be.calls.clear();
+    wm.dispatch("workspace", "1");
+    CHECK(!be.calls[0].second.enabled);
+}
+
 static std::string run(const std::string& cmd) {
     std::string out;
     FILE* p = popen(cmd.c_str(), "r");
@@ -375,6 +417,7 @@ int main(int argc, char** argv) {
     testFrameStats();
     testDwindle();
     testMaster();
+    testWorkspaceAnimation();
     if (argc > 1) testIPC(argv[1]); // path to the built hyprctl
     if (argc > 1) testLua(argv[1]);
     testBezier();

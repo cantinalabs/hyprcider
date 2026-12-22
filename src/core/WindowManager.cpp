@@ -10,6 +10,17 @@ namespace hm {
 
 static std::string hexAddr(WindowID id) { return std::format("{:x}", id); } // socket2 uses no 0x
 
+Box parkedFrame(const Monitor& m, const std::vector<Monitor>& all, const Box& size) {
+    bool left = false, right = false;
+    for (auto& o : all) {
+        if (o.id == m.id) continue;
+        right |= o.full.x >= m.full.right() - 1;
+        left |= o.full.right() <= m.full.x + 1;
+    }
+    const bool useLeft = right && !left;
+    return {useLeft ? m.full.x + 1 - size.w : m.full.right() - 1, m.full.bottom() - 1, size.w, size.h};
+}
+
 WindowManager::WindowManager(Config& cfg, IBackend& backend) : m_cfg(cfg), m_backend(backend) {
     m_cfg.dispatchHook = [this](const std::string& n, const std::string& a) -> std::string {
         if (n == "reload") { m_reloadPending = true; return "ok"; }
@@ -211,7 +222,7 @@ void WindowManager::arrangeMonitor(Monitor& m, bool animate) {
     if (m.activeSpecial) arrange(m.activeSpecial, animate);
 }
 
-void WindowManager::arrange(int ws, bool animate) {
+void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
     Monitor& m = monitorFor(ws);
     const bool shown = ws == m.activeWorkspace || ws == m.activeSpecial;
     if (!shown) return;
@@ -236,9 +247,15 @@ void WindowManager::arrange(int ws, bool animate) {
         }
         if (w.fullscreen == 2) w.target = m.usable;
         else if (w.fullscreen == 1) w.target = applyGaps(area, area);
-        if (!w.isNew && w.target.near(w.frame)) continue;
+        if (!w.isNew && w.arriving.empty() && w.target.near(w.frame)) continue;
 
         FrameChange c{.id = w.id, .from = w.frame, .to = w.target};
+        if (!w.arriving.empty()) { // coming in with its workspace: arriving.x/y is how far away it starts
+            c.from = w.target;
+            c.from.x += w.arriving.x; c.from.y += w.arriving.y;
+            w.arriving = Box{};
+            w.isNew = false;
+        }
         if (w.isNew) {
             const auto spec = m_cfg.animation("windowsIn");
             auto st = splitArgs(spec.style, ' ');
@@ -262,7 +279,7 @@ void WindowManager::arrange(int ws, bool animate) {
         if (!animate) spec.enabled = false;
         m_backend.applyFrames(list, spec);
     };
-    run(moves, "windowsMove");
+    run(moves, moveAnim);
     run(opens, "windowsIn");
 }
 
@@ -437,6 +454,25 @@ int WindowManager::resolveWorkspace(const std::string& argIn, Monitor& m, bool* 
     return cur;
 }
 
+// Where windows of an arriving workspace start (and, negated, where leaving ones end), as an
+// offset. dir is 1 when going to a higher workspace. Hyprland's default is a full-width slide.
+// Two things differ on macOS: a slide would show on a monitor standing next to this one, and
+// windows can't fade without SIP partly off. Both become a short glide up from below.
+Box WindowManager::slideOffset(const Monitor& m, const AnimationSpec& spec, int dir) const {
+    auto st = splitArgs(spec.style, ' ');
+    const std::string kind = st.empty() || st[0].empty() ? "slide" : st[0];
+    const bool   vert = kind.ends_with("vert"), fade = kind == "fade" || kind.starts_with("slidefade");
+    const double perc = st.size() > 1 && st[1].ends_with("%") ? std::clamp(std::atof(st[1].c_str()) / 100.0, 0.0, 1.0) : kind == "fade" ? 0.0 : 1.0;
+    const Box glide{0, std::round(m.full.h * 0.06), 1, 1};
+    if (kind == "fade" || (fade && perc < 0.02)) return glide;
+    for (auto& o : m_monitors) { // is there a monitor where the windows would travel through?
+        if (o.id == m.id) continue;
+        const bool overlapY = o.full.y < m.full.bottom() && o.full.bottom() > m.full.y, overlapX = o.full.x < m.full.right() && o.full.right() > m.full.x;
+        if (vert ? overlapX : overlapY) return glide;
+    }
+    return vert ? Box{0, std::round(m.full.h * perc), 1, 1} : Box{std::round(dir * m.full.w * perc), 0, 1, 1}; // macOS keeps windows below the menu bar, so vertical always uses the bottom
+}
+
 void WindowManager::switchWorkspace(Monitor& m, int id) {
     if (id == m.activeWorkspace) {
         if (!m_cfg.getInt("binds:workspace_back_and_forth") || !m_previousWorkspace) return;
@@ -454,7 +490,17 @@ void WindowManager::switchWorkspace(Monitor& m, int id) {
         }
     const int old = m.activeWorkspace;
     const bool existed = std::ranges::any_of(m_windows, [&](auto& p) { return p.second.workspace == id; });
-    for (auto& [i, w] : m_windows) if (w.workspace == old && !w.pinned) m_backend.hideWindow(w.id, m);
+    const auto out = m_cfg.animation("workspacesOut"), in = m_cfg.animation("workspacesIn");
+    const int  dir = id > old ? 1 : -1;
+    const bool full = !splitArgs(out.style, ' ')[0].starts_with("fade"); // a fading workspace just goes; the new one glides in over it
+    for (auto& [i, w] : m_windows)
+        if (w.workspace == old && !w.pinned) {
+            const Box off = slideOffset(m, out, dir);
+            Box to = w.target;
+            to.x -= off.x; to.y += off.y;
+            if (full && out.enabled && !w.noAnim && !to.empty() && (off.x != 0 || off.y > m.full.h * 0.5)) m_backend.slideOut(w.id, m, to, out);
+            else m_backend.hideWindow(w.id, m);
+        }
     m_previousWorkspace = old;
     m.activeWorkspace   = id;
     m_workspaceMonitor[id] = m.id;
@@ -463,9 +509,12 @@ void WindowManager::switchWorkspace(Monitor& m, int id) {
         emit("createworkspace", workspaceName(id));
         emit("createworkspacev2", std::format("{},{}", id, workspaceName(id)));
     }
-    // Windows coming back appear in place; Hyprland's workspace slide is an M1 item.
-    for (auto& [i, w] : m_windows) if (w.workspace == id) w.frame = Box{};
-    arrange(id, false);
+    for (auto& [i, w] : m_windows)
+        if (w.workspace == id) {
+            w.frame    = Box{};
+            w.arriving = in.enabled && !w.noAnim ? slideOffset(m, in, dir) : Box{};
+        }
+    arrange(id, in.enabled, "workspacesIn");
     emit("workspace", workspaceName(id));
     emit("workspacev2", std::format("{},{}", id, workspaceName(id)));
     if (!std::ranges::any_of(m_windows, [&](auto& p) { return p.second.workspace == old; })) {

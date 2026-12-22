@@ -12,6 +12,11 @@
 
 namespace hm {
 
+// Where a window of a hidden workspace waits: AeroSpace's trick of a bottom corner with only a
+// sliver left on screen. The corner is on a side with no monitor next to it; otherwise the
+// "hidden" window would lie across that monitor.
+Box parkedFrame(const Monitor& m, const std::vector<Monitor>& all, const Box& size);
+
 // Everything Hyprland-specific that does not depend on macOS: windows,
 // emulated workspaces, monitors, layouts, rules, binds, dispatchers and the
 // events that go out on .socket2.sock.
@@ -59,12 +64,13 @@ class WindowManager {
     std::function<void(const std::string&, const std::string&)> onEvent;
 
   private:
-    void   arrange(int workspace, bool animate = true);
+    void   arrange(int workspace, bool animate = true, const char* moveAnim = "windowsMove");
     void   arrangeMonitor(Monitor& m, bool animate = true);
     void   applyRules(Window& w);
     bool   matchRule(const WindowRule& r, const Window& w) const;
     void   focus(Window* w, bool warp = false);
     void   switchWorkspace(Monitor& m, int id);
+    Box    slideOffset(const Monitor& m, const AnimationSpec& spec, int dir) const;
     void   moveToWorkspace(Window& w, int id, bool follow);
     int    resolveWorkspace(const std::string& arg, Monitor& m, bool* isSpecial = nullptr);
     int    specialIdFor(const std::string& name);

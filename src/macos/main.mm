@@ -23,12 +23,14 @@ static std::string defaultConfigPath() {
 int main(int argc, char** argv) {
     @autoreleasepool {
         std::string cfgPath = defaultConfigPath();
+        std::set<pid_t> onlyPids;
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
             if ((a == "-c" || a == "--config") && i + 1 < argc) cfgPath = argv[++i];
+            else if (a == "--only-pid" && i + 1 < argc) onlyPids.insert(std::atoi(argv[++i]));
             else if (a == "-v" || a == "--verbose") g_logLevel = LogLevel::Trace;
             else if (a == "-h" || a == "--help") {
-                std::puts("hyprmac [-c PATH] [-v]\n  Tiles macOS windows from your Hyprland config.\n  Default: ~/.config/hypr/hyprland.lua, else ~/.config/hypr/hyprland.conf");
+                std::puts("hyprmac [-c PATH] [-v] [--only-pid PID]\n  Tiles macOS windows from your Hyprland config.\n  Default: ~/.config/hypr/hyprland.lua, else ~/.config/hypr/hyprland.conf\n  --only-pid: manage just this app's windows, to try something out (repeatable)");
                 return 0;
             }
         }
@@ -52,6 +54,7 @@ int main(int argc, char** argv) {
         static MacBackend    backend(cfg);
         static WindowManager wm(cfg, backend);
         backend.attach(&wm);
+        backend.onlyPids = onlyPids;
         if (cfg.getStr("hyprmac:animation_method") == "snapshot" && !CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
 
         HyprCtlExtras extras;

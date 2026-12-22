@@ -28,6 +28,8 @@ class IBackend {
     virtual void closeWindow(WindowID id) = 0;
     // Emulated workspaces: park a window off-screen (AeroSpace's approach, no SIP needed).
     virtual void hideWindow(WindowID id, const Monitor& m) = 0;
+    // Leaving workspace: move to `to` first, then park like hideWindow.
+    virtual void slideOut(WindowID id, const Monitor& m, const Box& to, const AnimationSpec& spec) { hideWindow(id, m); }
     virtual void exec(const std::string& cmd, const std::vector<std::pair<std::string, std::string>>& env) = 0;
     virtual void warpCursor(double x, double y) {}
     virtual std::pair<double, double> cursorPos() { return {0, 0}; }

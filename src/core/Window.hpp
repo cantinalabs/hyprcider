@@ -21,6 +21,7 @@ struct Window {
     int         fullscreen = 0;  // 0 none, 1 maximized, 2 fullscreen (Hyprland's fullscreen modes)
     Box         frame;           // last frame we set or saw (top-left origin, global points)
     Box         target;          // where the layout wants it
+    Box         arriving;        // set while its workspace slides in: the offset it starts from
     Box         floatBox;        // remembered floating geometry
     bool        hasFloatBox = false;
     bool        isNew = true;    // not laid out yet: drives windowsIn
