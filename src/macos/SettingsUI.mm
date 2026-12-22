@@ -48,6 +48,14 @@ static const ActionChoice ACTIONS[] = {
     {"Focus next window", "cyclenext", "", nullptr},
     {"Focus last window", "focuscurrentorlast", "", nullptr},
     {"Turn split", "togglesplit", "", nullptr},
+    {"Stack or unstack windows", "togglegroup", "", nullptr},
+    {"Next tab in the stack", "changegroupactive", "f", nullptr},
+    {"Previous tab in the stack", "changegroupactive", "b", nullptr},
+    {"Stack with window left", "moveintoorcreategroup", "l", nullptr},
+    {"Stack with window right", "moveintoorcreategroup", "r", nullptr},
+    {"Stack with window above", "moveintoorcreategroup", "u", nullptr},
+    {"Stack with window below", "moveintoorcreategroup", "d", nullptr},
+    {"Take window out of the stack", "moveoutofgroup", "", nullptr},
     {"Go to workspace", "workspace", "", "Workspace number"},
     {"Move window to workspace", "movetoworkspace", "", "Workspace number"},
     {"Show or hide the scratchpad", "togglespecialworkspace", "", nullptr},
@@ -216,6 +224,19 @@ static const ActionChoice ACTIONS[] = {
     ]];
 }
 
+- (NSView*)stackingTab {
+    NSView* none = NSGridCell.emptyContentView;
+    return [self form:@[
+        @[[self label:@"Stacking:"], [self check:@"Stack windows by dragging their title bar" option:"hyprmac:title_bar_stacking"]],
+        @[none, [self hint:@"Drop a window on the middle of another to stack them: both share the tile, with a tab each. Drop it near an edge to put it beside that window instead. Dropped anywhere else, it goes back."]],
+        @[[self label:@"Tabs:"], [self check:@"Show tabs above stacked windows" option:"group:groupbar:enabled"]],
+        @[none, [self check:@"Middle-click closes a tab’s window" option:"group:groupbar:middle_click_close"]],
+        @[none, [self hint:@"Click a tab to switch to its window, or pull it off the bar to take the window out of the stack."]],
+        @[[self label:@"New windows:"], [self check:@"Join the stack that has focus" option:"group:auto_group"]],
+        @[none, [self hint:@"Shortcuts for switching tabs and stacking without the mouse can be added under Keybindings."]],
+    ]];
+}
+
 - (NSArray<NSView*>*)animationRow:(NSString*)title leaves:(std::vector<std::string>)leaves styles:(BOOL)styles {
     __weak HMSettings* me = self;
     NSButton*      on    = [NSButton checkboxWithTitle:title target:nil action:nil];
@@ -339,7 +360,7 @@ static const ActionChoice ACTIONS[] = {
     w.level              = NSFloatingWindowLevel; // tiles raised behind it shouldn't cover it
     w.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
     NSTabView* tabs = [NSTabView new];
-    for (NSArray* t in @[@[@"General", [self generalTab]], @[@"Animations", [self animationsTab]], @[@"Keybindings", [self bindsTab]], @[@"Apps", [self rulesTab]]]) {
+    for (NSArray* t in @[@[@"General", [self generalTab]], @[@"Stacking", [self stackingTab]], @[@"Animations", [self animationsTab]], @[@"Keybindings", [self bindsTab]], @[@"Apps", [self rulesTab]]]) {
         NSTabViewItem* i = [[NSTabViewItem alloc] initWithIdentifier:t[0]];
         i.label = t[0];
         i.view  = t[1];

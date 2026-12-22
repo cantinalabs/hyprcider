@@ -532,7 +532,7 @@ void WindowManager::windowFrameChanged(WindowID id, const Box& b, bool byUser) {
     auto* w = window(id);
     if (!w) return;
     if (m_drag.id == id) return; // we are moving it
-    if (w->floating) { w->frame = b; w->floatBox = b; w->hasFloatBox = true; return; }
+    if (w->floating) { w->frame = b; w->floatBox = b; w->hasFloatBox = true; if (w->group) arrange(w->workspace, false); return; }
     if (byUser && !b.near(w->target, 2)) {
         // Tiled windows snap back, like Hyprland. If this one can be smaller than we thought, note it.
         if (b.w < w->minW - 2) w->minW = 0;

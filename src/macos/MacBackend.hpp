@@ -1,6 +1,7 @@
 #pragma once
 #include "AXMover.hpp"
 #include "Animator.hpp"
+#include "GroupBar.hpp"
 #include "SAClient.hpp"
 #include "core/Backend.hpp"
 #include "core/Config.hpp"
@@ -41,6 +42,8 @@ class MacBackend final : public IBackend {
     void showErrorBar(const std::vector<std::string>& lines) override;
     void notify(const std::string& text, int ms) override;
     void quit() override;
+    void showGroups(const std::vector<GroupBar>& bars, const AnimationSpec& spec) override { m_bars.show(bars, spec); }
+    GroupBars& bars() { return m_bars; }
 
     // called from C callbacks
     void onAXEvent(AXUIElementRef el, CFStringRef notif);
@@ -86,6 +89,9 @@ class MacBackend final : public IBackend {
     void     flushMotion();
     void     queueMotion(CGPoint p, bool hovering);
     void     watchConfig();
+    void     userMoved(WindowID id, int serial, int wait);
+    void     titleDrag(CGPoint p);
+    void     titleRelease(CGPoint p);
     std::string method() const;
 
     Config&                           m_cfg;
@@ -93,6 +99,12 @@ class MacBackend final : public IBackend {
     SAClient                          m_sa;
     AXMover                           m_mover;
     Animator                          m_anim;
+    GroupBars                         m_bars;
+    // A window being dragged by its own title bar. macOS moves it; we watch where it is let go.
+    struct TitleDrag { WindowID id = 0; CGPoint down{}; CGRect was{}; bool started = false; };
+    TitleDrag                         m_title;
+    bool                              m_leftHeld = false;
+    CFAbsoluteTime                    m_titleChecked = 0;
     std::map<WindowID, Tracked>       m_windows;
     std::map<pid_t, AXObserverRef>    m_observers;
     std::map<pid_t, AXUIElementRef>   m_apps;

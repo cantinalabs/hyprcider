@@ -131,6 +131,9 @@ void MacBackend::start() {
     refreshMonitors();
     refreshDesktops();
     m_sa.available(true);
+    m_bars.select = [this](WindowID id) { if (m_wm) m_wm->showTab(id); };
+    m_bars.close  = [this](WindowID id) { if (m_cfg.getInt("group:groupbar:middle_click_close")) closeWindow(id); };
+    m_bars.drop   = [this](WindowID id, double x, double y) { if (m_wm) m_wm->tabDrop(id, x, y); };
 
     // Restore any window a previous crash left hidden or scaled.
     NSArray* infos = (__bridge_transfer NSArray*)CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
@@ -477,13 +480,55 @@ void MacBackend::onAXEvent(AXUIElementRef el, CFStringRef notif) {
     // (macOS nudges parked windows a little; that isn't the user either)
     if (m_anim.busy(id) || m_mover.busy(id) || m_parked.contains(id)) return;
     if (m_wm->dragging()) return;
-    const int serial = ++m_moveSerial[id];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    userMoved(id, ++m_moveSerial[id], 350);
+}
+
+void MacBackend::userMoved(WindowID id, int serial, int wait) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (m_moveSerial[id] == serial && m_leftHeld) { this->userMoved(id, serial, 100); return; } // not let go yet
         if (m_moveSerial[id] != serial || !m_windows.contains(id) || !m_wm || m_parked.contains(id) || m_mover.busy(id) || m_wm->dragging()) return;
         Box f = this->axFrame(m_windows[id].ax);
         if (auto e = m_expected.find(id); e != m_expected.end() && f.near(e->second, 2)) return;
         m_expected[id] = f;
         m_wm->windowFrameChanged(id, f, true);
+    });
+}
+
+// ------------------------------------------------------------------ dragging by the title bar
+void MacBackend::titleDrag(CGPoint p) {
+    const auto now = CFAbsoluteTimeGetCurrent();
+    if (!m_title.id || now - m_titleChecked < 0.016) return;
+    m_titleChecked = now;
+    CGRect r{};
+    if (!m_windows.contains(m_title.id) || SLSGetWindowBounds(SLSMainConnectionID(), m_title.id, &r) != kCGErrorSuccess) { m_title = {}; m_bars.highlight({}, ""); return; }
+    if (!m_title.started) {
+        // It is a window drag when the window goes where the mouse goes; anything else is the app's business.
+        const double wx = r.origin.x - m_title.was.origin.x, wy = r.origin.y - m_title.was.origin.y, mx = p.x - m_title.down.x, my = p.y - m_title.down.y;
+        if (!CGSizeEqualToSize(r.size, m_title.was.size)) { m_title = {}; return; }
+        if (std::hypot(wx, wy) < 8 || std::hypot(wx - mx, wy - my) > 60 || m_mover.busy(m_title.id)) return;
+        m_title.started = true;
+    }
+    const Window* w = m_wm->window(m_title.id);
+    if (w && w->floating && w->group) m_bars.follow(m_title.id, Box{r.origin.x, r.origin.y, r.size.width, r.size.height});
+    const auto d = m_wm->dropAt(m_title.id, p.x, p.y);
+    std::string label;
+    if (d.kind == WindowManager::Drop::Stack) if (auto* t = m_wm->window(d.target)) label = "Stack with " + (t->appName.empty() ? "this window" : t->appName);
+    m_bars.highlight(d.kind == WindowManager::Drop::Back ? Box{} : d.box, label);
+}
+
+void MacBackend::titleRelease(CGPoint p) {
+    const TitleDrag t = m_title;
+    m_title = {};
+    m_bars.highlight({}, "");
+    if (!t.id || !t.started) return;
+    ++m_moveSerial[t.id]; // dealt with here, not as a stray move
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ // macOS finishes its own drag first
+        auto it = m_windows.find(t.id);
+        if (it == m_windows.end() || !m_wm) return;
+        ++m_moveSerial[t.id];
+        const Box now = this->axFrame(it->second.ax);
+        m_expected[t.id] = now;
+        m_wm->titleDrop(t.id, now, p.x, p.y);
     });
 }
 
@@ -742,6 +787,8 @@ void MacBackend::queueMotion(CGPoint p, bool hovering) {
 
 // The tap was off for a moment, so a button release may have been missed.
 void MacBackend::tapRestarted() {
+    m_leftHeld = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+    if (!m_leftHeld) { m_title = {}; m_bars.highlight({}, ""); }
     if (!m_wm || !m_wm->dragging()) return;
     for (auto b : {kCGMouseButtonLeft, kCGMouseButtonRight, kCGMouseButtonCenter})
         if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, b)) return;
@@ -757,7 +804,10 @@ bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
         return dy != 0 && m_wm->handleScroll(mods, dy > 0);
     }
     if (type == kCGEventLeftMouseDragged || type == kCGEventRightMouseDragged || type == kCGEventOtherMouseDragged) {
-        if (!m_wm->dragging()) return false; // the app's own drag, or a text selection
+        if (!m_wm->dragging()) { // the app's own drag, or a text selection
+            if (type == kCGEventLeftMouseDragged) titleDrag(p);
+            return false;
+        }
         queueMotion(p, false);
         return true;
     }
@@ -765,7 +815,17 @@ bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
     const bool down = type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown;
     const int64_t n = CGEventGetIntegerValueField(ev, kCGMouseEventButtonNumber);
     m_mouseQueued = false; // the release carries the final position itself
-    return m_wm->handleButton(mods, 272 + (int)n, down, p.x, p.y);
+    const bool ours = m_wm->handleButton(mods, 272 + (int)n, down, p.x, p.y);
+    if (type == kCGEventLeftMouseUp) { m_leftHeld = false; titleRelease(p); }
+    if (type == kCGEventLeftMouseDown) {
+        m_leftHeld = true;
+        m_title    = {};
+        if (!ours && m_cfg.getInt("hyprmac:title_bar_stacking")) {
+            m_title = {.id = windowAt(p.x, p.y).value_or(0), .down = p};
+            if (m_title.id) SLSGetWindowBounds(SLSMainConnectionID(), m_title.id, &m_title.was);
+        }
+    }
+    return ours;
 }
 
 bool MacBackend::menuOpen() {
