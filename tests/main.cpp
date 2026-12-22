@@ -457,6 +457,76 @@ static void testNoHoles() {
     }
 }
 
+// Every macOS Desktop has its own workspaces; windows on one never leave room on another.
+static void testDesktops() {
+    Config c("../examples/hyprland.lua");
+    c.load();
+    struct DesktopBackend : FakeBackend {
+        std::vector<WindowID> focus, hidden;
+        int notes = 0;
+        void focusWindow(WindowID id) override { focus.push_back(id); }
+        void hideWindow(WindowID id, const Monitor&) override { hidden.push_back(id); }
+        void notify(const std::string&, int) override { ++notes; }
+    } be;
+    WindowManager wm(c, be);
+    wm.setMonitors({testMonitor()});
+    const Box whole{22, 47, 1876, 1011};
+    auto ws = [&](int i) { return wm.windows().at(i).workspace; };
+    auto box = [&](int i) { return wm.windows().at(i).target; };
+    wm.desktopChanged(0, 100);
+    wm.windowOpened(mk(1, "a"));
+    wm.windowOpened(mk(2, "a"));
+    const Box one = box(1), two = box(2);
+
+    wm.desktopChanged(0, 200);
+    CHECK(wm.monitors()[0].activeWorkspace == 2 && be.hidden.empty()); // macOS hides Desktop 1's windows itself
+    wm.windowOpened(mk(3, "b"));
+    CHECK(ws(3) == 2 && box(3) == whole); // the whole Desktop, not what 1 and 2 left over
+    wm.windowOpened(mk(4, "b"));
+    CHECK(overlaps(wm) >= 0 && box(3).w < 1000 && box(1) == one && box(2) == two);
+    wm.windowClosed(4);
+    CHECK(box(3) == whole);
+
+    wm.desktopChanged(0, 100);
+    CHECK(wm.monitors()[0].activeWorkspace == 1 && box(1) == one && box(2) == two);
+    wm.windowClosed(2);
+    CHECK(box(1) == whole);
+
+    // a workspace on another Desktop: macOS takes us there when its window gets focus
+    be.focus.clear();
+    wm.dispatch("workspace", "2");
+    CHECK(wm.monitors()[0].activeWorkspace == 1 && be.focus == std::vector<WindowID>{3} && be.hidden.empty());
+    wm.desktopChanged(0, 200);
+    CHECK(wm.monitors()[0].activeWorkspace == 2);
+    // windows can't be sent across, and nothing is lost trying
+    wm.dispatch("movetoworkspace", "1");
+    CHECK(ws(3) == 2 && be.notes == 1 && box(3) == whole);
+    // several workspaces on one Desktop work as ever, and it remembers which was showing
+    wm.dispatch("workspace", "5");
+    CHECK(be.hidden == std::vector<WindowID>{3});
+    wm.windowOpened(mk(6, "c"));
+    CHECK(ws(6) == 5 && box(6) == whole);
+    wm.desktopChanged(0, 100);
+    CHECK(wm.monitors()[0].activeWorkspace == 1);
+    wm.dispatch("workspace", "2"); // not the one that Desktop showed last
+    wm.desktopChanged(0, 200);
+    CHECK(wm.monitors()[0].activeWorkspace == 2);
+
+    // dragged over in Mission Control
+    wm.windowOnDesktop(1, 0, 200);
+    CHECK(ws(1) == 2 && overlaps(wm) >= 0 && box(3).w < 1000);
+    wm.windowOnDesktop(3, 0, 300); // to one nobody has been to
+    CHECK(ws(3) != 2 && box(1) == whole);
+    const int third = ws(3);
+    wm.desktopChanged(0, 300);
+    CHECK(wm.monitors()[0].activeWorkspace == third && box(3) == whole);
+    // Cmd-Tab to a window on another Desktop: wait for macOS to go there
+    wm.windowFocused(6);
+    CHECK(wm.monitors()[0].activeWorkspace == third);
+    wm.desktopChanged(0, 200);
+    CHECK(wm.monitors()[0].activeWorkspace == 5);
+}
+
 // First start without a config: Hyprland's own binds, all of them doing something.
 static void testDefaultConfig() {
     char dir[] = "/tmp/hyprmac-test-XXXXXX";
@@ -807,6 +877,7 @@ int main(int argc, char** argv) {
     testFollowMouse();
     testResizeKeepsWorking();
     testNoHoles();
+    testDesktops();
     testDefaultConfig();
     testSettings();
     testWorkspaceAnimation();

@@ -154,7 +154,7 @@ std::vector<double> shareOut(double total, const std::vector<double>& weights, c
 void WindowManager::setMonitors(std::vector<Monitor> mons) {
     std::set<int> used;
     for (auto& nm : mons)
-        if (auto* old = monitorById(nm.id)) { nm.activeWorkspace = old->activeWorkspace; nm.activeSpecial = old->activeSpecial; }
+        if (auto* old = monitorById(nm.id)) { nm.activeWorkspace = old->activeWorkspace; nm.activeSpecial = old->activeSpecial; nm.desktop = old->desktop; }
         else nm.activeWorkspace = 0;
     for (auto& nm : mons) if (nm.activeWorkspace) used.insert(nm.activeWorkspace);
     int next = 1;
@@ -373,6 +373,9 @@ void WindowManager::windowOpened(Window w) {
     auto* mon      = focusedMonitor();
     w.workspace    = mon->activeSpecial ? mon->activeSpecial : mon->activeWorkspace;
     applyRules(w);
+    // A rule can't send it to another Desktop; macOS keeps that to itself.
+    if (elsewhere(w.workspace)) w.workspace = mon->activeWorkspace;
+    settleOnDesktop(w.workspace);
     const WindowID id = w.id;
     auto& ref = m_windows[id] = std::move(w);
     ref.monitor = monitorFor(ref.workspace).id;
@@ -436,6 +439,11 @@ void WindowManager::windowFocused(WindowID id) {
     auto* w = window(id);
     if (!w || id == m_focused) return;
     // Cmd-Tab or a Dock click onto a window on a hidden workspace: go there, as AeroSpace does.
+    if (elsewhere(w->workspace)) { // macOS is on its way to that Desktop; desktopChanged does the rest
+        m_wantedOn.clear();
+        m_wantedOn[desktopOf(w->workspace)] = w->workspace;
+        return;
+    }
     if (!visible(*w)) {
         Monitor& m = monitorFor(w->workspace);
         if (isSpecialId(w->workspace)) { m.activeSpecial = w->workspace; arrangeMonitor(m); }
@@ -549,6 +557,100 @@ Window* WindowManager::neighbour(const Window& from, char dir) {
     return best;
 }
 
+// ------------------------------------------------------------------ macOS Desktops
+bool WindowManager::elsewhere(int ws) const {
+    const uint64_t d = desktopOf(ws);
+    if (!d || std::ranges::any_of(m_monitors, [&](auto& m) { return m.desktop == d; })) return false;
+    return std::ranges::any_of(m_windows, [&](auto& p) { return p.second.workspace == ws; });
+}
+
+void WindowManager::settleOnDesktop(int ws) {
+    if (!elsewhere(ws)) if (const auto d = monitorFor(ws).desktop) m_desktopOf[ws] = d;
+}
+
+bool WindowManager::goToDesktopOf(int ws) {
+    if (!elsewhere(ws)) return false;
+    Window* best = nullptr;
+    for (auto& [i, w] : m_windows) if (w.workspace == ws && (!best || w.focusSerial > best->focusSerial)) best = &w;
+    m_wantedOn.clear();
+    m_wantedOn[desktopOf(ws)] = ws;
+    m_backend.focusWindow(best->id);
+    return true;
+}
+
+// What to show on a Desktop: what it showed last, else a workspace with windows there, else a new one.
+int WindowManager::workspaceForDesktop(int monitor, uint64_t desktop) {
+    auto empty = [&](int ws) { return std::ranges::none_of(m_windows, [&](auto& p) { return p.second.workspace == ws; }); };
+    auto taken = [&](int ws) { return std::ranges::any_of(m_monitors, [&](auto& m) { return m.id != monitor && m.activeWorkspace == ws; }); };
+    if (auto it = m_shownOn.find({monitor, desktop}); it != m_shownOn.end()) {
+        const int ws = it->second.first;
+        if (!taken(ws) && (empty(ws) || desktopOf(ws) == desktop)) return ws;
+    }
+    for (auto& [ws, d] : m_desktopOf) if (d == desktop && !isSpecialId(ws) && !taken(ws) && !empty(ws)) return ws;
+    int ws = 1;
+    auto shownElsewhere = [&](int id) { return std::ranges::any_of(m_shownOn, [&](auto& p) { return p.first.second != desktop && p.second.first == id; }); };
+    while (taken(ws) || !empty(ws) || shownElsewhere(ws)) ++ws;
+    return ws;
+}
+
+void WindowManager::desktopChanged(int monitor, uint64_t desktop) {
+    Monitor* m = monitorById(monitor);
+    if (!m || !desktop || m->desktop == desktop) return;
+    if (!m->desktop) { // the first we hear of Desktops
+        m->desktop = desktop;
+        for (int ws : {m->activeWorkspace, m->activeSpecial}) if (ws && !desktopOf(ws)) m_desktopOf[ws] = desktop;
+        return;
+    }
+    if (m_drag.id) endDrag();
+    const int old = m->activeWorkspace;
+    m_shownOn[{monitor, m->desktop}] = {old, m->activeSpecial};
+    const int ws = workspaceForDesktop(monitor, desktop);
+    // macOS has already changed the picture: nothing to hide and nothing to slide in.
+    m->desktop         = desktop;
+    m->activeWorkspace = ws;
+    auto it = m_shownOn.find({monitor, desktop});
+    m->activeSpecial = it != m_shownOn.end() && desktopOf(it->second.second) == desktop ? it->second.second : 0;
+    m_workspaceMonitor[ws] = monitor;
+    m_desktopOf[ws]        = desktop;
+    if (ws != old) {
+        m_previousWorkspace = old;
+        emit("workspace", workspaceName(ws));
+        emit("workspacev2", std::format("{},{}", ws, workspaceName(ws)));
+    }
+    if (auto* f = focused(); f && !visible(*f)) { // macOS picks the next one and tells us
+        m_focused = 0;
+        Window* best = nullptr;
+        for (auto& [i, w] : m_windows) if (visible(w) && (!best || w.focusSerial > best->focusSerial)) best = &w;
+        if (best) m_focused = best->id;
+        emitActive();
+    }
+    arrangeMonitor(*m, false);
+    if (auto want = m_wantedOn.find(desktop); want != m_wantedOn.end() && monitorFor(want->second).id == monitor) {
+        const int id = want->second;
+        m_wantedOn.clear();
+        if (isSpecialId(id)) { if (m->activeSpecial != id) dispatch("togglespecialworkspace", workspaceName(id).substr(8)); }
+        else if (id != m->activeWorkspace) switchWorkspace(*m, id);
+    }
+}
+
+void WindowManager::windowOnDesktop(WindowID id, int monitor, uint64_t desktop) {
+    Window*  w = window(id);
+    Monitor* m = monitorById(monitor);
+    if (!w || !m || !desktop || desktopOf(w->workspace) == desktop || m_drag.id == id) return;
+    const int ws = m->desktop == desktop ? m->activeWorkspace : workspaceForDesktop(monitor, desktop), old = w->workspace;
+    if (!w->floating) layoutFor(old)->remove(*this, *w);
+    w->workspace = ws;
+    w->monitor   = monitor;
+    m_workspaceMonitor.try_emplace(ws, monitor);
+    m_desktopOf[ws] = desktop;
+    if (m->desktop != desktop) m_shownOn[{monitor, desktop}].first = ws;
+    if (!w->floating) layoutFor(ws)->add(*this, *w, nullptr);
+    emit("movewindow", std::format("{},{}", hexAddr(id), workspaceName(ws)));
+    emit("movewindowv2", std::format("{},{},{}", hexAddr(id), ws, workspaceName(ws)));
+    arrange(old);
+    arrange(ws);
+}
+
 // ------------------------------------------------------------------ workspaces
 int WindowManager::specialIdFor(const std::string& name) {
     for (auto& [id, n] : m_specialNames) if (isSpecialId(id) && n == name) return id;
@@ -630,6 +732,8 @@ void WindowManager::switchWorkspace(Monitor& m, int id) {
             emit("focusedmon", std::format("{},{}", other.name, workspaceName(id)));
             return;
         }
+    if (goToDesktopOf(id)) return;
+    if (m.desktop) m_desktopOf[id] = m.desktop;
     const int old = m.activeWorkspace;
     const bool existed = std::ranges::any_of(m_windows, [&](auto& p) { return p.second.workspace == id; });
     const auto out = m_cfg.animation("workspacesOut"), in = m_cfg.animation("workspacesIn");
@@ -671,6 +775,11 @@ void WindowManager::switchWorkspace(Monitor& m, int id) {
 
 void WindowManager::moveToWorkspace(Window& w, int id, bool follow) {
     if (w.workspace == id) return;
+    if (elsewhere(id)) {
+        m_backend.notify(std::format("Workspace {} is on another Desktop. macOS doesn't let hyprmac move windows there; drag it over in Mission Control.", workspaceName(id)), 5000);
+        return;
+    }
+    settleOnDesktop(id);
     const int old = w.workspace;
     if (!w.floating) layoutFor(old)->remove(*this, w);
     w.workspace = id;
@@ -957,6 +1066,8 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
     if (name == "togglespecialworkspace") {
         int id = specialIdFor(arg.empty() ? "special" : arg);
         Monitor& m = *mon;
+        if (goToDesktopOf(id)) return "ok";
+        if (m.desktop) m_desktopOf[id] = m.desktop;
         if (m.activeSpecial == id) {
             for (auto& [i, w] : m_windows) if (w.workspace == id) m_backend.hideWindow(w.id, m);
             m.activeSpecial = 0;

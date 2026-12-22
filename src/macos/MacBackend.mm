@@ -88,8 +88,48 @@ void MacBackend::refreshMonitors() {
     if (m_wm) m_wm->setMonitors(mons);
 }
 
+static std::vector<uint64_t> desktopsOf(WindowID id) {
+    std::vector<uint64_t> out;
+    NSArray* a = CFBridgingRelease(SLSCopySpacesForWindows(SLSMainConnectionID(), 7, (__bridge CFArrayRef) @[@(id)]));
+    for (NSNumber* n in a) out.push_back(n.unsignedLongLongValue);
+    return out;
+}
+
+// Which Desktop each monitor shows. A full-screen app has one to itself, where there is nothing to
+// tile: the monitor then keeps the Desktop it had.
+void MacBackend::refreshDesktops() {
+    if (!m_wm) return;
+    std::map<std::string, std::pair<uint64_t, bool>> now; // display -> Desktop, ordinary?
+    NSArray* displays = CFBridgingRelease(SLSCopyManagedDisplaySpaces(SLSMainConnectionID()));
+    std::set<uint64_t> showing;
+    for (NSDictionary* d in displays) {
+        NSDictionary* cur = d[@"Current Space"];
+        const uint64_t id = [cur[@"id64"] unsignedLongLongValue];
+        if (!id) continue;
+        now[[d[@"Display Identifier"] UTF8String] ?: ""] = {id, [cur[@"type"] intValue] == 0};
+        showing.insert(id);
+    }
+    if (now.empty()) return;
+    if (showing != m_desktops) { m_desktops = showing; m_desktopSince = CFAbsoluteTimeGetCurrent(); }
+    const auto monitors = m_wm->monitors(); // a copy: desktopChanged lays windows out
+    int i = 0;
+    for (NSScreen* s in NSScreen.screens) {
+        const int id = i++;
+        if (id >= (int)monitors.size()) break;
+        std::string uuid;
+        if (CFUUIDRef u = CGDisplayCreateUUIDFromDisplayID([s.deviceDescription[@"NSScreenNumber"] unsignedIntValue])) {
+            uuid = [CFBridgingRelease(CFUUIDCreateString(nullptr, u)) UTF8String];
+            CFRelease(u);
+        }
+        auto it = now.find(uuid);
+        if (it == now.end()) it = now.find("Main"); // "Displays have separate Spaces" is off: they share one
+        if (it != now.end() && it->second.second) m_wm->desktopChanged(id, it->second.first);
+    }
+}
+
 void MacBackend::start() {
     refreshMonitors();
+    refreshDesktops();
     m_sa.available(true);
 
     // Restore any window a previous crash left hidden or scaled.
@@ -115,6 +155,11 @@ void MacBackend::start() {
     }];
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
         this->refreshMonitors();
+        this->refreshDesktops();
+    }];
+    [nc addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
+        this->refreshDesktops();
+        this->reconcileSoon();
     }];
     for (NSNotificationName n in @[NSWorkspaceDidHideApplicationNotification, NSWorkspaceDidUnhideApplicationNotification])
         [nc addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) { this->reconcileSoon(); }];
@@ -188,6 +233,9 @@ void MacBackend::trackWindow(AXUIElementRef win, pid_t pid) {
     const bool standard   = sub == "AXStandardWindow";
     if (!standard && sub != "AXDialog" && sub != "AXFloatingWindow") return; // sheets, popovers, tooltips
 
+    // On another Desktop: it gets its place when the user goes there.
+    if (const auto on = desktopsOf(wid); !on.empty() && !m_desktops.empty() && std::ranges::none_of(on, [&](uint64_t d) { return m_desktops.contains(d); })) return;
+
     // Exactly where another window of the app is? That is a new tab. Wait and see which of the two stays.
     const Box frame = axFrame(win);
     if (m_untaken[wid] < 4)
@@ -239,6 +287,8 @@ void MacBackend::reconcile() {
     std::map<WindowID, Shown> shown;
     NSArray* infos = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
     if (!infos.count) return;
+    refreshDesktops();
+    if (CFAbsoluteTimeGetCurrent() - m_desktopSince < 0.05) return; // still changing
     for (NSDictionary* d in infos) {
         CGRect r{};
         CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d[(__bridge NSString*)kCGWindowBounds], &r);
@@ -249,11 +299,37 @@ void MacBackend::reconcile() {
     }
     std::vector<WindowID> gone;
     const auto now = CFAbsoluteTimeGetCurrent();
+    struct Moved { WindowID id; int monitor; uint64_t desktop; };
+    std::vector<Moved>    moved;
+    std::set<uint64_t>    ordinary;
+    NSArray* displays = CFBridgingRelease(SLSCopyManagedDisplaySpaces(SLSMainConnectionID()));
+    for (NSDictionary* d in displays) for (NSDictionary* s in d[@"Spaces"]) if ([s[@"type"] intValue] == 0) ordinary.insert([s[@"id64"] unsignedLongLongValue]);
     for (auto& [id, t] : m_windows) {
         auto& p = m_presence[id];
-        if (shown.contains(id)) { p.seen = true; p.missing = 0; continue; }
+        Window* w = m_wm->window(id);
+        const uint64_t home = w ? m_wm->desktopOf(w->workspace) : 0;
+        if (shown.contains(id)) {
+            p.seen = true;
+            // on this Desktop, though its workspace is on another: moved in Mission Control
+            if (!home || m_desktops.contains(home) || m_mover.busy(id)) { p.missing = 0; continue; }
+            if (++p.missing >= 2) if (auto* m = monitorAt(shown[id].frame); m && m->desktop && m_desktops.contains(m->desktop)) moved.push_back({id, m->id, m->desktop});
+            continue;
+        }
         if (!p.seen && now - p.since < 3) continue; // reported before it is shown
+        const auto on = desktopsOf(id);
+        if (!on.empty() && std::ranges::none_of(on, [&](uint64_t d) { return m_desktops.contains(d); })) { // it is on a Desktop we don't see
+            if (std::ranges::find(on, home) != on.end() || !home) { p.missing = 0; continue; }
+            if (++p.missing < 2) continue;
+            if (ordinary.contains(on.front())) moved.push_back({id, w ? w->monitor : 0, on.front()});
+            else gone.push_back(id); // gone full screen: it has that Desktop to itself
+            continue;
+        }
+        if (home && !m_desktops.contains(home)) { p.missing = 0; continue; }
         if (++p.missing >= 2) gone.push_back(id);
+    }
+    for (auto& mv : moved) {
+        m_presence[mv.id].missing = 0;
+        m_wm->windowOnDesktop(mv.id, mv.monitor, mv.desktop);
     }
     // Windows on screen that we don't know: a tab that came to the front, or one the app didn't report.
     std::erase_if(m_untaken, [&](auto& u) { return !shown.contains(u.first); });

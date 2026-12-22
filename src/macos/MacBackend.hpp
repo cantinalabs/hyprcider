@@ -68,6 +68,7 @@ class MacBackend final : public IBackend {
     // what is really on screen, twice a second and right after anything that hints at a change.
     void     reconcile();
     void     reconcileSoon();
+    void     refreshDesktops();
     void     tryWatch(pid_t pid, int attempt);
     void     listen(WindowID id);
     WindowID idFor(AXUIElementRef el);
@@ -97,6 +98,8 @@ class MacBackend final : public IBackend {
     std::map<WindowID, Presence>      m_presence;
     std::map<WindowID, int>           m_untaken;  // on screen, but not (yet) a window we tile: times looked at
     bool                              m_soon = false;
+    std::set<uint64_t>                m_desktops;       // showing now
+    CFAbsoluteTime                    m_desktopSince = 0;
     std::set<WindowID>                m_parked;   // hidden with their workspace
     std::map<WindowID, int>           m_moveSerial;
     // Focus and raise wait for the app to answer. The mouse and keys come in on the main thread, and

@@ -28,6 +28,8 @@ CGError      SLSWindowSetShadowProperties(uint32_t wid, CFDictionaryRef options)
 CFTypeRef    SLSTransactionCreate(int cid);
 CGError      SLSTransactionCommit(CFTypeRef transaction, int synchronous);
 CGError      SLSTransactionSetWindowTransform(CFTypeRef transaction, uint32_t wid, int unknown, int unknown2, CGAffineTransform t);
+CFArrayRef   SLSCopyManagedDisplaySpaces(int cid);                               // reading these works with SIP on
+CFArrayRef   SLSCopySpacesForWindows(int cid, int selector, CFArrayRef windows);
 CFArrayRef   SLSHWCaptureWindowList(int cid, uint32_t* window_list, int window_count, uint32_t options);
 }
 

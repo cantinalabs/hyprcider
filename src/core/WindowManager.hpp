@@ -31,6 +31,10 @@ class WindowManager {
     void windowOpened(Window w);
     void windowClosed(WindowID id);
     void windowReplaced(WindowID old, WindowID now, const std::string& title, const Box& frame); // switched tabs: same place, other window
+    // macOS Desktops. A workspace lives on the Desktop its windows are on, and each Desktop shows its own.
+    void desktopChanged(int monitor, uint64_t desktop);             // the user went to another Desktop
+    void windowOnDesktop(WindowID id, int monitor, uint64_t desktop); // a window turned out to be on this one
+    uint64_t desktopOf(int workspace) const { auto it = m_desktopOf.find(workspace); return it == m_desktopOf.end() ? 0 : it->second; }
     void windowFocused(WindowID id);              // the user or macOS focused it
     void windowTitleChanged(WindowID id, const std::string& title);
     void windowFrameChanged(WindowID id, const Box& b, bool byUser);
@@ -89,6 +93,10 @@ class WindowManager {
     void   switchWorkspace(Monitor& m, int id);
     Box    slideOffset(const Monitor& m, const AnimationSpec& spec, int dir) const;
     void   moveToWorkspace(Window& w, int id, bool follow);
+    bool   elsewhere(int workspace) const;            // has windows, on a Desktop that isn't showing
+    bool   goToDesktopOf(int workspace);              // macOS only goes there by focusing a window
+    int    workspaceForDesktop(int monitor, uint64_t desktop);
+    void   settleOnDesktop(int workspace);            // it belongs to the Desktop its monitor shows now
     int    resolveWorkspace(const std::string& arg, Monitor& m, bool* isSpecial = nullptr);
     int    specialIdFor(const std::string& name);
     bool   visible(const Window& w) const;
@@ -104,6 +112,9 @@ class WindowManager {
     std::map<WindowID, Window> m_windows;
     std::vector<Monitor>       m_monitors;
     std::map<int, int>         m_workspaceMonitor;        // ws id -> monitor id
+    std::map<int, uint64_t>    m_desktopOf;               // ws id -> macOS Desktop
+    std::map<std::pair<int, uint64_t>, std::pair<int, int>> m_shownOn; // monitor, Desktop -> workspace and special it showed last
+    std::map<uint64_t, int>    m_wantedOn;                // Desktop -> workspace to show once macOS gets there
     std::map<int, std::string> m_specialNames;            // special ws id -> name
     WindowID                   m_focused = 0;
     int                        m_focusedMonitor = 0;

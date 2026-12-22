@@ -44,6 +44,7 @@ struct Monitor {
     int         activeWorkspace = 1;
     int         activeSpecial   = 0; // 0 = none open
     bool        builtin = false;
+    uint64_t    desktop = 0; // the macOS Desktop (Space) it shows; 0 = the platform doesn't have them
 };
 
 struct Workspace {
