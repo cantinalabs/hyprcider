@@ -18,6 +18,7 @@ class Borders {
   private:
     struct Line;
     bool step();
+    void watch();
     void place(Line& l);
     void order();
     std::map<WindowID, std::shared_ptr<Line>> m_lines;

@@ -6,6 +6,10 @@
 #include <algorithm>
 #include <cmath>
 #include <dlfcn.h>
+#include <mutex>
+#include <pthread/qos.h>
+#include <ranges>
+#include <thread>
 
 namespace hm {
 
@@ -44,13 +48,62 @@ static NSArray* cgColors(const Gradient& g) {
     return out;
 }
 
+// moves the panels from its own thread so a busy main thread cant hold them up
+class Follower {
+  public:
+    struct Tail { uint32_t panel; double size; };
+    static Follower& get() { static Follower* f = new Follower; return *f; }
+
+    void set(std::map<uint32_t, Tail> tails) {
+        std::lock_guard lock(m_mutex);
+        std::vector<uint32_t> ids;
+        for (auto& [id, t] : tails) ids.push_back(id);
+        const bool same = ids.size() == m_tails.size() && std::ranges::equal(ids, m_tails | std::views::keys);
+        m_tails = std::move(tails);
+        if (!same && m_conn) SLSRequestNotificationsForWindows(m_conn, ids.data(), (int)ids.size());
+    }
+    void follow(uint32_t id) {
+        std::lock_guard lock(m_mutex); // or an older position could win
+        const auto it = m_tails.find(id);
+        CGRect r{};
+        if (it == m_tails.end() || SLSGetWindowBounds(SLSMainConnectionID(), id, &r) != kCGErrorSuccess) return;
+        CGPoint at = CGPointMake(r.origin.x - it->second.size, r.origin.y - it->second.size);
+        SLSMoveWindow(SLSMainConnectionID(), it->second.panel, &at);
+    }
+
+  private:
+    Follower() {
+        mach_port_t port = 0;
+        if (SLSNewConnection(0, &m_conn) != kCGErrorSuccess || SLSGetEventPort(m_conn, &port) != kCGErrorSuccess) { m_conn = 0; return; }
+        for (uint32_t moved : {806u, 807u})
+            SLSRegisterConnectionNotifyProc(m_conn, [](uint32_t, void* data, size_t size, void*, int) {
+                if (!data || size < sizeof(uint32_t)) return;
+                const uint32_t id = *(uint32_t*)data;
+                AXMover::whileSteady([&] { get().follow(id); });
+            }, moved, nullptr);
+        std::thread([this, port] {
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+            CFMachPortContext ctx{0, this, nullptr, nullptr, nullptr};
+            CFMachPortRef p = CFMachPortCreateWithPort(nullptr, port, [](CFMachPortRef, void*, CFIndex, void* me) {
+                while (CGEventRef e = SLEventCreateNextEvent(((Follower*)me)->m_conn)) CFRelease(e);
+            }, &ctx, nullptr);
+            if (!p) return;
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nullptr, p, 0), kCFRunLoopDefaultMode);
+            CFRunLoopRun();
+        }).detach();
+    }
+    int                      m_conn = 0;
+    std::mutex               m_mutex;
+    std::map<uint32_t, Tail> m_tails;
+};
+
 void Borders::place(Line& l) { // no implicit animations
     const double s = l.want.size;
     const CGRect outer = CGRectMake(l.window.origin.x - s, l.window.origin.y - s, l.window.size.width + 2 * s, l.window.size.height + 2 * s);
     const double top = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0;
     const NSRect to  = NSMakeRect(outer.origin.x, top - outer.origin.y - outer.size.height, outer.size.width, outer.size.height);
     const bool resized = !NSEqualSizes(l.panel.frame.size, to.size) || l.drawnRadius != l.radius || l.drawnSize != s;
-    if (!resized) { [l.panel setFrameOrigin:to.origin]; return; }
+    if (!resized) { Follower::get().follow(l.want.id); return; }
     l.drawnRadius = l.radius;
     l.drawnSize   = s;
     [CATransaction begin];
@@ -66,6 +119,13 @@ void Borders::place(Line& l) { // no implicit animations
     l.ring.path   = p;
     CGPathRelease(p);
     [CATransaction commit];
+    Follower::get().follow(l.want.id); // appkit may have an old position
+}
+
+void Borders::watch() {
+    std::map<uint32_t, Follower::Tail> tails;
+    for (auto& [id, l] : m_lines) if (!l->want.outOfSight) tails[id] = {(uint32_t)l->panel.windowNumber, l->want.size};
+    Follower::get().set(std::move(tails));
 }
 
 void Borders::show(const std::vector<Border>& borders, const AnimationSpec& spec) {
@@ -120,6 +180,8 @@ void Borders::show(const std::vector<Border>& borders, const AnimationSpec& spec
         if (fresh || back || (recolor && !b.outOfSight)) [l->panel orderWindow:NSWindowBelow relativeTo:(NSInteger)b.id];
     }
     m_lines = std::move(keep);
+    watch();
+    for (auto& [id, l] : m_lines) if (!l->want.outOfSight) Follower::get().follow(id); // the width may have changed
     poke();
 }
 
@@ -139,6 +201,11 @@ bool Borders::step() {
     for (auto* l : moved) place(*l);
     const bool rest = now - m_moved >= 0.6;
     if (rest || now - m_ordered > 0.12) { m_ordered = now; order(); }
+    if (rest) for (auto& [id, l] : m_lines) { // let appkit catch up
+        if (l->want.outOfSight) continue;
+        const double top = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0, s = l->want.size;
+        [l->panel setFrameOrigin:NSMakePoint(l->window.origin.x - s, top - CGRectGetMaxY(l->window) - s)];
+    }
     return !rest;
 }
 

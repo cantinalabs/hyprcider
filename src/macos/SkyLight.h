@@ -32,6 +32,11 @@ CFArrayRef   SLSCopyManagedDisplaySpaces(int cid);                              
 CFArrayRef   SLSCopySpacesForWindows(int cid, int selector, CFArrayRef windows);
 CFArrayRef   SLSCopyWindowsWithOptionsAndTags(int cid, uint32_t owner, CFArrayRef spaces, uint32_t options, uint64_t* set_tags, uint64_t* clear_tags);
 AXUIElementRef _AXUIElementCreateWithRemoteToken(CFDataRef token);
+CGError      SLSGetEventPort(int cid, mach_port_t* port);
+CGEventRef   SLEventCreateNextEvent(int cid);
+CGError      SLSMoveWindow(int cid, uint32_t wid, CGPoint* origin);
+CGError      SLSRegisterConnectionNotifyProc(int cid, void (*f)(uint32_t event, void* data, size_t size, void* context, int cid), uint32_t event, void* context);
+CGError      SLSRequestNotificationsForWindows(int cid, uint32_t* windows, int count);
 CFArrayRef   SLSHWCaptureWindowList(int cid, uint32_t* window_list, int window_count, uint32_t options);
 }
 
