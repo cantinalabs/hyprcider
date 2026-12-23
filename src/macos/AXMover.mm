@@ -336,7 +336,8 @@ AXMover::Plan AXMover::plan(WindowID id, AXUIElementRef win, const Item& it) {
     const bool inPlace = it.fast && !glide && real; // only checking the minimum
     at.w = inPlace ? std::min(now.w, to.w) : to.w;
     at.h = inPlace ? std::min(now.h, to.h) : to.h;
-    if (!inPlace) at = fitted(at, it.bounds);
+    // one that is already off screen carries on from there
+    if (!inPlace && (glide || !real || inside(now, it.bounds))) at = fitted(at, it.bounds);
     const uint64_t t0 = mach_absolute_time();
     stepFrom(win, now, at, it.bounds, true);
     Box          got = read(win);
