@@ -52,6 +52,8 @@ static NSArray* cgColors(const Gradient& g) {
 class Follower {
   public:
     struct Tail { uint32_t panel; double size; };
+    std::function<void(uint32_t)> resized; // set before anything moves
+    bool works() const { return m_conn != 0; }
     static Follower& get() { static Follower* f = new Follower; return *f; }
 
     void set(std::map<uint32_t, Tail> tails) {
@@ -76,10 +78,11 @@ class Follower {
         mach_port_t port = 0;
         if (SLSNewConnection(0, &m_conn) != kCGErrorSuccess || SLSGetEventPort(m_conn, &port) != kCGErrorSuccess) { m_conn = 0; return; }
         for (uint32_t moved : {806u, 807u})
-            SLSRegisterConnectionNotifyProc(m_conn, [](uint32_t, void* data, size_t size, void*, int) {
+            SLSRegisterConnectionNotifyProc(m_conn, [](uint32_t kind, void* data, size_t size, void*, int) {
                 if (!data || size < sizeof(uint32_t)) return;
                 const uint32_t id = *(uint32_t*)data;
-                AXMover::whileSteady([&] { get().follow(id); });
+                for (int i = 0; i < 4 && !AXMover::whileSteady([&] { get().follow(id); }); ++i) {} // the screen may be held for a frame
+                if (kind == 807 && get().resized) get().resized(id);
             }, moved, nullptr);
         std::thread([this, port] {
             pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
@@ -130,6 +133,7 @@ void Borders::place(Line& l) { // no implicit animations
 }
 
 void Borders::watch() {
+    if (!Follower::get().resized) Follower::get().resized = [this](uint32_t id) { this->resized(id); };
     std::map<uint32_t, Follower::Tail> tails;
     for (auto& [id, l] : m_lines) if (!l->want.outOfSight) tails[id] = {(uint32_t)l->panel.windowNumber, l->want.size};
     Follower::get().set(std::move(tails));
@@ -193,12 +197,13 @@ void Borders::show(const std::vector<Border>& borders, const AnimationSpec& spec
 }
 
 // false once nothing moves
-bool Borders::step() {
+bool Borders::step(const std::set<WindowID>* only) {
     const double now = CACurrentMediaTime();
     std::vector<Line*> moved;
     const bool steady = AXMover::whileSteady([&] {
         for (auto& [id, l] : m_lines) {
             CGRect r{};
+            if (only && !only->contains(id)) continue;
             if (l->want.outOfSight || SLSGetWindowBounds(SLSMainConnectionID(), id, &r) != kCGErrorSuccess || CGRectEqualToRect(r, l->window)) continue;
             l->window = r;
             moved.push_back(l.get());
@@ -207,7 +212,7 @@ bool Borders::step() {
     if (!steady || !moved.empty()) m_moved = now;
     for (auto* l : moved) place(*l);
     const bool rest = now - m_moved >= 0.6;
-    if (rest || now - m_ordered > 0.12) { m_ordered = now; order(); }
+    if (rest || now - m_ordered > 0.12) { m_ordered = now; order(rest); }
     if (rest) for (auto& [id, l] : m_lines) { // let appkit catch up
         if (l->want.outOfSight) continue;
         const double top = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0, s = l->want.size;
@@ -217,15 +222,30 @@ bool Borders::step() {
 }
 
 // restack after windows were raised
-void Borders::order() {
+void Borders::order(bool radii) {
     for (auto& [id, l] : m_lines) {
         if (l->want.outOfSight || !l->panel.onActiveSpace) continue;
-        if (const double q = cornerRadius(id); q != l->radius) { l->radius = q; place(*l); }
+        if (const double q = radii ? cornerRadius(id) : l->radius; q != l->radius) { l->radius = q; place(*l); }
         [l->panel orderWindow:NSWindowBelow relativeTo:(NSInteger)id];
     }
 }
 
+void Borders::resized(WindowID id) {
+    {
+        std::lock_guard lock(m_mutex);
+        const bool asked = !m_resized.empty();
+        m_resized.insert(id);
+        if (asked) return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        std::set<WindowID> ids;
+        { std::lock_guard lock(m_mutex); ids.swap(m_resized); }
+        this->step(&ids);
+    });
+}
+
 void Borders::stepped() {
+    if (Follower::get().works()) return; // it hears about them itself
     if (!m_asked.exchange(true)) dispatch_async(dispatch_get_main_queue(), ^{ m_asked = false; if (!m_lines.empty()) this->step(); });
 }
 
@@ -233,7 +253,7 @@ void Borders::poke() {
     m_moved = CACurrentMediaTime();
     if (m_ticking || m_lines.empty()) return;
     m_ticking = true;
-    NSTimer* t = [NSTimer timerWithTimeInterval:1.0 / 120 repeats:YES block:^(NSTimer* timer) {
+    NSTimer* t = [NSTimer timerWithTimeInterval:Follower::get().works() ? 1.0 / 30 : 1.0 / 120 repeats:YES block:^(NSTimer* timer) {
         if (this->step()) return;
         m_ticking = false;
         [timer invalidate];

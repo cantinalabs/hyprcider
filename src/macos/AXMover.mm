@@ -31,10 +31,16 @@ static bool inside(const Box& b, const Box& area) {
     return area.empty() || (b.x >= area.x - 1 && b.y >= area.y - 1 && b.right() <= area.right() + 1 && b.bottom() <= area.bottom() + 1);
 }
 // macos ignores resizes when a window hangs off the screen
-// so shrink then move then grow
-static void step(AXUIElementRef win, const Box& old, const Box& b) {
+// so shrink then move then grow unless there is room to do it in two
+static void step(AXUIElementRef win, const Box& old, const Box& b, const Box& bounds) {
     const bool sameSize = old.w == b.w && old.h == b.h;
-    if (!sameSize) {
+    if (!sameSize && !bounds.empty() && inside({b.x, b.y, old.w, old.h}, bounds) && inside(b, bounds)) {
+        if (old.x != b.x || old.y != b.y) setPos(win, b);
+        setSize(win, b);
+    } else if (!sameSize && !bounds.empty() && inside(old, bounds) && inside({old.x, old.y, b.w, b.h}, bounds)) {
+        setSize(win, b);
+        if (old.x != b.x || old.y != b.y) setPos(win, b);
+    } else if (!sameSize) {
         const Box small{old.x, old.y, std::min(old.w, b.w), std::min(old.h, b.h)};
         if (small.w != old.w || small.h != old.h) setSize(win, small);
         if (old.x != b.x || old.y != b.y) setPos(win, b);
@@ -80,10 +86,10 @@ class HoldScreen {
     static inline bool       s_held = false;
     static inline uint64_t   s_serial = 0;
 };
-// moves the windows of all apps on the strip one frame at a time
+// moves the windows of all apps one frame at a time
 // apps show a move some ms after they answer and not all at once
 // so the screen waits between the first and the last one
-class Strips {
+class Frames {
   public:
     // when a move that starts now should start so it continues the last frame
     static uint64_t start() { std::lock_guard l(s_m); return std::max(mach_absolute_time(), s_time); }
@@ -111,24 +117,24 @@ class Strips {
             s_wait   = s_all;
             ++s_round;
         }
-        s_wait.insert(who);
+        s_all.insert(who); s_wait.insert(who);
         return {s_round, s_time};
     }
     static void landed(uint64_t round) {
         std::lock_guard l(s_m);
         if (s_open && round == s_round && !s_hold) s_hold.emplace();
     }
-    static void leave(const void* who, uint64_t round) {
+    static void leave(const void* who, uint64_t round, double longestMs) {
         std::unique_lock l(s_m);
         if (round != s_round || !s_open) return; // the others went on without it
         s_wait.erase(who);
         if (s_wait.empty()) return close();
-        const double left = LONGEST_MS - msBetween(s_opened, mach_absolute_time());
+        const double left = longestMs - msBetween(s_opened, mach_absolute_time());
         if (!s_cv.wait_for(l, std::chrono::duration<double, std::milli>(std::max(0.0, left)), [&] { return round != s_round || !s_open; })) close();
     }
 
   private:
-    static constexpr double SHOWN_MS = 16, LONGEST_MS = 32;
+    static constexpr double SHOWN_MS = 16;
     static uint64_t ticks(double ms) { return (uint64_t)(ms / msBetween(0, 1)); }
     static void close() {
         s_open = false;
@@ -155,7 +161,7 @@ static Box fitted(Box b, const Box& area) { // only moved never resized
 }
 static void stepFrom(AXUIElementRef win, const Box& old, const Box& b, const Box& bounds, bool last) {
     const bool sameSize = old.w == b.w && old.h == b.h;
-    if (sameSize || !last || (inside(old, bounds) && inside(b, bounds))) step(win, old, b);
+    if (sameSize || !last || (inside(old, bounds) && inside(b, bounds))) step(win, old, b, bounds);
     else stepSafely(win, b, bounds);
 }
 // dont let the spring push it off screen
@@ -223,8 +229,8 @@ std::shared_ptr<AXMover::Worker> AXMover::worker(pid_t pid) {
 
 void AXMover::start(const std::vector<Target>& all, const AnimationSpec& spec) {
     std::lock_guard lock(m_mutex);
-    const uint64_t at = Strips::start();
-    for (auto& t : all) if (t.strip) Strips::join(worker(t.pid).get());
+    const uint64_t at = Frames::start();
+    for (auto& t : all) if (t.strip) Frames::join(worker(t.pid).get());
     for (auto& t : all) startOne(t, spec, at);
 }
 
@@ -253,7 +259,7 @@ void AXMover::startOne(const Target& t, const AnimationSpec& spec, uint64_t star
         it.from       = carryOn ? it.now : t.from.empty() ? t.to : t.from;
         it.to         = t.to;
         it.now        = it.from;
-        it.start      = mach_absolute_time();
+        it.start      = carryOn ? start : mach_absolute_time();
         it.plan       = animated && !t.park;
         it.once       = false;
         it.hasSent    = it.hasSent && carryOn;
@@ -276,7 +282,6 @@ void AXMover::run(std::shared_ptr<Worker> w) {
     const bool     enhanced = enhancedOff(w->app);
     const uint64_t began = mach_absolute_time();
     uint64_t       last = 0;
-    uint64_t       due = began;
     int            frames = 0;
     double         worst = 0;
     bool           animated = false;
@@ -292,6 +297,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
                     if (it.strip) { asks.back().item.from = it.strip->at(it.from); asks.back().item.to = it.rest; } }
         }
         if (!asks.empty()) {
+            Frames::quit(w.get()); // dont hold up the others
             std::vector<Plan> plans;
             {
                 HoldScreen hold; // resize all windows of the app together
@@ -319,20 +325,20 @@ void AXMover::run(std::shared_ptr<Worker> w) {
             }
         }
         double hz = 60;
-        bool   strip = false;
+        bool   moving = false, strip = false;
         {
             std::lock_guard lock(m_mutex);
             hz = w->hz;
-            for (auto& [id, it] : w->items) strip |= it.active && it.strip;
-            if (!strip) Strips::quit(w.get());
+            for (auto& [id, it] : w->items) { moving |= it.active; strip |= it.active && it.strip; }
+            if (!moving) Frames::quit(w.get());
         }
-        const auto [round, next] = strip ? Strips::enter(w.get(), hz) : std::pair<uint64_t, uint64_t>{};
+        const auto [round, next] = moving ? Frames::enter(w.get(), hz) : std::pair<uint64_t, uint64_t>{};
         const uint64_t now = mach_absolute_time();
         {
             std::lock_guard lock(m_mutex);
             for (auto& [id, it] : w->items) {
                 if (!it.active) continue;
-                const double t = it.durationMs > 0 ? std::min(1.0, it.strip ? (next > it.start ? msBetween(it.start, next) / it.durationMs : 0) : msBetween(it.start, now) / it.durationMs) : 1.0;
+                const double t = it.durationMs > 0 ? std::min(1.0, next > it.start ? msBetween(it.start, next) / it.durationMs : 0) : 1.0;
                 Step s{.id = id, .gen = it.gen, .win = (AXUIElementRef)CFRetain(it.win), .old = it.sent, .bounds = it.bounds, .asked = it.asked, .gave = it.gave, .final = t >= 1, .known = it.hasSent, .report = it.report, .park = it.park};
                 if (it.strip) {
                     s.strip = true;
@@ -348,7 +354,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
                 steps.push_back(s);
             }
             if (steps.empty()) {
-                if (strip) Strips::quit(w.get());
+                if (moving) Frames::quit(w.get());
                 if (animated) { ++m_runs; m_lastFrames = frames; m_lastMs = msBetween(began, now); m_lastWorstMs = worst; }
                 w->running = false; // under the lock so a new start works
                 break;
@@ -359,15 +365,16 @@ void AXMover::run(std::shared_ptr<Worker> w) {
         ++frames;
         for (auto& s : steps) {
             if (s.park || s.known) continue;
-            if (s.strip) s.old = shown(s.id);
-            if (s.old.empty() || !s.strip) s.old = read(s.win);
+            s.old = shown(s.id);
+            if (s.old.empty()) s.old = read(s.win);
             // we already know what the app does with this size
             if (sameSize(s.asked, s.box, 0.5) && sameSize(s.gave, s.old, 0.5)) { s.old.w = s.box.w; s.old.h = s.box.h; }
         }
         const bool resizing = std::ranges::any_of(steps, [](auto& s) { return !s.park && !sameSize(s.old, s.box, 0.5); });
         {
+            // apps show a move and a resize together anyway and holding here loses most frames
             std::optional<HoldScreen> hold;
-            if (resizing) hold.emplace();
+            if (resizing && std::ranges::any_of(steps, [](auto& s) { return s.final; })) hold.emplace();
             for (auto& s : steps) {
                 // keep the size when parking or sliding out
                 if (s.park) { setPos(s.win, s.final ? *s.park : s.box); continue; }
@@ -379,19 +386,20 @@ void AXMover::run(std::shared_ptr<Worker> w) {
                 if (inside(s.box, s.bounds) && !inside(got, s.bounds)) { const Box in = fitted(got, s.bounds); if (in.x != got.x || in.y != got.y) setPos(s.win, in); }
             }
         }
-        if (strip) {
-            const uint64_t since = mach_absolute_time();
+        const uint64_t since = mach_absolute_time();
+        if (!strip) Frames::leave(w.get(), round, 1000 / hz);
+        else { // columns never cross so wait until they are all there
             std::vector<const Step*> flying; // slow ones may land whenever
             for (auto& s : steps) if (s.strip && std::abs(s.old.x - s.box.x) > 6) flying.push_back(&s);
             while (!flying.empty() && msBetween(since, mach_absolute_time()) < 24) {
-                if (std::erase_if(flying, [](auto* s) { return std::abs(shown(s->id).x - s->box.x) <= 1; })) Strips::landed(round);
+                if (std::erase_if(flying, [](auto* s) { return std::abs(shown(s->id).x - s->box.x) <= 1; })) Frames::landed(round);
                 if (!flying.empty()) usleep(200);
             }
-            Strips::leave(w.get(), round);
+            Frames::leave(w.get(), round, 32);
         }
         if (stepped) stepped();
         // too slow so set the size now and only move
-        w->heavy = resizing && msBetween(now, mach_absolute_time()) > 1500.0 / hz ? w->heavy + 1 : 0;
+        w->heavy = resizing && msBetween(now, since) > 1500.0 / hz ? w->heavy + 1 : 0;
         if (w->heavy >= 2) {
             w->heavy = 0;
             std::lock_guard lock(m_mutex);
@@ -414,13 +422,9 @@ void AXMover::run(std::shared_ptr<Worker> w) {
                 if (s.report && !s.park) done.push_back(s);
             }
         }
+        if (!done.empty()) Frames::quit(w.get());
         for (auto& s : done) check(w, s.id, s.gen, s.win, s.box, s.bounds, 0);
         for (auto& s : steps) CFRelease(s.win);
-        // fixed beat so delays dont add up
-        if (strip) { due = mach_absolute_time(); continue; } // paced together
-        static const double ticksPerMs = 1.0 / msBetween(0, 1);
-        due += (uint64_t)(ticksPerMs * 1000.0 / hz);
-        if (const uint64_t t = mach_absolute_time(); due > t) mach_wait_until(due); else due = t;
     }
     if (enhanced) enhancedOn(w->app);
 }
@@ -439,11 +443,17 @@ static std::pair<bool, bool> atMinimum(AXUIElementRef win, const Box& at, const 
     return {minW, minH};
 }
 
+// most apps need about 4 ms and a slow one is caught on the way
+static constexpr double QUICK_MS = 9;
+// a bit smaller than before is not worth a test
+static constexpr double UNTESTED = 100;
+
 // try the final size first
 // if its fast animate the resize otherwise just move
 AXMover::Plan AXMover::plan(WindowID id, AXUIElementRef win, const Item& it) {
     Plan      p{.fast = it.fast, .from = it.from};
-    const Box now  = read(win);
+    Box       now  = shown(id);
+    if (now.empty()) now = read(win);
     const Box to   = it.to;
     p.at = now;
     if (now.empty()) return p;
@@ -454,7 +464,7 @@ AXMover::Plan AXMover::plan(WindowID id, AXUIElementRef win, const Item& it) {
         p.from = glide ? it.from : real ? now : to;
         return p;
     }
-    if (it.fast && !glide && to.w >= it.okW - 1 && to.h >= it.okH - 1) { if (real) p.from = now; return p; }
+    if (it.fast && !glide && to.w >= it.okW - UNTESTED && to.h >= it.okH - UNTESTED) { if (real) p.from = now; return p; }
 
     Box at = glide ? it.from : real ? now : to;
     const bool inPlace = it.fast && !glide && real; // only checking the minimum
@@ -466,7 +476,7 @@ AXMover::Plan AXMover::plan(WindowID id, AXUIElementRef win, const Item& it) {
     stepFrom(win, now, at, it.bounds, true);
     Box          got = read(win);
     const double ms  = msBetween(t0, mach_absolute_time());
-    p.fast = sameSize(got, at) && ms < 4;
+    p.fast = sameSize(got, at) && ms < QUICK_MS;
     if (sameSize(got, at)) { p.okW = at.w; p.okH = at.h; }
     if (p.fast && !glide) {
         stepFrom(win, at, now, it.bounds, true);
