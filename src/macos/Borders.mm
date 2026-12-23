@@ -98,6 +98,13 @@ class Follower {
 };
 
 void Borders::place(Line& l) { // no implicit animations
+    bool seen = NSScreen.screens.count == 0; // not while it waits at the edge
+    const double height = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0;
+    for (NSScreen* n in NSScreen.screens) {
+        const NSRect f = n.frame, in = NSIntersectionRect(f, NSMakeRect(l.window.origin.x, height - CGRectGetMaxY(l.window), l.window.size.width, l.window.size.height));
+        seen |= in.size.width > 2 && in.size.height > 2;
+    }
+    if (l.panel.alphaValue != (seen ? 1 : 0)) l.panel.alphaValue = seen ? 1 : 0;
     const double s = l.want.size;
     const CGRect outer = CGRectMake(l.window.origin.x - s, l.window.origin.y - s, l.window.size.width + 2 * s, l.window.size.height + 2 * s);
     const double top = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0;

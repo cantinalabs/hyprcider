@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace hm {
 
@@ -30,9 +31,11 @@ class AXMover {
         std::optional<Box> park;           // jump here at the end
         double             hz = 60;
         bool               report = true;  // check the size when done
+        std::optional<Strip> strip;        // scrolls along with the others
     };
     // start or retarget a move
-    void        start(const Target& t, const AnimationSpec& spec);
+    void        start(const std::vector<Target>& all, const AnimationSpec& spec);
+    void        start(const Target& t, const AnimationSpec& spec) { start(std::vector{t}, spec); }
     bool        busy(WindowID id);
     void        forget(WindowID id);
     void        finishAll(int timeoutMs);  // finish everything now
@@ -54,6 +57,10 @@ class AXMover {
         double             durationMs = 0;
         uint64_t           start = 0, gen = 0;
         std::optional<Box> park;
+        std::optional<Strip> strip;              // from and to are places on it
+        Box                rest;                 // where it ends up on screen
+        Box                tried, took;          // last size we checked and what we got
+        bool               refused = false;
         bool               active = false, report = true;
         Box                sent; // last frame we sent
         bool               hasSent = false;
@@ -72,6 +79,7 @@ class AXMover {
         double                   hz = 60;
         int                      heavy = 0; // slow frames in a row
     };
+    void startOne(const Target& t, const AnimationSpec& spec, uint64_t beat);
     void run(std::shared_ptr<Worker> w);
     struct Plan { bool once = false, fast = false; Box from, at; double okW = 1e9, okH = 1e9; };
     Plan plan(WindowID id, AXUIElementRef win, const Item& it);

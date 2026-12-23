@@ -25,6 +25,8 @@ Otherwise run `./build/hyprcider` and go through:
 - Menu bar icon > Settings…: a change applies at once. Welcome Guide… opens the guide.
 - Settings > Displays: choose *Only the MacBook's display* and the Scrolling layout. Plug a display in and out: the windows glide
   between both layouts, and the splits you made are back each time.
+- With the scrolling layout and six windows, hold down the key that moves the focus sideways: the columns slide as one strip,
+  without crossing each other or popping up.
 - Drag a window by its title bar and drop it on the middle of another: tabs appear.
 - `./build/hyprctl clients -j` lists the windows.
 - Events stream while you switch (the two variables are printed when Hyprcider starts):

@@ -21,10 +21,27 @@ struct Started {
     double      at = 0; // unix time
 };
 
+// a move along the scrolling strip which can be wider than the screen
+struct Strip {
+    Box  from, to; // places on the strip
+    Box  screen, corner;
+    bool left = false, right = false; // is there a monitor on that side
+    // where a window with this place goes on screen
+    // it waits at the edge until its place comes into view
+    Box at(Box b) const {
+        const bool offLeft = b.right() <= screen.x + 1, offRight = b.x >= screen.right() - 1;
+        if ((left && b.x < screen.x - 8) || (right && b.right() > screen.right() + 8)) return {corner.x, corner.y, b.w, b.h};
+        if (offLeft) b.x = screen.x + 1 - b.w;
+        else if (offRight) b.x = screen.right() - 1;
+        return b;
+    }
+};
+
 // one window moving between two frames
 struct FrameChange {
-    WindowID id = 0;
-    Box      from, to;
+    WindowID             id = 0;
+    Box                  from, to;
+    std::optional<Strip> strip;
 };
 
 // tab bar above stacked windows

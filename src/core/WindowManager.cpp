@@ -93,6 +93,16 @@ Box WindowManager::layoutArea(int ws) {
     return area;
 }
 
+Strip WindowManager::stripOf(const Monitor& m, const Box& from, const Box& to) const {
+    Strip s{.from = from, .to = to, .screen = m.full, .corner = parkedFrame(m, m_monitors, to)};
+    for (auto& o : m_monitors) {
+        if (o.id == m.id || o.full.y >= to.bottom() || o.full.bottom() <= to.y) continue;
+        s.right |= o.full.x >= m.full.right() - 1;
+        s.left  |= o.full.right() <= m.full.x + 1;
+    }
+    return s;
+}
+
 Box WindowManager::inView(const Box& b, Window& w) {
     const Monitor& m = monitorFor(w.workspace);
     const Box&     f = m.full;
@@ -106,6 +116,7 @@ Box WindowManager::inView(const Box& b, Window& w) {
     }
     const double seenW = std::min(b.right(), f.right()) - std::max(b.x, f.x), seenH = std::min(b.bottom(), f.bottom()) - std::max(b.y, m.usable.y);
     w.away = seenW < 4 || seenH < 4;
+    if (b.y >= m.usable.y - 1 && b.bottom() <= f.bottom() + 1) w.strip = b;
     if (w.away) { // wait just outside so it can slide back in
         if (seenW < 4 && b.x > f.x && !right) return Box{f.right() - 1, b.y, b.w, b.h};
         if (seenW < 4 && b.x <= f.x && !left) return Box{f.x + 1 - b.w, b.y, b.w, b.h};
@@ -120,6 +131,7 @@ Box WindowManager::inView(const Box& b, Window& w) {
     if (o.y < m.usable.y) { o.h -= m.usable.y - o.y; o.y = m.usable.y; }
     const auto [minW, minH] = leastSize(w);
     if ((o.w < b.w && o.w < std::max(minW, 100.0)) || (o.h < b.h && o.h < std::max(minH, 60.0))) { w.away = true; return parkedFrame(m, m_monitors, b); }
+    if (!w.strip.empty()) w.strip = o;
     return o;
 }
 
@@ -327,7 +339,13 @@ void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
     Layout* const layout = layoutFor(ws);
     const Box     area   = layoutArea(ws);
     std::map<WindowID, bool> wasAway;
-    for (auto& [id, w] : m_windows) if (w.workspace == ws) { wasAway[id] = w.away; w.away = false; }
+    std::map<WindowID, Box>  stripWas;
+    for (auto& [id, w] : m_windows) {
+        if (w.workspace != ws) continue;
+        wasAway[id] = w.away; w.away = false;
+        const bool there = std::abs(w.frame.x - w.target.x) <= 2 && std::abs(w.frame.y - w.target.y) <= 2;
+        stripWas[id] = there ? w.strip : Box{}; w.strip = Box{};
+    }
     layout->arrange(*this, ws, area);
     // single_window_aspect_ratio
     if (const auto alone = tiledOn(ws); alone.size() == 1) {
@@ -348,7 +366,7 @@ void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
                 w.target = Box{w.target.cx() - pw / 2, w.target.cy() - ph / 2, pw, ph}.round();
             }
     for (auto& [id, g] : m_groups)
-        if (auto* f = window(g.front); f && f->workspace == ws && !f->floating && !f->away) { f->target.y += barHeight(); f->target.h = std::max(40.0, f->target.h - barHeight()); }
+        if (auto* f = window(g.front); f && f->workspace == ws && !f->floating && (!f->away || (!f->strip.empty() && f->target.y < m.full.bottom() - 2))) { f->target.y += barHeight(); f->target.h = std::max(40.0, f->target.h - barHeight()); }
     if (!layout->fitsMinimums()) growToMinimum(ws, m);
     for (auto& [id, w] : m_windows) {
         if (w.workspace != ws || !w.floating || w.behind) continue;
@@ -362,16 +380,23 @@ void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
         w.target = w.floatBox;
     }
     for (auto& [id, g] : m_groups)
-        if (auto* f = window(g.front); f && f->workspace == ws) for (auto* o : fellows(*f)) { o->target = f->target; o->away = f->away; }
+        if (auto* f = window(g.front); f && f->workspace == ws) for (auto* o : fellows(*f)) { o->target = f->target; o->away = f->away; o->strip = f->strip; }
     std::vector<FrameChange> moves, opens, jumps;
     for (auto& [id, w] : m_windows) {
         if (w.workspace != ws) continue;
         w.monitor = m.id;
         if (w.fullscreen == 2) w.target = m.usable;
         else if (w.fullscreen == 1) w.target = applyGaps(area, area);
-        if (!w.isNew && w.arriving.empty() && w.target.near(w.frame)) continue;
+        if (w.fullscreen || w.floating) w.strip = Box{};
+        if (!w.strip.empty()) {
+            if (!w.away) w.strip = w.target;
+            else if (w.target.y < m.full.bottom() - 2) { w.strip.y = w.target.y; w.strip.h = w.target.h; }
+        }
+        const Box was = stripWas[id].empty() ? w.frame : stripWas[id];
+        if (!w.isNew && w.arriving.empty() && w.target.near(w.frame) && (w.strip.empty() || w.strip.near(was))) continue;
 
         FrameChange c{.id = w.id, .from = w.frame, .to = w.target};
+        if (!w.isNew && w.arriving.empty() && !w.strip.empty()) c.strip = stripOf(m, was, w.strip);
         if (!w.arriving.empty()) { // slides in with its workspace
             c.from = w.target;
             c.from.x += w.arriving.x; c.from.y += w.arriving.y;
@@ -391,7 +416,7 @@ void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
             }
             (w.noAnim ? moves : opens).push_back(c);
         } else // nothing to see on the way to the corner
-            (w.away && wasAway[id] ? jumps : w.away != wasAway[id] && (w.away ? w.target : w.frame).y >= m.full.bottom() - 2 ? jumps : moves).push_back(c);
+            (c.strip ? moves : w.away && wasAway[id] ? jumps : w.away != wasAway[id] && (w.away ? w.target : w.frame).y >= m.full.bottom() - 2 ? jumps : moves).push_back(c);
         w.frame = w.target;
         w.isNew = false;
     }

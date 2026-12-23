@@ -3,7 +3,10 @@
 #include "common/Curve.hpp"
 #import <Foundation/Foundation.h>
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <mach/mach_time.h>
+#include <set>
 #include <unistd.h>
 
 namespace hm {
@@ -77,6 +80,68 @@ class HoldScreen {
     static inline bool       s_held = false;
     static inline uint64_t   s_serial = 0;
 };
+// moves the windows of all apps on the strip one frame at a time
+// apps show a move some ms after they answer and not all at once
+// so the screen waits between the first and the last one
+class Strips {
+  public:
+    // when a move that starts now should start so it continues the last frame
+    static uint64_t start() { std::lock_guard l(s_m); return std::max(mach_absolute_time(), s_time); }
+    static void join(const void* who) {
+        std::lock_guard l(s_m);
+        if (s_all.insert(who).second) s_from = std::max(s_from, mach_absolute_time() + ticks(1)); // let the others join
+    }
+    static void quit(const void* who) {
+        std::lock_guard l(s_m);
+        s_all.erase(who); s_wait.erase(who);
+        if (s_open && s_wait.empty()) close();
+    }
+    // returns the frame and the time it is for
+    static std::pair<uint64_t, uint64_t> enter(const void* who, double hz) {
+        std::unique_lock l(s_m);
+        while (!s_open && mach_absolute_time() < s_from) {
+            const uint64_t t = s_from;
+            l.unlock(); mach_wait_until(t); l.lock();
+        }
+        if (!s_open) {
+            s_open   = true;
+            s_opened = mach_absolute_time();
+            s_from   = s_opened + ticks(1000 / hz);
+            s_time   = s_opened + ticks(SHOWN_MS);
+            s_wait   = s_all;
+            ++s_round;
+        }
+        s_wait.insert(who);
+        return {s_round, s_time};
+    }
+    static void landed(uint64_t round) {
+        std::lock_guard l(s_m);
+        if (s_open && round == s_round && !s_hold) s_hold.emplace();
+    }
+    static void leave(const void* who, uint64_t round) {
+        std::unique_lock l(s_m);
+        if (round != s_round || !s_open) return; // the others went on without it
+        s_wait.erase(who);
+        if (s_wait.empty()) return close();
+        const double left = LONGEST_MS - msBetween(s_opened, mach_absolute_time());
+        if (!s_cv.wait_for(l, std::chrono::duration<double, std::milli>(std::max(0.0, left)), [&] { return round != s_round || !s_open; })) close();
+    }
+
+  private:
+    static constexpr double SHOWN_MS = 16, LONGEST_MS = 32;
+    static uint64_t ticks(double ms) { return (uint64_t)(ms / msBetween(0, 1)); }
+    static void close() {
+        s_open = false;
+        s_hold.reset();
+        s_cv.notify_all();
+    }
+    static inline std::mutex                s_m;
+    static inline std::condition_variable   s_cv;
+    static inline std::set<const void*>     s_all, s_wait;
+    static inline std::optional<HoldScreen> s_hold;
+    static inline bool                      s_open = false;
+    static inline uint64_t                  s_round = 0, s_time = 0, s_opened = 0, s_from = 0;
+};
 bool AXMover::whileSteady(const std::function<void()>& f) {
     for (int i = 0; i < 10; ++i, usleep(300)) if (HoldScreen::ifNone(f)) return true;
     return false;
@@ -139,6 +204,13 @@ void AXMover::place(AXUIElementRef win, AXUIElementRef app, const Box& b, const 
     if (enhanced) enhancedOn(app);
 }
 
+// what the screen shows without waiting for the app
+static Box shown(WindowID id) {
+    CGRect r{};
+    if (SLSGetWindowBounds(SLSMainConnectionID(), (uint32_t)id, &r) != kCGErrorSuccess) return {};
+    return {r.origin.x, r.origin.y, r.size.width, r.size.height};
+}
+
 std::shared_ptr<AXMover::Worker> AXMover::worker(pid_t pid) {
     auto& w = m_workers[pid];
     if (!w) {
@@ -149,30 +221,51 @@ std::shared_ptr<AXMover::Worker> AXMover::worker(pid_t pid) {
     return w;
 }
 
-void AXMover::start(const Target& t, const AnimationSpec& spec) {
+void AXMover::start(const std::vector<Target>& all, const AnimationSpec& spec) {
     std::lock_guard lock(m_mutex);
+    const uint64_t at = Strips::start();
+    for (auto& t : all) if (t.strip) Strips::join(worker(t.pid).get());
+    for (auto& t : all) startOne(t, spec, at);
+}
+
+void AXMover::startOne(const Target& t, const AnimationSpec& spec, uint64_t start) {
     auto  w  = worker(t.pid);
     auto& it = w->items[t.id];
     m_owner[t.id] = t.pid;
     if (!it.win) it.win = (AXUIElementRef)CFRetain(t.win);
     const bool animated = spec.enabled && spec.durationMs > 0;
-    // continue from the current frame
-    const bool carryOn = it.active && (t.from.empty() || t.from.near(it.to, 2));
-    it.ours       = it.gen && (t.from.empty() || t.from.near(it.to, 2) || carryOn);
-    it.from       = carryOn ? it.now : t.from.empty() ? t.to : t.from;
-    it.to         = t.to;
-    it.now        = it.from;
+    if (t.strip) {
+        // a place on the strip that carries on from where it is now
+        const Box& from = t.strip->from.empty() ? t.strip->to : t.strip->from;
+        const bool carryOn = it.active && from.near(it.to, 2);
+        const double at = it.durationMs > 0 && start > it.start ? msBetween(it.start, start) / it.durationMs : 0;
+        if (carryOn) it.from = it.strip ? lerp(it.from, it.to, sampleCurve(it.samples, at)) : it.now;
+        else it.from = from;
+        it.hasSent = it.hasSent && it.active;
+        it.to = t.strip->to; it.now = it.from; it.rest = t.to;
+        it.strip = t.strip; it.start = start;
+        it.ours = true; it.once = false;
+        it.plan = animated && !sameSize(it.from, it.to);
+    } else {
+        // continue from the current frame
+        const bool carryOn = it.active && (t.from.empty() || t.from.near(it.to, 2));
+        it.ours       = it.gen && (t.from.empty() || t.from.near(it.to, 2) || carryOn);
+        it.from       = carryOn ? it.now : t.from.empty() ? t.to : t.from;
+        it.to         = t.to;
+        it.now        = it.from;
+        it.start      = mach_absolute_time();
+        it.plan       = animated && !t.park;
+        it.once       = false;
+        it.hasSent    = it.hasSent && carryOn;
+        it.strip.reset();
+    }
     it.samples    = spec.samples;
     it.durationMs = animated ? spec.durationMs : 0;
-    it.start      = mach_absolute_time();
     it.gen        = ++m_gen;
     it.park       = t.park;
     it.bounds     = t.bounds;
     it.report     = t.report;
     it.active     = true;
-    it.plan       = animated && !t.park;
-    it.once       = false;
-    it.hasSent    = it.hasSent && carryOn;
     w->hz         = std::clamp(t.hz, 30.0, 240.0);
     if (w->running) return;
     w->running = true;
@@ -188,14 +281,15 @@ void AXMover::run(std::shared_ptr<Worker> w) {
     double         worst = 0;
     bool           animated = false;
     while (true) {
-        struct Step { WindowID id; uint64_t gen; AXUIElementRef win; Box box, old, bounds, asked, gave; bool final, known, report; std::optional<Box> park; };
+        struct Step { WindowID id; uint64_t gen; AXUIElementRef win; Box box, old, bounds, asked, gave; bool final, known, report; std::optional<Box> park; bool strip = false; };
         std::vector<Step> steps;
         struct Ask { WindowID id; uint64_t gen; Item item; };
         std::vector<Ask> asks;
         {
             std::lock_guard lock(m_mutex);
             for (auto& [id, it] : w->items)
-                if (it.active && it.plan) { it.plan = false; CFRetain(it.win); asks.push_back({id, it.gen, it}); }
+                if (it.active && it.plan) { it.plan = false; CFRetain(it.win); asks.push_back({id, it.gen, it});
+                    if (it.strip) { asks.back().item.from = it.strip->at(it.from); asks.back().item.to = it.rest; } }
         }
         if (!asks.empty()) {
             std::vector<Plan> plans;
@@ -214,30 +308,47 @@ void AXMover::run(std::shared_ptr<Worker> w) {
                 it.fast = plans[i].fast;
                 it.okW = std::min(it.okW, plans[i].okW); it.okH = std::min(it.okH, plans[i].okH);
                 it.sent = plans[i].at; it.hasSent = true;
+                if (it.strip) {
+                    if (it.gen == asks[i].gen && (it.once = plans[i].once)) it.from = {it.from.x, plans[i].from.y, it.to.w, it.to.h};
+                    continue;
+                }
                 if (it.gen != asks[i].gen) { it.now = it.sent; it.from = it.durationMs > 0 ? it.now : it.from; continue; } // already has a new target
                 it.once = plans[i].once;
                 it.from = plans[i].from;
                 it.start = now; // dont count the time spent asking
             }
         }
-        const uint64_t    now = mach_absolute_time();
-        double            hz  = 60;
+        double hz = 60;
+        bool   strip = false;
         {
             std::lock_guard lock(m_mutex);
             hz = w->hz;
+            for (auto& [id, it] : w->items) strip |= it.active && it.strip;
+            if (!strip) Strips::quit(w.get());
+        }
+        const auto [round, next] = strip ? Strips::enter(w.get(), hz) : std::pair<uint64_t, uint64_t>{};
+        const uint64_t now = mach_absolute_time();
+        {
+            std::lock_guard lock(m_mutex);
             for (auto& [id, it] : w->items) {
                 if (!it.active) continue;
-                const double t = it.durationMs > 0 ? std::min(1.0, msBetween(it.start, now) / it.durationMs) : 1.0;
+                const double t = it.durationMs > 0 ? std::min(1.0, it.strip ? (next > it.start ? msBetween(it.start, next) / it.durationMs : 0) : msBetween(it.start, now) / it.durationMs) : 1.0;
                 Step s{.id = id, .gen = it.gen, .win = (AXUIElementRef)CFRetain(it.win), .old = it.sent, .bounds = it.bounds, .asked = it.asked, .gave = it.gave, .final = t >= 1, .known = it.hasSent, .report = it.report, .park = it.park};
-                s.box = (s.final ? it.to : keepInside(lerp(it.from, it.to, sampleCurve(it.samples, t)), it.from, it.to, it.bounds)).round();
+                if (it.strip) {
+                    s.strip = true;
+                    it.now = lerp(it.from, it.to, sampleCurve(it.samples, t));
+                    s.box  = (s.final ? it.rest : it.strip->at(it.now)).round();
+                } else s.box = (s.final ? it.to : keepInside(lerp(it.from, it.to, sampleCurve(it.samples, t)), it.from, it.to, it.bounds)).round();
                 s.box.w = std::max(1.0, s.box.w);
                 s.box.h = std::max(1.0, s.box.h);
                 animated |= it.durationMs > 0;
-                it.now = it.sent = s.box;
+                it.sent = s.box;
+                if (!it.strip) it.now = s.box;
                 it.hasSent = true;
                 steps.push_back(s);
             }
             if (steps.empty()) {
+                if (strip) Strips::quit(w.get());
                 if (animated) { ++m_runs; m_lastFrames = frames; m_lastMs = msBetween(began, now); m_lastWorstMs = worst; }
                 w->running = false; // under the lock so a new start works
                 break;
@@ -248,7 +359,8 @@ void AXMover::run(std::shared_ptr<Worker> w) {
         ++frames;
         for (auto& s : steps) {
             if (s.park || s.known) continue;
-            s.old = read(s.win);
+            if (s.strip) s.old = shown(s.id);
+            if (s.old.empty() || !s.strip) s.old = read(s.win);
             // we already know what the app does with this size
             if (sameSize(s.asked, s.box, 0.5) && sameSize(s.gave, s.old, 0.5)) { s.old.w = s.box.w; s.old.h = s.box.h; }
         }
@@ -267,6 +379,16 @@ void AXMover::run(std::shared_ptr<Worker> w) {
                 if (inside(s.box, s.bounds) && !inside(got, s.bounds)) { const Box in = fitted(got, s.bounds); if (in.x != got.x || in.y != got.y) setPos(s.win, in); }
             }
         }
+        if (strip) {
+            const uint64_t since = mach_absolute_time();
+            std::vector<const Step*> flying; // slow ones may land whenever
+            for (auto& s : steps) if (s.strip && std::abs(s.old.x - s.box.x) > 6) flying.push_back(&s);
+            while (!flying.empty() && msBetween(since, mach_absolute_time()) < 24) {
+                if (std::erase_if(flying, [](auto* s) { return std::abs(shown(s->id).x - s->box.x) <= 1; })) Strips::landed(round);
+                if (!flying.empty()) usleep(200);
+            }
+            Strips::leave(w.get(), round);
+        }
         if (stepped) stepped();
         // too slow so set the size now and only move
         w->heavy = resizing && msBetween(now, mach_absolute_time()) > 1500.0 / hz ? w->heavy + 1 : 0;
@@ -276,6 +398,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
             for (auto& [id, it] : w->items) {
                 it.fast = false;
                 if (!it.active || it.once || it.park || it.durationMs <= 0 || sameSize(it.now, it.to)) continue;
+                if (it.strip) { it.once = true; it.from.y = it.now.y; it.from.w = it.to.w; it.from.h = it.to.h; continue; } // keep up with the others
                 it.durationMs = std::max(120.0, it.durationMs - msBetween(it.start, mach_absolute_time()));
                 it.from = it.now; it.ours = it.plan = true;
             }
@@ -294,6 +417,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
         for (auto& s : done) check(w, s.id, s.gen, s.win, s.box, s.bounds, 0);
         for (auto& s : steps) CFRelease(s.win);
         // fixed beat so delays dont add up
+        if (strip) { due = mach_absolute_time(); continue; } // paced together
         static const double ticksPerMs = 1.0 / msBetween(0, 1);
         due += (uint64_t)(ticksPerMs * 1000.0 / hz);
         if (const uint64_t t = mach_absolute_time(); due > t) mach_wait_until(due); else due = t;
@@ -372,8 +496,11 @@ void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIEl
     static constexpr int WAIT_MS[] = {40, 100, 200};
     Box got = read(win);
     if (got.empty()) return; // closed
-    const bool there = got.near(asked, 2);
-    bool refused = false, late = false;
+    bool there = got.near(asked, 2), refused = false, late = false;
+    if (!there && std::abs(got.x - asked.x) <= 2 && std::abs(got.y - asked.y) <= 2) { // the same answer as last time
+        std::lock_guard lock(m_mutex);
+        if (auto it = w->items.find(id); it != w->items.end() && sameSize(it->second.tried, asked, 0.5) && sameSize(it->second.took, got)) { there = true; refused = it->second.refused; }
+    }
     if (!there) {
         std::lock_guard lock(m_mutex);
         if (auto it = w->items.find(id); it != w->items.end()) late = it->second.late;
@@ -397,8 +524,8 @@ void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIEl
     }
     if (!there) {
         HoldScreen hold;
-        // try again from a safe spot
-        if (!inside(got, bounds) || std::abs(got.w - asked.w) > 80 || std::abs(got.h - asked.h) > 80) { stepSafely(win, asked, bounds); got = read(win); }
+        // try again from a safe spot but leave it alone if it belongs past the edge
+        if ((inside(asked, bounds) && !inside(got, bounds)) || std::abs(got.w - asked.w) > 80 || std::abs(got.h - asked.h) > 80) { stepSafely(win, asked, bounds); got = read(win); }
         else if (!sameSize(got, asked, 2)) { setSize(win, asked); got = read(win); }
         if (got.w > asked.w + 2 || got.h > asked.h + 2) {
             if (late) refused = got.w > asked.w + 80 || got.h > asked.h + 80;
@@ -413,7 +540,7 @@ void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIEl
             auto it = w->items.find(id);
             current = it != w->items.end() && it->second.gen == gen;
         }
-        { std::lock_guard lock(m_mutex); if (auto it = w->items.find(id); it != w->items.end()) { it->second.asked = asked; it->second.gave = got; } }
+        { std::lock_guard lock(m_mutex); if (auto it = w->items.find(id); it != w->items.end()) { it->second.asked = it->second.tried = asked; it->second.gave = it->second.took = got; it->second.refused = refused; } }
         if (current && m_settled) m_settled(id, asked, got, refused);
     });
 }

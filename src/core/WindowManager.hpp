@@ -122,6 +122,7 @@ class WindowManager {
     std::string  layoutOption(int workspace, const std::string& key, const std::string& option) const; // from the workspace rule or the option
     // macos would push it to the next monitor
     Box          inView(const Box& b, Window& w);
+    Strip        stripOf(const Monitor& m, const Box& from, const Box& to) const;
     void         retile(int workspace) { arrange(workspace); }
     void         focusFromLayout(WindowID id, Layout::Focus how, bool warp);
     // smallest tile it fits in with gaps

@@ -151,7 +151,7 @@ void WindowManager::updateBorders() {
     if (m_cfg.getInt("hyprcider:borders"))
         for (auto& [id, w] : m_windows) {
             const double size = borderSizeOf(w);
-            if (size <= 0 || w.behind || w.away || w.hidden || w.fullscreen == 2 || !(w.pinned || laidOut(w.workspace))) continue;
+            if (size <= 0 || w.behind || (w.away && w.strip.empty()) || w.hidden || w.fullscreen == 2 || !(w.pinned || laidOut(w.workspace))) continue;
             if (Border b{.id = id, .size = size, .color = borderColorOf(w), .outOfSight = !visible(w)}; !b.color.colors.empty()) want.push_back(std::move(b));
         }
     if (want == m_borders) return;

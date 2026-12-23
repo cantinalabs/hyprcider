@@ -1648,6 +1648,37 @@ static void testScrolling() {
     CHECK(two.w(two.f()).workspace == two.w(1).workspace);
 }
 
+// columns move as one and never cross each other
+static void testStrip() {
+    for (const int monitors : {1, 2}) {
+        Rig r("general:layout = scrolling\nscrolling:column_width = 0.333\nscrolling:focus_fit_method = 1\n", monitors);
+        for (WindowID id = 1; id <= 7; ++id) r.open(id);
+        for (const char* how : {"move -col", "move -col", "move -col", "move -col", "move +col", "move -2000", "move 2000", "move -col"}) {
+            r.be.calls.clear();
+            r.d("layoutmsg", how);
+            std::map<WindowID, Strip> on;
+            for (auto& [changes, spec] : r.be.calls) for (auto& c : changes) if (c.strip) on[c.id] = *c.strip;
+            if (on.empty()) continue;
+            CHECK(on.size() == 7); // the ones out of view too
+            const double by = on[1].to.x - on[1].from.x;
+            for (auto& [id, s] : on) {
+                if (monitors == 1) CHECK(std::abs(s.to.x - s.from.x - by) <= 2);
+                CHECK(s.at(s.to).near(r.w(id).target, 1) || r.w(id).away);
+            }
+            for (double t = 0; t <= 1.1; t += 0.02) {
+                double end = -1e9;
+                for (auto& [id, s] : on) {
+                    const Box b = s.at(lerp(s.from, s.to, t));
+                    CHECK(b.right() >= 1 && b.x <= 999); // macos wants a bit on screen
+                    if (b.y > 700 || std::min(b.right(), 1000.0) - std::max(b.x, 0.0) < 3) continue;
+                    CHECK(b.x >= end - 2);
+                    end = b.right();
+                }
+            }
+        }
+    }
+}
+
 static void testMonocle() {
     Rig r("general:layout = monocle\nworkspace = w[tv1], gapsout:20\n");
     r.open(1); r.open(2); r.open(3);
@@ -2065,6 +2096,7 @@ int main(int argc, char** argv) {
     testHyprctl();
     testExec();
     testScrolling();
+    testStrip();
     testMonocle();
     testLayoutMessages();
     testRules();

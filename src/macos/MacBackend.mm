@@ -641,13 +641,15 @@ void MacBackend::applyFrames(const std::vector<FrameChange>& changes, const Anim
         m_anim.animate(known, spec, method());
         return;
     }
+    std::vector<AXMover::Target> all;
     for (auto& c : known) {
         auto& t = m_windows[c.id];
         m_parked.erase(c.id);
         m_expected[c.id] = c.to;
         auto* mon = monitorAt(c.to);
-        m_mover.start({.id = c.id, .pid = t.pid, .win = t.ax, .from = c.from, .to = c.to, .bounds = mon ? mon->usable : Box{}, .hz = mon ? mon->refreshRate : 60}, spec);
+        all.push_back({.id = c.id, .pid = t.pid, .win = t.ax, .from = c.from, .to = c.to, .bounds = mon ? mon->usable : Box{}, .hz = mon ? mon->refreshRate : 60, .strip = c.strip});
     }
+    m_mover.start(all, spec);
 }
 
 // remember the real frame so it isnt taken for a user move

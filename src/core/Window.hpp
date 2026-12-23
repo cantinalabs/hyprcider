@@ -35,6 +35,7 @@ struct Window {
     bool        noInitialFocus = false, noAnim = false, noFocus = false, noFollowMouse = false, stayFocused = false, keepRatio = false, persistentSize = false;
     int         group = 0;       // group id or 0
     bool        away = false;    // scrolled out of view
+    Box         strip;           // place on the scrolling strip or empty
     double      scrollWidth = 0; // column width from a rule
     bool        behind = false;  // in a group but not in front
     bool        goThere = false;         // a rule opened it on another workspace
