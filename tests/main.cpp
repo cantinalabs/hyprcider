@@ -1157,6 +1157,120 @@ struct Rig {
     int  active(int mon = 0) { return wm.monitors()[(size_t)mon].activeWorkspace; }
 };
 
+// other options with other displays
+static Monitor display(int id, const char* name, const char* description, double x) {
+    Monitor m;
+    m.id = id; m.name = name; m.description = description; m.builtin = std::string(name) == "eDP-1";
+    m.full = m.usable = {x, 0, 1000, 800};
+    return m;
+}
+static void testSetups() {
+    const Display laptop{"eDP-1", "Built-in Retina Display", true}, dell{"DP-1", "DELL, U2720Q", false}, lg{"DP-2", "LG ULTRAGEAR+", false};
+    CHECK(setupMatches("laptop", {laptop}) && !setupMatches("laptop", {dell}) && !setupMatches("laptop", {laptop, dell}));
+    CHECK(setupMatches("external", {dell}) && setupMatches("multiple", {laptop, dell}) && !setupMatches("multiple", {laptop}));
+    CHECK(setupMatches("lg ultragear+ + eDP-1", {laptop, lg}) && !setupMatches("LG ULTRAGEAR+", {laptop, lg}) && !setupMatches("eDP-1 + DP-1", {laptop, lg}));
+    CHECK(setupMatches(setupName({laptop, dell, lg}), {lg, laptop, dell}) && setupName({dell}).find(',') == std::string::npos);
+
+    { // every option survives being put back
+        Config c("../examples/hyprland.conf");
+        c.load();
+        int bad = 0;
+#define HM_VALUE(kind, name, ...) if (const std::string was = c.text(name); c.keyword(name, was) || c.text(name) != was) { ++bad; std::fprintf(stderr, "  %s: '%s' became '%s'\n", name, was.c_str(), c.text(name).c_str()); }
+#include "config_values.inc"
+#undef HM_VALUE
+        CHECK(bad == 0);
+    }
+
+    const Monitor in = display(0, "eDP-1", "Built-in", 0), out = display(1, "DP-1", "Dell", 1000);
+    auto run = [&](const std::string& text, const char* name) {
+        TempConfig    f(text, name);
+        Config        c(f.file);
+        CHECK(c.load().empty());
+        for (auto& e : c.errors()) std::fprintf(stderr, "  %s\n", e.c_str());
+        FakeBackend   be;
+        WindowManager wm(c, be);
+        wm.setMonitors({in, out});
+        for (WindowID i = 1; i <= 3; ++i) wm.windowOpened(mk(i, "a"));
+        auto box = [&](WindowID i) { return wm.windows().at(i).target; };
+        const int ws = wm.windows().at(1).workspace;
+        CHECK(std::string(wm.layoutNameOf(ws)) == "dwindle" && c.getGaps("general:gaps_in")[0] == 7);
+        wm.dispatch("focuswindow", "address:0x1");
+        wm.dispatch("resizeactive", "120 0");
+        const Box a = box(1), b = box(2), d = box(3);
+        CHECK(a.w > 560);
+
+        // unplugged
+        be.calls.clear();
+        wm.setMonitors({in});
+        CHECK(be.calls.empty() && std::string(wm.layoutNameOf(ws)) == "dwindle"); // waits for macos
+        be.runTimers();
+        CHECK(std::string(wm.layoutNameOf(ws)) == "scrolling" && c.getGaps("general:gaps_in")[0] == 0 && c.usual("general:layout") == "dwindle");
+        CHECK(!be.calls.empty() && be.calls.back().second.enabled); // glides
+        CHECK(box(1).h == box(2).h && box(2).h == box(3).h);
+        CHECK(box(1).x >= 0 && box(1).right() <= 1000); // the focused one is in view
+        CHECK(c.load().empty() && c.getStr("general:layout") == "scrolling"); // still there after a reload
+
+        // plugged back in with the same splits
+        wm.setMonitors({in, out});
+        be.runTimers();
+        CHECK(std::string(wm.layoutNameOf(ws)) == "dwindle" && c.getGaps("general:gaps_in")[0] == 7);
+        CHECK(box(1) == a && box(2) == b && box(3) == d);
+
+        // windows that changed in between
+        wm.setMonitors({in});
+        be.runTimers();
+        wm.windowReplaced(1, 11, "t", box(1)); // native tab
+        wm.windowClosed(2);
+        wm.windowOpened(mk(4, "a"));
+        wm.setMonitors({in, out});
+        be.runTimers();
+        CHECK(box(11).w > 560 && box(11).x == a.x && wm.layoutFor(ws)->order(ws).size() == 3 && overlaps(wm) == 0);
+
+        // a display that flickers changes nothing
+        const Box before = box(11);
+        wm.setMonitors({in});
+        wm.setMonitors({in, out});
+        be.runTimers();
+        CHECK(box(11) == before && std::string(wm.layoutNameOf(ws)) == "dwindle");
+        wm.setMonitors({}); // asleep
+        CHECK(wm.monitors().size() == 2);
+    };
+    run("general:layout = dwindle\ngeneral:gaps_in = 7\ndwindle:force_split = 2\nmonitorsetup = laptop, general:layout, scrolling\nmonitorsetup = laptop, general:gaps_in, 0\n", "hyprland.conf");
+    run("hl.config({ general = { layout = 'dwindle', gaps_in = 7 }, dwindle = { force_split = 2 } })\n"
+        "hl.monitor_setup({ displays = 'multiple', config = { general = { gaps_in = 3 } } })\n"
+        "hl.monitor_setup({ displays = { 'Dell', 'Built-in' }, config = { general = { gaps_in = 7 } } })\n" // the named one wins
+        "hl.monitor_setup({ displays = 'laptop', config = { general = { layout = 'scrolling', gaps_in = 0 } } })\n", "hyprland.lua");
+    {
+        TempConfig f("monitorsetup = laptop, general:layout, scrolling\nmonitorsetup = laptop, no:such, 1\n");
+        Config     c(f.file);
+        CHECK(c.load().size() == 1);
+        c.setDisplays({laptop});
+        CHECK(c.getStr("general:layout") == "scrolling");
+        Settings s(Settings::pathFor(f.file));
+        s.setSetup("laptop", "general:layout", "master");
+        s.setSetup("laptop", "general:layout", ""); // the usual one after all
+        s.setSetup("multiple", "general:gaps_in", "1 2 3 4");
+        CHECK(s.save() && s.lines().size() == 2);
+        c.load();
+        CHECK(c.getStr("general:layout") == "dwindle" && c.setupFor({laptop, dell}).at("general:gaps_in") == "1 2 3 4");
+        s.unsetSetup("laptop");
+        CHECK(s.lines().size() == 1);
+    }
+    // displays keep their workspaces whatever number they get
+    Rig r("");
+    auto on = [&](const char* name) { for (auto& m : r.wm.monitors()) if (m.name == name) return m.activeWorkspace; return 0; };
+    Monitor in1 = in, out0 = out;
+    in1.id = 1; out0.id = 0;
+    r.wm.setMonitors({out0, in1});
+    r.d("focusmonitor", "DP-1"); r.d("workspace", "5"); r.open(1);
+    r.d("focusmonitor", "eDP-1"); r.d("workspace", "3"); r.open(2);
+    r.wm.setMonitors({in}); // now number 0
+    CHECK(on("eDP-1") == 3 && r.w(2).monitor == 0 && r.saw("monitorremoved>>DP-1"));
+    CHECK(std::ranges::find(r.be.hidden, 1u) != r.be.hidden.end()); // not left on top of the others
+    r.wm.setMonitors({out0, in1});
+    CHECK(on("DP-1") == 5 && on("eDP-1") == 3 && r.w(1).target.x >= 1000 && r.w(2).target.x < 1000);
+}
+
 static void testSelectors() {
     CHECK(regexFull("(?i)firefox", "FireFox"));
     CHECK(!regexFull("fire", "firefox")); // has to match everything
@@ -1979,6 +2093,7 @@ int main(int argc, char** argv) {
     testChangesWhileRunning();
     testControlShortcuts();
     testOldName();
+    testSetups();
     testWallpaperColors();
     testBorders();
     testLua(argv[1]);

@@ -145,6 +145,19 @@ class Master final : public Layout {
 
     bool cycles() const override { return true; }
     std::vector<WindowID> order(int ws) override { return m_ws[ws].order; }
+    std::any keep(int ws) override { return m_ws[ws]; }
+    void putBack(int ws, const std::any& kept, const Now& now) override {
+        const auto& old = std::any_cast<const WsState&>(kept);
+        WsState     s   = old;
+        s.weight.clear();
+        s.before = 0;
+        for (auto& id : s.order) {
+            const WindowID was = id;
+            id = now(was);
+            if (auto it = old.weight.find(was); it != old.weight.end()) s.weight[id] = it->second;
+        }
+        m_ws[ws] = std::move(s);
+    }
     void rename(WindowID from, WindowID to) override {
         for (auto& [ws, s] : m_ws) {
             std::ranges::replace(s.order, from, to);

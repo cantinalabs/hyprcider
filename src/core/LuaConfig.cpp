@@ -106,15 +106,14 @@ static bool isLeafTable(lua_State* L, int idx) {
 }
 
 // nested tables to option names
-static void flatten(lua_State* L, Config* c, int idx, const std::string& prefix, bool inCol) {
+static void collect(lua_State* L, int idx, const std::string& prefix, bool inCol, std::vector<std::pair<std::string, std::string>>& out) {
     idx = lua_absindex(L, idx);
     lua_pushnil(L);
     while (lua_next(L, idx)) {
         if (lua_type(L, -2) == LUA_TSTRING) {
-            std::string key  = lua_tostring(L, -2);
-            std::string name = prefix.empty() ? key : prefix + (inCol ? "." : ":") + key;
-            if (lua_istable(L, -1) && !isLeafTable(L, -1)) flatten(L, c, -1, name, key == "col");
-            else if (auto err = c->keyword(name, confText(L, -1))) c->error(std::format("hl.config: {}", *err));
+            const std::string key = lua_tostring(L, -2), name = prefix.empty() ? key : prefix + (inCol ? "." : ":") + key;
+            if (lua_istable(L, -1) && !isLeafTable(L, -1)) collect(L, -1, name, key == "col", out);
+            else out.emplace_back(name, confText(L, -1));
         }
         lua_pop(L, 1);
     }
@@ -208,8 +207,33 @@ static void changed(Config* c) { if (c->wm) c->wm->configChanged(); }
 
 static int hConfig(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
-    flatten(L, self(L), 1, "", false);
+    Config* c = self(L);
+    std::vector<std::pair<std::string, std::string>> options;
+    collect(L, 1, "", false, options);
+    for (auto& [k, v] : options) if (auto err = c->keyword(k, v)) c->error(std::format("hl.config: {}", *err));
     changed(self(L));
+    return 0;
+}
+
+// ours and not in hyprland
+static int hMonitorSetup(lua_State* L) {
+    Config* c = self(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+    std::string displays;
+    lua_getfield(L, 1, "displays");
+    if (lua_istable(L, -1)) for (lua_Integer i = 1; i <= (lua_Integer)lua_rawlen(L, -1); ++i) {
+        lua_rawgeti(L, -1, i);
+        displays += (i > 1 ? " + " : "") + luaText(L, -1);
+        lua_pop(L, 1);
+    } else if (lua_isstring(L, -1)) displays = lua_tostring(L, -1);
+    lua_pop(L, 1);
+    std::vector<std::pair<std::string, std::string>> options;
+    lua_getfield(L, 1, "config");
+    if (lua_istable(L, -1)) collect(L, -1, "", false, options);
+    lua_pop(L, 1);
+    if (displays.empty() || options.empty()) c->error("hl.monitor_setup: needs displays and config");
+    else for (auto& [k, v] : options) if (auto err = c->addSetup(displays, k, v)) c->error("hl.monitor_setup: " + *err);
+    changed(c);
     return 0;
 }
 
@@ -473,7 +497,7 @@ void Config::loadLua() {
     luaL_openlibs(L);
     lua_newtable(L);
     for (luaL_Reg f : std::initializer_list<luaL_Reg>{
-             {"config", hConfig}, {"get_config", hGetConfig}, {"bind", hBind}, {"unbind", hUnbind}, {"define_submap", hDefineSubmap}, {"curve", hCurve}, {"animation", hAnimation},
+             {"config", hConfig}, {"monitor_setup", hMonitorSetup}, {"get_config", hGetConfig}, {"bind", hBind}, {"unbind", hUnbind}, {"define_submap", hDefineSubmap}, {"curve", hCurve}, {"animation", hAnimation},
              {"window_rule", hWindowRule}, {"env", hEnv}, {"exec_cmd", hExecCmd}, {"dispatch", hDispatch}, {"load", hLoad}, {"version", hVersion},
              {"clear_crashed_lockscreen", hNothing}, {"exec_scheduled_prop_refresh_immediately", hNothing}})
         setFn(L, f.name, f.func);

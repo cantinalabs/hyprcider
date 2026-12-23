@@ -34,7 +34,7 @@ void WindowManager::setFront(Window& w) {
     auto it = m_groups.find(w.group);
     if (!w.group || it == m_groups.end() || it->second.front == w.id) return;
     if (Window* old = window(it->second.front)) {
-        for (auto* l : allLayouts()) l->rename(old->id, w.id);
+        renamed(old->id, w.id);
         w.target = old->target; w.floating = old->floating; w.floatBox = old->floatBox; w.hasFloatBox = old->hasFloatBox;
         w.pseudo = old->pseudo; w.pinned = old->pinned; w.workspace = old->workspace; w.monitor = old->monitor;
         w.fullscreen = old->fullscreen;

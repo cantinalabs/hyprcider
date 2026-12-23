@@ -78,6 +78,7 @@ class IBackend {
     virtual std::pair<double, double> cursorPos() { return {0, 0}; }
     // 0 if it isnt ours and nullopt if we cant tell
     virtual std::optional<WindowID> windowAt(double x, double y) { return std::nullopt; }
+    virtual std::optional<Box> frameNow(WindowID id) { return std::nullopt; } // where it really is
     virtual bool menuOpen() { return false; } // an open menu keeps the mouse
     virtual void showErrorBar(const std::vector<std::string>& lines) {}
     // replaces all bars

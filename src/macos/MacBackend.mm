@@ -1162,6 +1162,12 @@ void MacBackend::sendKey(uint32_t mods, const std::string& key, WindowID to, int
     }
 }
 
+std::optional<Box> MacBackend::frameNow(WindowID id) {
+    CGRect r{};
+    if (!m_windows.contains(id) || SLSGetWindowBounds(SLSMainConnectionID(), id, &r) != kCGErrorSuccess) return std::nullopt;
+    return Box{r.origin.x, r.origin.y, r.size.width, r.size.height};
+}
+
 void MacBackend::after(int ms, std::function<void()> fn) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ fn(); });
 }

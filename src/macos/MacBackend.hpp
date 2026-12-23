@@ -53,6 +53,7 @@ class MacBackend final : public IBackend {
     void showBorders(const std::vector<Border>& b, const AnimationSpec& spec) override { m_borders.show(b, spec); }
     GroupBars& bars() { return m_bars; }
     void after(int ms, std::function<void()> fn) override;
+    std::optional<Box> frameNow(WindowID id) override;
     void signalProcess(pid_t pid, int sig) override;
     void sendKey(uint32_t mods, const std::string& key, WindowID to, int state) override;
     void setDisplays(bool on) override;

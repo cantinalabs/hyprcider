@@ -99,6 +99,7 @@ static CParseResult hSubmap(const char*, const char* v) { return wrap(g_parsing-
 static CParseResult hEnv(const char*, const char* v) { return wrap(g_parsing->onEnv(v)); }
 static CParseResult hMonitor(const char*, const char* v) { return wrap(g_parsing->onMonitor(v)); }
 static CParseResult hWorkspace(const char*, const char* v) { return wrap(g_parsing->onWorkspace(v)); }
+static CParseResult hSetup(const char*, const char* v) { return wrap(g_parsing->onSetup(v)); }
 static CParseResult hShutdown(const char*, const char* v) { g_parsing->onShutdown(v); return {}; }
 static CParseResult hIgnored(const char* c, const char*) {
     g_parsing->warn(std::format("{} lines are read but not supported on macOS yet", c));
@@ -177,6 +178,9 @@ void Config::resetCollected() {
     m_rules.clear();
     m_workspaceRules.clear();
     m_monitorRules.clear();
+    m_setups.clear();
+    m_inUse.clear();
+    m_usual.clear();
     m_shutdown.clear();
     m_execs.clear();
     m_env.clear();
@@ -252,6 +256,7 @@ void Config::createParser() {
     m_cfg->registerHandler(&hEnv, "env", {.allowFlags = true});
     m_cfg->registerHandler(&hMonitor, "monitor", {});
     m_cfg->registerHandler(&hWorkspace, "workspace", {});
+    m_cfg->registerHandler(&hSetup, "monitorsetup", {});
     m_cfg->registerHandler(&hSource, "source", {});
     m_cfg->registerHandler(&hShutdown, "exec-shutdown", {});
     for (auto* n : {"layerrule", "layerrulev2", "plugin", "permission"}) m_cfg->registerHandler(&hIgnored, n, {});
@@ -283,6 +288,7 @@ std::vector<std::string> Config::load() {
     collectRuleBlocks();
     collectMonitorBlocks();
     applySettings();
+    setDisplays(m_displays);
     log(LogLevel::Info, "config {}: {} binds, {} rules, {} errors, {} warnings", m_path, m_binds.size(), m_rules.size(), m_errors.size(), m_warnings.size());
     return m_errors;
 }
@@ -301,6 +307,7 @@ void Config::applySettings() {
                 if (b.submap.empty() && b.mods == parseMods(p[0]) && b.key == bindKey(p[1])) { b.mods = parseMods(p[2]); b.modsText = modsToString(b.mods); b.key = bindKey(p[3]); b.keycode = 0; b.physKey.clear(); }
         } else if (k == "windowrule") err = onWindowRule(v, false);
         else if (k == "animation") err = onAnimation(v);
+        else if (k == "monitorsetup") err = onSetup(v);
         else err = keyword(k, v);
         if (err) m_errors.push_back(std::format("{}: {}", path, *err));
     }
@@ -359,6 +366,15 @@ std::string Config::getStr(const char* name) const {
     auto* v = (CConfigValue*)valuePtr(m_cfg.get(), name);
     if (!v) return "";
     try { return std::any_cast<const char*>(v->getValue()); } catch (...) { return ""; }
+}
+std::string Config::text(const std::string& option) const {
+    auto* v = (CConfigValue*)valuePtr(m_cfg.get(), currentName(option).c_str());
+    if (!v) return "";
+    const auto a = v->getValue();
+    if (a.type() == typeid(INT)) return std::to_string(std::any_cast<INT>(a));
+    if (a.type() == typeid(FLOAT)) return std::format("{}", std::any_cast<FLOAT>(a));
+    if (a.type() == typeid(SVector2D)) { auto x = std::any_cast<SVector2D>(a); return std::format("{} {}", x.x, x.y); }
+    return std::any_cast<const char*>(a);
 }
 std::pair<double, double> Config::getVec2(const char* name) const {
     auto* v = (CConfigValue*)valuePtr(m_cfg.get(), name);

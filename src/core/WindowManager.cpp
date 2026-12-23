@@ -232,32 +232,31 @@ std::vector<double> shareOut(double total, const std::vector<double>& weights, c
 
 // monitors
 void WindowManager::setMonitors(std::vector<Monitor> mons) {
+    if (mons.empty()) return; // asleep
+    const bool first = m_monitors.empty();
     std::set<int> used;
-    for (auto& nm : mons)
-        if (auto* old = monitorById(nm.id)) { nm.activeWorkspace = old->activeWorkspace; nm.activeSpecial = old->activeSpecial; nm.desktop = old->desktop; }
-        else nm.activeWorkspace = 0;
+    std::vector<WindowID> shown;
+    for (auto& [id, w] : m_windows) if (visible(w)) shown.push_back(id);
+    const bool changed = !std::ranges::equal(mons, m_monitors, [](auto& a, auto& b) { return a.id == b.id && a.full == b.full && a.scale == b.scale; });
+    carryOver(mons);
     for (auto& nm : mons) if (nm.activeWorkspace) used.insert(nm.activeWorkspace);
     std::vector<int> fresh;
-    for (auto& old : m_monitors)
-        if (std::ranges::none_of(mons, [&](auto& nm) { return nm.id == old.id; })) {
-            emit("monitorremoved", old.name);
-            emit("monitorremovedv2", std::format("{},{},{}", old.id, old.name, old.description));
-        }
-    const bool changed = !std::ranges::equal(mons, m_monitors, [](auto& a, auto& b) { return a.id == b.id && a.full == b.full && a.scale == b.scale; });
     for (auto& nm : mons) if (!nm.activeWorkspace) fresh.push_back(nm.id);
     m_monitors = std::move(mons);
+    displaysChanged(first);
     if (!monitorById(m_focusedMonitor) && !m_monitors.empty()) m_focusedMonitor = m_monitors.front().id;
     applyWorkspaceNames();
     applyReserved();
     for (int id : fresh) { // default workspace from the rules or the first free one
         Monitor& m = *monitorById(id);
-        int ws = 0;
+        int ws = welcomeBack(m, used);
         for (auto& r : m_cfg.workspaceRules()) {
             const int t = r.enabled && r.isDefault.value_or(false) && !r.monitor.empty() ? ruleTarget(r) : 0;
             const Monitor* on = t && !used.contains(t) ? selectMonitor(r.monitor) : nullptr;
             if (!ws && on && on->id == id) ws = t;
         }
-        for (int n = 1; !ws; ++n) if (!used.contains(n) && !isForeign(n, m)) ws = n;
+        auto busy = [&](int n) { auto it = m_workspaceMonitor.find(n); return it != m_workspaceMonitor.end() && it->second != id && std::ranges::any_of(m_windows, [&](auto& p) { return p.second.workspace == n; }); };
+        for (int n = 1; !ws; ++n) if (!used.contains(n) && !isForeign(n, m) && !busy(n)) ws = n;
         m.activeWorkspace = ws;
         used.insert(ws);
         emit("monitoradded", m.name);
@@ -266,6 +265,8 @@ void WindowManager::setMonitors(std::vector<Monitor> mons) {
     for (auto& m : m_monitors) m_workspaceMonitor[m.activeWorkspace] = m.id;
     if (!monitorById(m_focusedMonitor) && !m_monitors.empty()) m_focusedMonitor = m_monitors.front().id;
     for (auto& [id, w] : m_windows) w.monitor = monitorFor(w.workspace).id;
+    for (WindowID id : shown) if (Window& w = m_windows.at(id); !visible(w) && !elsewhere(w.workspace)) m_backend.hideWindow(id, monitorFor(w.workspace));
+    for (auto& [id, w] : m_windows) if (visible(w) && std::ranges::find(shown, id) == shown.end()) w.frame = Box{};
     for (auto& m : m_monitors) arrangeMonitor(m, false);
     for (auto& [where, what] : std::map(m_shownOn)) if (what.first && elsewhere(what.first)) arrange(what.first, false);
     if (changed) m_cfg.luaEvent("monitor.layout_changed", nullptr);
@@ -317,6 +318,7 @@ void WindowManager::growToMinimum(int ws, const Monitor& m) {
 }
 
 void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
+    if (m_switching) return; // switchSetup does it
     Monitor& m = monitorFor(ws);
     const bool shown = ws == m.activeWorkspace || ws == m.activeSpecial;
     if (!shown && !laidOut(ws)) return;
@@ -537,7 +539,7 @@ void WindowManager::windowReplaced(WindowID old, WindowID now, const std::string
     w.id       = now;
     w.title    = title;
     w.frame    = frame;
-    for (auto* l : allLayouts()) l->rename(old, now);
+    renamed(old, now);
     if (w.group) {
         auto& g = m_groups[w.group];
         std::ranges::replace(g.members, old, now);
@@ -726,14 +728,14 @@ int WindowManager::workspaceForDesktop(int monitor, uint64_t desktop) {
 void WindowManager::desktopChanged(int monitor, uint64_t desktop) {
     Monitor* m = monitorById(monitor);
     if (!m || !desktop || m->desktop == desktop) return;
-    if (!m->desktop) { // first time we see desktops
+    if (const uint64_t own = desktopOf(m->activeWorkspace); !m->desktop && (!own || own == desktop)) { // first time we see desktops
         m->desktop = desktop;
         for (int ws : {m->activeWorkspace, m->activeSpecial}) if (ws && !desktopOf(ws)) m_desktopOf[ws] = desktop;
         return;
     }
     if (m_drag.id) endDrag();
     const int old = m->activeWorkspace;
-    m_shownOn[{monitor, m->desktop}] = {old, m->activeSpecial};
+    if (m->desktop) m_shownOn[{monitor, m->desktop}] = {old, m->activeSpecial};
     const int ws = workspaceForDesktop(monitor, desktop);
     // macos already switched so dont animate
     m->desktop         = desktop;
@@ -1077,6 +1079,7 @@ void WindowManager::reloadConfig() {
 
 void WindowManager::applyConfig() {
     m_applyPending = false;
+    if (const auto on = m_cfg.displays(); !m_switching && m_cfg.setupFor(on) != m_cfg.setupInUse()) m_cfg.setDisplays(on);
     for (auto& [i, w] : m_windows) applyDynamicRules(w);
     applyWorkspaceNames();
     applyReserved();

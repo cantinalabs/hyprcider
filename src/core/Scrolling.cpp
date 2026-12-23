@@ -143,6 +143,16 @@ class Scrolling final : public Layout {
         if (ca < 0 || cb < 0) return;
         std::swap(t.cols[(size_t)ca].ids[(size_t)t.cols[(size_t)ca].find(a.id)], t.cols[(size_t)cb].ids[(size_t)t.cols[(size_t)cb].find(b.id)]);
     }
+    std::any keep(int ws) override { return m_tapes[ws]; }
+    void putBack(int ws, const std::any& kept, const Now& now) override {
+        Tape t = std::any_cast<Tape>(kept);
+        for (auto& c : t.cols) {
+            const long last = c.find(c.last);
+            for (auto& id : c.ids) id = now(id);
+            c.last = last < 0 ? 0 : c.ids[(size_t)last];
+        }
+        m_tapes[ws] = std::move(t);
+    }
     void rename(WindowID from, WindowID to) override {
         for (auto& [ws, t] : m_tapes) for (auto& c : t.cols) { std::ranges::replace(c.ids, from, to); if (c.last == from) c.last = to; }
         if (auto n = m_boxes.extract(from)) { n.key() = to; m_boxes.insert(std::move(n)); }

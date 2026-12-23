@@ -68,6 +68,19 @@ void Settings::setAnimation(const std::string& leaf, bool on, double speed, cons
     m_lines.emplace_back("animation", v);
 }
 
+static bool sameSetup(const std::string& v, const std::string& displays, const std::string& option) {
+    auto p = splitArgs(v, ',', 3);
+    return p.size() == 3 && p[0] == displays && (option.empty() || p[1] == option);
+}
+void Settings::setSetup(const std::string& displays, const std::string& option, const std::string& value) {
+    const std::string v = std::format("{}, {}, {}", displays, option, value);
+    for (auto& [k, old] : m_lines) if (k == "monitorsetup" && sameSetup(old, displays, option)) { old = v; return; }
+    m_lines.emplace_back("monitorsetup", v);
+}
+void Settings::unsetSetup(const std::string& displays, const std::string& option) {
+    std::erase_if(m_lines, [&](auto& l) { return l.first == "monitorsetup" && sameSetup(l.second, displays, option); });
+}
+
 static bool sameBind(const std::string& v, uint32_t mods, const std::string& key) {
     auto p = splitArgs(v, ',');
     return p.size() >= 2 && parseMods(p[0]) == mods && normalizeKey(p[1]) == key;

@@ -3,6 +3,7 @@
 #include "Config.hpp"
 #include "Layout.hpp"
 #include "Window.hpp"
+#include <any>
 #include <array>
 #include <chrono>
 #include <functional>
@@ -151,6 +152,19 @@ class WindowManager {
     void                 updateGroups(const AnimationSpec& spec = {.enabled = false});
     bool                 shows(const Window& w) const { return !w.behind && visible(w); }
     void   arrange(int workspace, bool animate = true, const char* moveAnim = "windowsMove");
+    // display setups
+    struct Kept { std::any state; std::map<WindowID, WindowID> now; }; // now is who took over since
+    std::map<std::pair<int, Layout*>, Kept> m_kept;
+    std::map<int, std::string> m_homes;               // workspace to the display it left
+    std::map<std::string, int> m_lastShown;           // and what that display showed
+    bool     m_switching    = false;                  // waiting for macos to settle
+    uint64_t m_switchSerial = 0;
+    void   carryOver(std::vector<Monitor>& mons);
+    int    welcomeBack(const Monitor& m, const std::set<int>& used);
+    void   displaysChanged(bool first);
+    void   switchSetup();
+    void   putBack(int workspace, Layout& l, const Kept& kept);
+    void   renamed(WindowID from, WindowID to);
     void   growToMinimum(int workspace, const Monitor& m);
     void   arrangeMonitor(Monitor& m, bool animate = true);
     void   applyRules(Window& w);

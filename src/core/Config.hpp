@@ -91,6 +91,20 @@ struct MonitorRule {
     std::array<double, 4> reserved{}; // top right bottom left
 };
 
+// a connected display
+struct Display {
+    std::string name, description;
+    bool        builtin = false;
+};
+
+// an option that only applies with some displays
+// displays is laptop external multiple or names joined with +
+struct SetupOption { std::string displays, option, value; }; // empty value goes back to the usual one
+enum class SetupKind { Laptop, External, Multiple, Exact };
+SetupKind   setupKind(const std::string& displays);
+bool        setupMatches(const std::string& displays, const std::vector<Display>& on);
+std::string setupName(const std::vector<Display>& on); // names them all
+
 struct ExecLine {
     std::string cmd;
     bool        once = false;
@@ -107,6 +121,16 @@ class Config {
     // hyprctl keyword
     std::optional<std::string> keyword(const std::string& name, const std::string& value);
     static std::string         currentName(const std::string& option); // hyprmac: is now hyprcider:
+
+    // display setups
+    std::optional<std::string> addSetup(const std::string& displays, const std::string& option, const std::string& value);
+    void                       setDisplays(const std::vector<Display>& on); // puts their options on top
+    const std::vector<Display>& displays() const { return m_displays; }
+    const std::vector<SetupOption>& setups() const { return m_setups; }
+    std::map<std::string, std::string> setupFor(const std::vector<Display>& on) const;
+    const std::map<std::string, std::string>& setupInUse() const { return m_inUse; }
+    std::string                text(const std::string& option) const;  // as written in a config
+    std::string                usual(const std::string& option) const { auto it = m_usual.find(option); return it == m_usual.end() ? text(option) : it->second; } // without the setup
 
     // hyprland.lua
     bool        isLua() const { return m_path.ends_with(".lua"); }
@@ -183,6 +207,7 @@ class Config {
     std::optional<std::string> onEnv(const std::string& v);
     std::optional<std::string> onMonitor(const std::string& v);
     std::optional<std::string> onWorkspace(const std::string& v);
+    std::optional<std::string> onSetup(const std::string& v);
     void                       onShutdown(const std::string& v) { m_shutdown.push_back(v); }
     void                       onSource(const std::string& v) { m_sourced.push_back(v); }
     void                       warn(std::string w) { m_warnings.push_back(std::move(w)); }
@@ -206,6 +231,9 @@ class Config {
     std::vector<WindowRule>           m_rules;
     std::vector<WorkspaceRule>        m_workspaceRules;
     std::vector<MonitorRule>          m_monitorRules;
+    std::vector<SetupOption>          m_setups;
+    std::vector<Display>              m_displays;
+    std::map<std::string, std::string> m_inUse, m_usual; // what the setup set and what it was before
     std::vector<std::string>          m_shutdown;
     std::vector<ExecLine>             m_execs;
     std::vector<std::pair<std::string, std::string>> m_env;

@@ -1,6 +1,8 @@
 #pragma once
 #include "Types.hpp"
 #include "Window.hpp"
+#include <any>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,6 +30,11 @@ class Layout {
     virtual void        swap(WindowManager& wm, Window& a, Window& b) = 0;
     virtual std::optional<Box> tile(WindowID id) { return std::nullopt; } // its tile if the layout knows
     virtual void        rename(WindowID from, WindowID to) = 0; // another window takes its place
+    // copy of a workspace to go back to later
+    // now gives the window that has the place today
+    using Now = std::function<WindowID(WindowID)>;
+    virtual std::any    keep(int workspace) = 0;
+    virtual void        putBack(int workspace, const std::any& kept, const Now& now) = 0;
     // beside is the neighbour that way
     virtual void        moveInDirection(WindowManager& wm, Window& w, Window* beside, char dir, const Box& area) { if (beside) swap(wm, w, *beside); }
     virtual bool        movesAtEdge() const { return false; } // still does something at the screen edge

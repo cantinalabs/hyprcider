@@ -86,6 +86,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     std::vector<Bind> _shown;
     std::vector<std::pair<std::string, std::string>> _shownRules;
     BOOL _reloading;
+    std::string _setup; // picked under displays
 }
 
 - (instancetype)initWithManager:(WindowManager*)wm backend:(MacBackend*)backend {
@@ -94,6 +95,8 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 }
 
 - (Config&)cfg { return _wm->config(); }
+// what applies without a display setup
+- (std::string)usual:(const std::string&)option { return [self cfg].usual(option); }
 
 // save then reload
 - (void)change:(const std::function<void(Settings&)>&)edit {
@@ -154,7 +157,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     const std::string opt = option;
     __weak HMSettings* me = self;
     onAction(b, ^(NSButton* x) { [me change:[&](Settings& s) { s.set(opt, x.state == NSControlStateValueOn ? "1" : "0"); }]; });
-    [_refreshers addObject:^{ b.state = [me cfg].getInt(opt.c_str()) ? NSControlStateValueOn : NSControlStateValueOff; }];
+    [_refreshers addObject:^{ b.state = std::atoi([me usual:opt].c_str()) ? NSControlStateValueOn : NSControlStateValueOff; }];
     return b;
 }
 // title and value
@@ -166,7 +169,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     __weak HMSettings* me = self;
     onAction(p, ^(NSPopUpButton* x) { [me change:[&](Settings& s) { s.set(opt, [x.selectedItem.representedObject UTF8String]); }]; });
     [_refreshers addObject:^{
-        const NSInteger i = [p indexOfItemWithRepresentedObject:ns([me cfg].getStr(opt.c_str()))];
+        const NSInteger i = [p indexOfItemWithRepresentedObject:ns([me usual:opt])];
         [p selectItemAtIndex:MAX(i, 0)];
     }];
     return p;
@@ -174,7 +177,8 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 // gaps are text and the border is a number
 - (int)points:(const std::string&)option {
     const bool gap = option.find("gaps") != std::string::npos;
-    return gap ? (int)[self cfg].getGaps(option.c_str())[0] : (int)[self cfg].getInt(option.c_str());
+    const std::string now = [self usual:option];
+    return gap ? (int)parseGaps(now)[0] : std::atoi(now.c_str());
 }
 - (NSView*)gap:(const char*)option label:(NSString*)label {
     NSTextField* f = [NSTextField textFieldWithString:@""];
@@ -216,7 +220,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     [mfact.widthAnchor constraintEqualToConstant:180].active = YES;
     onAction(mfact, ^(NSSlider* x) { [me change:[&](Settings& s) { s.set("master:mfact", std::format("{:.2f}", x.doubleValue / 100)); }]; });
     [_refreshers addObject:^{
-        mfact.doubleValue = [me cfg].getFloat("master:mfact") * 100;
+        mfact.doubleValue = std::atof([me usual:"master:mfact"].c_str()) * 100;
         pct.stringValue   = [NSString stringWithFormat:@"%.0f%%", mfact.doubleValue];
     }];
     NSStackView* share = [NSStackView stackViewWithViews:@[mfact, pct]];
@@ -226,7 +230,8 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     NSButton* control = (NSButton*)[self check:@"Use Control for copy, paste, undo and other ⌘ shortcuts" option:"hyprcider:control_shortcuts"];
     [_refreshers addObject:^{ control.enabled = [me cfg].getStr("hyprcider:super_key") != "ctrl"; }]; // ctrl is super so cmd is free
     NSView* none = NSGridCell.emptyContentView;
-    return [self form:@[
+    NSTextField* other = [self hint:@""];
+    NSView* form = [self form:@[
         @[[self label:@"Startup:"], login],
         @[[self label:@"Super key:"], [self popup:@[@[@"Command ⌘", @"cmd"], @[@"Option ⌥", @"option"], @[@"Control ⌃", @"ctrl"]] option:"hyprcider:super_key" label:@"Super key"]],
         @[none, [self hint:@"With Command, shortcuts such as Super + C replace the Mac’s own ⌘C while Hyprcider runs. Control and Option keep those."]],
@@ -241,6 +246,97 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
         @[[self label:@"Master window width:"], share],
         @[[self label:@"Master is on the:"], [self popup:@[@[@"Left", @"left"], @[@"Right", @"right"], @[@"Top", @"top"], @[@"Bottom", @"bottom"], @[@"Center", @"center"]] option:"master:orientation" label:@"Master side"]],
         @[[self label:@"New windows become:"], [self popup:@[@[@"The master", @"master"], @[@"Part of the stack", @"slave"]] option:"master:new_status" label:@"New windows become"]],
+        @[none, other],
+    ]];
+    [_refreshers addObject:^{ other.stringValue = [me cfg].setupInUse().empty() ? @"" : @"The displays connected now have settings of their own, under Displays."; }];
+    return form;
+}
+
+// the last one for these displays that isnt empty
+- (std::string)setupValue:(const std::string&)option {
+    std::string out;
+    for (auto& s : [self cfg].setups()) if (s.displays == _setup && s.option == option) out = s.value;
+    return out;
+}
+- (NSPopUpButton*)setupPopup:(NSArray<NSArray<NSString*>*>*)choices option:(const char*)option label:(NSString*)label {
+    NSPopUpButton* p = [NSPopUpButton new];
+    p.accessibilityLabel = label;
+    const std::string opt = option;
+    __weak HMSettings* me = self;
+    onAction(p, ^(NSPopUpButton* x) {
+        HMSettings* s = me;
+        const std::string v = [x.selectedItem.representedObject UTF8String], on = s->_setup;
+        [s change:[&](Settings& st) { v.empty() ? st.unsetSetup(on, opt) : st.setSetup(on, opt, v); }];
+        if (v.empty() && ![s setupValue:opt].empty()) [s change:[&](Settings& st) { st.setSetup(on, opt, ""); }]; // the config file has one too
+    });
+    [_refreshers addObject:^{
+        auto title = [&](const std::string& v) {
+            for (NSArray* c in choices) if (v == [c[1] UTF8String]) return (NSString*)c[0];
+            return ns(v);
+        };
+        std::string usual = [me usual:opt];
+        if (opt.find("gaps") != std::string::npos) usual = std::format("{:.0f}", parseGaps(usual)[0]);
+        const std::string now = [me setupValue:opt];
+        [p removeAllItems];
+        [p addItemWithTitle:[NSString stringWithFormat:@"As usual (%@)", title(usual)]];
+        p.lastItem.representedObject = @"";
+        [p.menu addItem:NSMenuItem.separatorItem];
+        for (NSArray* c in choices) { [p.menu addItemWithTitle:c[0] action:nil keyEquivalent:@""]; p.lastItem.representedObject = c[1]; }
+        if (!now.empty() && [p indexOfItemWithRepresentedObject:ns(now)] < 0) { [p.menu addItemWithTitle:ns(now) action:nil keyEquivalent:@""]; p.lastItem.representedObject = ns(now); }
+        [p selectItemAtIndex:MAX([p indexOfItemWithRepresentedObject:ns(now)], 0)];
+    }];
+    return p;
+}
+- (NSView*)displaysTab {
+    __weak HMSettings* me = self;
+    NSPopUpButton* which = [NSPopUpButton new];
+    which.accessibilityLabel = @"Displays";
+    onAction(which, ^(NSPopUpButton* x) { HMSettings* s = me; s->_setup = [x.selectedItem.representedObject UTF8String]; [s refresh]; });
+    NSButton* clear = [self button:@"Use the Usual Settings" action:^(id) {
+        HMSettings* s = me;
+        const std::string on = s->_setup;
+        [s change:[&](Settings& st) { st.unsetSetup(on); }];
+        std::set<std::string> left; // from the config file
+        for (auto& o : [s cfg].setups()) if (o.displays == on && ![s setupValue:o.option].empty()) left.insert(o.option);
+        if (!left.empty()) [s change:[&](Settings& st) { for (auto& o : left) st.setSetup(on, o, ""); }];
+    }];
+    NSTextField* now = [self hint:@""];
+    [_refreshers addObject:^{
+        HMSettings* s = me;
+        const auto& on = [s cfg].displays();
+        const std::string exact = setupName(on);
+        std::vector<std::pair<std::string, NSString*>> all = {{"laptop", @"Only the MacBook’s display"}, {"external", @"Only an external display"}, {"multiple", @"More than one display"}};
+        auto add = [&](const std::string& d) { if (!d.empty() && std::ranges::none_of(all, [&](auto& a) { return a.first == d; })) all.push_back({d, [@"Exactly: " stringByAppendingString:ns(d)]}); };
+        add(exact);
+        for (auto& o : [s cfg].setups()) add(o.displays);
+        if (std::ranges::none_of(all, [&](auto& a) { return a.first == s->_setup; })) // start with the ones connected
+            for (auto& a : all) if (setupMatches(a.first, on)) { s->_setup = a.first; break; }
+        if (s->_setup.empty()) s->_setup = "laptop";
+        [which removeAllItems];
+        for (auto& [d, title] : all) {
+            if (which.numberOfItems == 3) [which.menu addItem:NSMenuItem.separatorItem];
+            [which.menu addItemWithTitle:title action:nil keyEquivalent:@""];
+            which.lastItem.representedObject = ns(d);
+        }
+        [which selectItemAtIndex:[which indexOfItemWithRepresentedObject:ns(s->_setup)]];
+        now.stringValue = [NSString stringWithFormat:@"Connected now: %@.", exact.empty() ? @"unknown" : ns(exact)];
+        clear.enabled = std::ranges::any_of([s cfg].setups(), [&](auto& o) { return o.displays == s->_setup && ![s setupValue:o.option].empty(); });
+    }];
+    [which.widthAnchor constraintLessThanOrEqualToConstant:380].active = YES;
+    NSArray* points = @[@[@"0 points", @"0"], @[@"2 points", @"2"], @[@"3 points", @"3"], @[@"5 points", @"5"], @[@"8 points", @"8"], @[@"10 points", @"10"], @[@"15 points", @"15"], @[@"20 points", @"20"], @[@"30 points", @"30"], @[@"40 points", @"40"]];
+    NSView* none = NSGridCell.emptyContentView;
+    return [self form:@[
+        @[[self label:@"With these displays:"], which],
+        @[none, now],
+        @[[self label:@"Layout:"], [self setupPopup:@[@[@"Dwindle", @"dwindle"], @[@"Master", @"master"], @[@"Scrolling", @"scrolling"], @[@"Monocle", @"monocle"]] option:"general:layout" label:@"Layout with these displays"]],
+        @[[self label:@"Scrolling column width:"], [self setupPopup:@[@[@"A third of the screen", @"0.333"], @[@"Half the screen", @"0.5"], @[@"Two thirds of the screen", @"0.667"], @[@"The whole screen", @"1"]] option:"scrolling:column_width" label:@"Column width with these displays"]],
+        @[[self label:@"Gap between windows:"], [self setupPopup:points option:"general:gaps_in" label:@"Gap between windows with these displays"]],
+        @[[self label:@"Gap at the screen edge:"], [self setupPopup:points option:"general:gaps_out" label:@"Gap at the screen edge with these displays"]],
+        @[[self label:@"Border width:"], [self setupPopup:points option:"general:border_size" label:@"Border width with these displays"]],
+        @[[self label:@"Focus follows the mouse:"], [self setupPopup:@[@[@"Yes", @"1"], @[@"No", @"0"]] option:"input:follow_mouse" label:@"Focus with these displays"]],
+        @[[self label:@"Animations:"], [self setupPopup:@[@[@"On", @"1"], @[@"Off", @"0"]] option:"animations:enabled" label:@"Animations with these displays"]],
+        @[none, clear],
+        @[none, [self hint:@"These replace your usual settings while the displays are connected. Plug one in or take it away and your windows glide into the other arrangement. An exact set of displays wins over the general ones."]],
     ]];
 }
 
@@ -486,7 +582,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     w.level              = NSFloatingWindowLevel; // stay above the tiles
     w.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
     NSTabView* tabs = [NSTabView new];
-    for (NSArray* t in @[@[@"General", [self generalTab]], @[@"Borders", [self bordersTab]], @[@"Stacking", [self stackingTab]], @[@"Animations", [self animationsTab]], @[@"Keybindings", [self bindsTab]], @[@"Apps", [self rulesTab]]]) {
+    for (NSArray* t in @[@[@"General", [self generalTab]], @[@"Displays", [self displaysTab]], @[@"Borders", [self bordersTab]], @[@"Stacking", [self stackingTab]], @[@"Animations", [self animationsTab]], @[@"Keybindings", [self bindsTab]], @[@"Apps", [self rulesTab]]]) {
         NSTabViewItem* i = [[NSTabViewItem alloc] initWithIdentifier:t[0]];
         i.label = t[0];
         i.view  = t[1];

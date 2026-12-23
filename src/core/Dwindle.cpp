@@ -115,6 +115,9 @@ class Dwindle final : public Layout {
         for (auto& [ws, root] : m_roots) if (auto* n = root ? find(root.get(), from) : nullptr) n->wid = to;
     }
 
+    std::any keep(int ws) override { return std::shared_ptr<Node>(copy(m_roots[ws].get(), [](WindowID id) { return id; })); }
+    void putBack(int ws, const std::any& kept, const Now& now) override { m_roots[ws] = copy(std::any_cast<const std::shared_ptr<Node>&>(kept).get(), now); }
+
     void swap(WindowManager& wm, Window& a, Window& b) override {
         if (a.workspace != b.workspace) return;
         auto it = m_roots.find(a.workspace);
@@ -287,6 +290,14 @@ class Dwindle final : public Layout {
         if (n->leaf()) return n->wid == id ? n : nullptr;
         if (auto* r = find(n->child[0].get(), id)) return r;
         return find(n->child[1].get(), id);
+    }
+    static std::unique_ptr<Node> copy(const Node* n, const Now& now) {
+        if (!n) return nullptr;
+        auto c = std::make_unique<Node>();
+        if (n->leaf()) c->wid = now(n->wid);
+        c->splitTop = n->splitTop; c->locked = n->locked; c->ratio = n->ratio; c->top = n->top; c->used = n->used; c->box = n->box;
+        for (int i : {0, 1}) if ((c->child[i] = copy(n->child[i].get(), now))) c->child[i]->parent = c.get();
+        return c;
     }
     static Node* lastLeaf(Node* n) {
         while (n && !n->leaf()) n = n->child[1].get();

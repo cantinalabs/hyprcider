@@ -23,6 +23,8 @@ Otherwise run `./build/hyprcider` and go through:
 - Super + 1 to 3 switch workspaces. Another macOS Desktop has its own.
 - Save your config with a typo: a red bar appears. Fix it: the bar goes.
 - Menu bar icon > Settings…: a change applies at once. Welcome Guide… opens the guide.
+- Settings > Displays: choose *Only the MacBook's display* and the Scrolling layout. Plug a display in and out: the windows glide
+  between both layouts, and the splits you made are back each time.
 - Drag a window by its title bar and drop it on the middle of another: tabs appear.
 - `./build/hyprctl clients -j` lists the windows.
 - Events stream while you switch (the two variables are printed when Hyprcider starts):

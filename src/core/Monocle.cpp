@@ -24,6 +24,12 @@ class Monocle final : public Layout {
         auto ia = std::ranges::find(o, a.id), ib = std::ranges::find(o, b.id);
         if (ia != o.end() && ib != o.end()) std::iter_swap(ia, ib);
     }
+    std::any keep(int ws) override { return m_order[ws]; }
+    void putBack(int ws, const std::any& kept, const Now& now) override {
+        auto o = std::any_cast<std::vector<WindowID>>(kept);
+        for (auto& id : o) id = now(id);
+        m_order[ws] = std::move(o);
+    }
     void rename(WindowID from, WindowID to) override {
         for (auto& [ws, o] : m_order) std::ranges::replace(o, from, to);
         for (auto& [ws, id] : m_shown) if (id == from) id = to;

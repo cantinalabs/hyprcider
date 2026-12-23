@@ -32,6 +32,7 @@ guide walks you through the rest. It works with **System Integrity Protection on
 - **Animations** with your curves and springs, that change course when you do.
 - **Coloured borders**, gradients included.
 - **Stacking.** Drop windows on one another by the title bar and switch between them like tabs. Optional.
+- **Settings per display setup.** Scrolling on the MacBook alone, dwindle at the desk: plug a display in and the windows glide over.
 - **Window and workspace rules**, matched on Linux class names too: a rule for `firefox` finds Firefox.app.
 - **`hyprctl`, its JSON and the event socket**, so scripts keep working.
 - **Settings without code**, from the menu bar icon: Super key, gaps, border colours (yours or your wallpaper's), layouts, animations, keybindings, apps.
@@ -144,6 +145,42 @@ if tostring(hl.version()):find("hyprcider") then
     } })
 end
 ```
+
+### Settings per display setup
+
+Any option can have another value while certain displays are connected. In Settings, open **Displays**, pick the displays
+and choose what should differ. Everything left at *As usual* follows your normal settings.
+
+In `hyprland.lua`, scrolling on the MacBook's own display and your usual layout everywhere else:
+
+```lua
+if tostring(hl.version()):find("hyprcider") then
+    hl.monitor_setup({ displays = "laptop", config = {
+        general   = { layout = "scrolling" },
+        scrolling = { column_width = 0.5 },
+    } })
+end
+```
+
+In `hyprland.conf`, one option per line:
+
+```ini
+monitorsetup = laptop, general:layout, scrolling
+monitorsetup = laptop, scrolling:column_width, 0.5
+```
+
+| Displays | Applies with |
+|---|---|
+| `laptop` | only the MacBook's own display |
+| `external` | only one external display, such as with the lid closed |
+| `multiple` | two or more displays |
+| `{ "Built-in Retina Display", "DELL U2720Q" }` | exactly these. `hyprctl monitors` shows the names. In `hyprland.conf`, put ` + ` between them |
+
+Exact displays win over the general kinds, and later lines win over earlier ones. A workspace rule with its own layout keeps it.
+
+When a display comes or goes, Hyprcider waits 0.3 seconds for things to settle, then moves every window once. It remembers
+the arrangement of each layout, so your splits are back when you return to the desk, and a display that returns gets its workspaces back.
+It remembers until you quit.
 
 ## Default hyprland.lua
 
