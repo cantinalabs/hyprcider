@@ -78,8 +78,7 @@ if(APPLE)
     "-framework QuartzCore" "-framework ImageIO" "-framework Carbon" "-framework UniformTypeIdentifiers"
     "-F/System/Library/PrivateFrameworks" "-framework SkyLight")
   target_compile_options(hyprcider PRIVATE -fobjc-arc -Wall -Wno-unused-parameter -Wno-deprecated-declarations)
-  set_target_properties(hyprcider PROPERTIES BUILD_RPATH "@executable_path" INSTALL_RPATH "@executable_path")
-
+  set_target_properties(hyprcider PROPERTIES BUILD_RPATH "@executable_path")
 
   # one script under all the linux command names
   set(LINUX_NAMES slurp grim hyprshot grimblast swappy satty hyprpicker wl-copy wl-paste xdg-open gio-open notify-send wpctl pactl
@@ -92,11 +91,11 @@ if(APPLE)
 
   add_test(NAME linux_commands COMMAND sh ${CMAKE_SOURCE_DIR}/tests/linux.sh ${CMAKE_BINARY_DIR}/linux)
 
-  # installs to one folder you can put anywhere
-  install(TARGETS hyprcider hyprctl RUNTIME DESTINATION .)
-  install(TARGETS hyprlang LIBRARY DESTINATION .)
-  install(DIRECTORY ${CMAKE_BINARY_DIR}/linux DESTINATION . USE_SOURCE_PERMISSIONS)
-  install(FILES LICENSE NOTICE.md DESTINATION .)
+  # Hyprcider.app
+  # scripts/install.sh puts it into the applications folder
+  configure_file(resources/Info.plist.in ${CMAKE_BINARY_DIR}/generated/Info.plist @ONLY)
+  add_custom_target(app COMMAND sh ${CMAKE_SOURCE_DIR}/scripts/make-app.sh ${CMAKE_BINARY_DIR} VERBATIM)
+  add_dependencies(app hyprcider hyprctl)
 
   # dock is arm64e on apple silicon
   add_library(hyprcider-sa SHARED src/sa/payload.mm)

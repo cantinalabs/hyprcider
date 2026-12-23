@@ -35,6 +35,17 @@ Otherwise run `./build/hyprcider` and go through:
   ```
 - Quit with Ctrl-C: windows on hidden workspaces come back on screen.
 
+The app itself, in a folder of its own so your installed copy stays as it is:
+
+```sh
+scripts/install.sh --to /tmp/hyprcider-test --no-open
+codesign --verify --deep --strict /tmp/hyprcider-test/Hyprcider.app
+```
+
+- Quit your usual Hyprcider and open this one: the guide asks for Accessibility.
+- Open it again while it runs: the settings appear, and there is still one copy.
+- `hyprctl dispatch exec 'command -v slurp > /tmp/slurp'` writes a path inside the app.
+
 To see the welcome guide again on the next start, delete `~/.config/hypr/.hyprcider-welcome-done`.
 
 ## The Dock payload (optional, experimental, SIP partly off)

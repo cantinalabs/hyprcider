@@ -11,8 +11,10 @@
 #import <AppKit/AppKit.h>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <functional>
 #include <sys/file.h>
 #include <mach-o/dyld.h>
 
@@ -44,6 +46,8 @@ static bool onlyInstance() {
     }
     return true;
 }
+
+static std::function<void()> g_stop; // set once tiling runs
 
 // needs accessibility by now
 static std::pair<WindowManager*, MacBackend*> start(Options& o) {
@@ -83,20 +87,49 @@ static std::pair<WindowManager*, MacBackend*> start(Options& o) {
     installMenuBarItem(wm, backend);
     wm.startup();
 
-    // put windows back when killed
+    // put windows back when quit or killed
+    g_stop = [] {
+        log(LogLevel::Info, "stopping");
+        backend.shutdown();
+        ipc.stop();
+    };
     for (int sig : {SIGINT, SIGTERM, SIGHUP}) {
         signal(sig, SIG_IGN);
         dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, sig, 0, dispatch_get_main_queue());
         dispatch_source_set_event_handler(s, ^{
-            log(LogLevel::Info, "stopping");
-            backend.shutdown();
-            ipc.stop();
+            g_stop();
             exit(0);
         });
         dispatch_resume(s);
         CFBridgingRetain(s); // keep it alive
     }
     return {&wm, &backend};
+}
+
+// finder opens and quits us through this
+@interface HMAppDelegate : NSObject <NSApplicationDelegate>
+@end
+@implementation HMAppDelegate
+- (BOOL)applicationShouldHandleReopen:(NSApplication*)app hasVisibleWindows:(BOOL)visible {
+    if (g_stop) openSettings();
+    else [app activateIgnoringOtherApps:YES]; // the guide is up
+    return NO;
+}
+- (void)applicationWillTerminate:(NSNotification*)n {
+    if (g_stop) g_stop();
+}
+@end
+
+// started from finder nobody sees stderr
+static void sayAlreadyRunning() {
+    std::fprintf(stderr, "Hyprcider, or hyprmac as it was called, is already running. Quit it from its menu bar icon first.\n");
+    const char* job = getenv("XPC_SERVICE_NAME");
+    if (isatty(STDERR_FILENO) || ![NSBundle.mainBundle.bundlePath.pathExtension isEqual:@"app"] || (job && !strcmp(job, "local.hyprcider.login"))) return;
+    NSAlert* a = [NSAlert new];
+    a.messageText     = @"Hyprcider is already running";
+    a.informativeText = @"Another copy is open. Quit it from its menu bar icon, then open this one again.";
+    [NSApp activateIgnoringOtherApps:YES];
+    [a runModal];
 }
 
 int main(int argc, char** argv) {
@@ -117,9 +150,11 @@ int main(int argc, char** argv) {
 
         NSApplication* app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        static HMAppDelegate* delegate = [HMAppDelegate new];
+        app.delegate = delegate;
 
         if (o.onlyPids.empty() && !onlyInstance()) {
-            std::fprintf(stderr, "Hyprcider, or hyprmac as it was called, is already running. Quit it from its menu bar icon first.\n");
+            sayAlreadyRunning();
             return 1;
         }
         // guide on first launch

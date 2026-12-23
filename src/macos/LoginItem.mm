@@ -32,6 +32,11 @@ bool setOpensAtLogin(bool on, const std::string& dir) {
 void carryOverLogin(const std::string& dir) {
     NSString* old = [@(dir.c_str()) stringByAppendingPathComponent:@"local.hyprmac.login.plist"];
     if ([NSFileManager.defaultManager fileExistsAtPath:old] && setOpensAtLogin(true, dir)) [NSFileManager.defaultManager removeItemAtPath:old error:nil];
+    // the installed app takes over from a build folder
+    NSString* folder = NSBundle.mainBundle.bundlePath.stringByResolvingSymlinksInPath.stringByDeletingLastPathComponent;
+    NSString* own = [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"].stringByResolvingSymlinksInPath;
+    const bool installed = [folder isEqual:@"/Applications"] || [folder isEqual:own];
+    if (installed && [NSFileManager.defaultManager fileExistsAtPath:fileIn(dir)] && !opensAtLogin(dir)) setOpensAtLogin(true, dir);
 }
 
 } // namespace hm

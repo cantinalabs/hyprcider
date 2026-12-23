@@ -1,3 +1,5 @@
+<img src="docs/images/icon.png" width="128" alt="Hyprcider icon">
+
 # Hyprcider
 
 [Hyprland](https://hypr.land)'s tiling, keybindings, config and `hyprctl` on macOS.
@@ -48,30 +50,48 @@ You need:
 Clone this repository, then in its folder:
 
 ```sh
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-ctest --test-dir build --output-on-failure   # optional
-./build/hyprcider
+scripts/install.sh
 ```
 
-To keep it somewhere permanent, install it into a folder of its own:
+That builds `Hyprcider.app`, puts it into your Applications folder and opens it. If Hyprcider is already running, it is quit first.
+The [guide](#first-launch) then asks for the Accessibility permission.
+
+No administrator account? `scripts/install.sh --to ~/Applications` works too. `--no-open` installs without quitting or opening anything.
+
+Hyprcider has no Dock icon: look for it in the menu bar. Opening the app again while it runs shows its settings.
+
+**`hyprctl`** is inside the app. To use it in your own shell, add this to `~/.zshrc`:
 
 ```sh
-cmake --install build --prefix ~/.local/opt/hyprcider
-~/.local/opt/hyprcider/hyprcider
+export PATH="$PATH:/Applications/Hyprcider.app/Contents/MacOS"
 ```
 
-Keep that folder together: Hyprcider uses the files next to it. For `hyprctl` in your
-own shell, add the folder to your `PATH`.
+The version is at the bottom of the settings window.
 
-The version is at the bottom of the settings window, and `hyprcider --version` prints it.
+**Updating:** `git pull`, then `scripts/install.sh` again. Your config and settings stay. macOS ties the Accessibility
+permission to the exact build, so it asks for it again after an update. If you have a code signing certificate, for example from
+Xcode, sign with it every time and the permission stays:
 
-**Updating:** pull, build and install again, then restart Hyprcider. macOS ties the Accessibility
-permission to the exact build, so after an update remove Hyprcider from the Accessibility list and allow it again.
+```sh
+security find-identity -v -p codesigning             # lists yours
+HYPRCIDER_SIGN="name from the list" scripts/install.sh
+```
 
-**Uninstalling:** quit Hyprcider, turn off *Open Hyprcider at login* in its settings first, then delete its folder.
-What it may have left behind: `~/Library/LaunchAgents/local.hyprcider.login.plist`, `~/Library/Logs/hyprcider.log`,
-`~/Library/Logs/hyprcider/`, and `hyprcider-settings.conf` and `.hyprcider-welcome-done` in `~/.config/hypr`.
+The app then contains the name on that certificate, so keep this for your own Mac.
+
+**Uninstalling:** turn off *Open Hyprcider at login* in its settings, quit it from the menu bar icon and move
+`Hyprcider.app` to the Trash. What it may have left behind: `~/Library/LaunchAgents/local.hyprcider.login.plist`,
+`~/Library/Logs/hyprcider.log`, `~/Library/Logs/hyprcider/`, and `hyprcider-settings.conf` and `.hyprcider-welcome-done` in
+`~/.config/hypr`. Remove Hyprcider from the Accessibility list as well.
+
+**Building without installing:**
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j                       # build/hyprcider, to run from a terminal
+ctest --test-dir build --output-on-failure   # optional
+cmake --build build --target app             # build/Hyprcider.app
+```
 
 ## First launch
 
@@ -87,7 +107,8 @@ A guide opens and takes you through:
 The guide is also in the menu bar icon's menu, along with Settings, Reload Config and Quit.
 Quitting leaves your windows where they are and brings back those on hidden workspaces.
 
-To try Hyprcider on one app and leave the rest alone: `./build/hyprcider --only-pid PID`.
+To try Hyprcider on one app and leave the rest alone, quit it and run
+`/Applications/Hyprcider.app/Contents/MacOS/hyprcider --only-pid PID` in a terminal.
 
 ## Default keybindings
 
@@ -597,8 +618,8 @@ hyprctl rollinglog -f
 ```
 
 It finds the running Hyprcider by itself, and programs Hyprcider starts have `HYPRLAND_INSTANCE_SIGNATURE` set. The event socket
-(`.socket2.sock`) is where Hyprland puts it, under `$XDG_RUNTIME_DIR/hypr/`; macOS doesn't set that variable, so Hyprcider
-prints the values to export when it starts.
+(`.socket2.sock`) is where Hyprland puts it, under `$XDG_RUNTIME_DIR/hypr/`; macOS doesn't set that variable, so use
+`/tmp/hypr-runtime-$(id -u)`. `hyprctl instances` shows the signature.
 
 `hyprctl version` reports the Hyprland version your kind of config belongs to, so scripts pick the right syntax.
 Hyprcider adds `settings`, and `mac brightness`, `mac lock` and `mac media`.
@@ -636,7 +657,7 @@ Hyprcider never changes SIP, and turning SIP off lowers your Mac's protection. S
 
 ## Troubleshooting
 
-- **Nothing tiles, or keys do nothing.** Check Accessibility. If Hyprcider is on in the list but was rebuilt since, remove it and allow it again.
+- **Nothing tiles, or keys do nothing.** Check Accessibility. If Hyprcider is on in the list but was updated since, remove it and allow it again.
   Password fields and some password managers block shortcuts while they are active; that is macOS's secure input.
 - **A window won't tile.** Dialogs, palettes and windows that can't be resized float, as on Linux. `hyprctl clients` shows what Hyprcider sees.
 - **Windows keep jumping.** Turn off Stage Manager and *Drag windows to screen edges to tile*, and quit other window managers.
@@ -667,6 +688,8 @@ src/hyprctl/    the hyprctl client
 src/sa/         optional Dock payload (SIP partly off)
 examples/       Hyprland's default config, and an older hyprland.conf
 tests/          what ctest runs
+resources/      the icon and Info.plist of the app
+scripts/        builds and installs the app; loads the Dock payload
 third_party/    Lua, hyprlang, hyprutils, Hyprland's option table
 ```
 

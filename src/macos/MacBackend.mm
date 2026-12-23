@@ -780,7 +780,7 @@ Started MacBackend::exec(const std::string& cmdIn, const std::vector<std::pair<s
         std::string s = *e;
         if (!s.starts_with("PATH=")) envs.push_back(s);
     }
-    envs.push_back("PATH=" + path + ":" + here + "/linux"); // stand ins go last
+    envs.push_back("PATH=" + path + ":" + NSBundle.mainBundle.resourcePath.UTF8String + "/linux"); // stand ins go last
     envs.push_back("HYPRLAND_INSTANCE_SIGNATURE=" + signature);
     if (!getenv("XDG_RUNTIME_DIR")) envs.push_back("XDG_RUNTIME_DIR=" + runtimeDir);
     for (auto& [k, v] : env) envs.push_back(k + "=" + v);
