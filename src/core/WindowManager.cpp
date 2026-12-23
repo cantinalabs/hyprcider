@@ -962,6 +962,7 @@ void WindowManager::handleHover(double x, double y) {
     if (m_backend.menuOpen()) return;
     Window* w = windowUnder(x, y);
     if (!w || w->id == m_hover || w->noFocus || w->noFollowMouse) return;
+    if (const auto at = m_backend.frameNow(w->id); at && (std::abs(at->x - w->target.x) > 8 || std::abs(at->y - w->target.y) > 8)) return; // only passing by
     m_hover = w->id;
     if (w->id != m_focused) focusFromLayout(w->id, Layout::Focus::Soft, false);
 }

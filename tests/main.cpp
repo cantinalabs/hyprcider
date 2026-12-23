@@ -118,6 +118,8 @@ struct FakeBackend : IBackend {
     std::vector<WindowID> closed;
     std::vector<std::string> notes;
     void closeWindow(WindowID id) override { closed.push_back(id); }
+    std::map<WindowID, Box> frames;
+    std::optional<Box> frameNow(WindowID id) override { auto it = frames.find(id); return it == frames.end() ? std::nullopt : std::optional(it->second); }
     std::vector<Border> borders;
     void showBorders(const std::vector<Border>& b, const AnimationSpec&) override { borders = b; }
     void notify(const std::string& t, int) override { notes.push_back(t); }
@@ -1648,6 +1650,23 @@ static void testScrolling() {
     CHECK(two.w(two.f()).workspace == two.w(1).workspace);
 }
 
+// looping around with the mouse resting on the screen
+static void testLoop() {
+    Rig r("general:layout = scrolling\nscrolling:column_width = 0.5\ninput:follow_mouse = 1\n");
+    for (WindowID id = 1; id <= 4; ++id) r.open(id);
+    r.d("movefocus", "r");
+    CHECK(r.f() == 1 && at(r.w(1), 0, 0, 500, 800) && at(r.w(2), 500, 0, 500, 800));
+    r.be.frames[2] = {100, 0, 500, 800}; // still sliding
+    r.wm.handleHover(700, 400);
+    CHECK(r.f() == 1);
+    r.be.frames[2] = {500, 0, 500, 800};
+    r.wm.handleHover(701, 400);
+    CHECK(r.f() == 2);
+    r.d("movefocus", "l");
+    r.d("movefocus", "l");
+    CHECK(r.f() == 4 && at(r.w(4), 500, 0, 500, 800) && at(r.w(3), 0, 0, 500, 800));
+}
+
 // columns move as one and never cross each other
 static void testStrip() {
     for (const int monitors : {1, 2}) {
@@ -2097,6 +2116,7 @@ int main(int argc, char** argv) {
     testExec();
     testScrolling();
     testStrip();
+    testLoop();
     testMonocle();
     testLayoutMessages();
     testRules();
