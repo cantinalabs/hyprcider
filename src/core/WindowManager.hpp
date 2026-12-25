@@ -44,6 +44,7 @@ class WindowManager {
     void windowTitleChanged(WindowID id, const std::string& title);
     void windowFrameChanged(WindowID id, const Box& b, bool byUser);
     void windowRefused(WindowID id, double minW, double minH); // minimum size or 0
+    void windowLimited(WindowID id, const Box& asked, const Box& got, bool fixed = false); // the app wont grow to that
     void windowSettled(WindowID id, const Box& got); // size it really took
     // let macos handle the media key itself
     bool mediaKeyIsSystems(uint32_t mods, const std::string& key) const;
@@ -150,6 +151,9 @@ class WindowManager {
     // smallest tile it fits in with gaps
     struct Edges { bool t = false, r = false, b = false, l = false; };
     std::pair<double, double> minTile(WindowID id, Edges e);
+    // biggest size that is known for its room or 0
+    std::pair<double, double> mostSize(const Window& w) const;
+    Box          fitMost(const Box& room, Window& w); // centered if it cant fill it
 
     // socket2 events
     std::function<void(const std::string&, const std::string&)> onEvent;

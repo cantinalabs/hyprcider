@@ -62,8 +62,11 @@ class Follower {
         for (auto& [id, t] : tails) ids.push_back(id);
         const bool same = ids.size() == m_tails.size() && std::ranges::equal(ids, m_tails | std::views::keys);
         m_tails = std::move(tails);
+        std::erase_if(m_showing, [&](auto& p) { return std::ranges::none_of(m_tails, [&](auto& t) { return t.second.panel == p.first; }); });
         if (!same && m_conn) SLSRequestNotificationsForWindows(m_conn, ids.data(), (int)ids.size());
     }
+    void screens(std::vector<CGRect> all) { std::lock_guard lock(m_mutex); m_screens = std::move(all); }
+    bool showing(uint32_t panel) { std::lock_guard lock(m_mutex); const auto it = m_showing.find(panel); return it != m_showing.end() && it->second; }
     void follow(uint32_t id) {
         std::lock_guard lock(m_mutex); // or an older position could win
         const auto it = m_tails.find(id);
@@ -71,6 +74,11 @@ class Follower {
         if (it == m_tails.end() || SLSGetWindowBounds(SLSMainConnectionID(), id, &r) != kCGErrorSuccess) return;
         CGPoint at = CGPointMake(r.origin.x - it->second.size, r.origin.y - it->second.size);
         SLSMoveWindow(SLSMainConnectionID(), it->second.panel, &at);
+        // hidden while its window waits at the edge
+        const bool seen = m_screens.empty() || std::ranges::any_of(m_screens, [&](CGRect s) { const CGRect in = CGRectIntersection(s, r); return !CGRectIsNull(in) && in.size.width > 2 && in.size.height > 2; });
+        const auto was = m_showing.find(it->second.panel);
+        if (was != m_showing.end() && was->second == seen) return;
+        if (SLSSetWindowAlpha(SLSMainConnectionID(), it->second.panel, seen ? 1 : 0) == kCGErrorSuccess) m_showing[it->second.panel] = seen;
     }
 
   private:
@@ -98,16 +106,13 @@ class Follower {
     int                      m_conn = 0;
     std::mutex               m_mutex;
     std::map<uint32_t, Tail> m_tails;
+    std::map<uint32_t, bool> m_showing; // by panel
+    std::vector<CGRect>      m_screens;
 };
 
+void Borders::landed(WindowID id) { if (Follower::get().works()) Follower::get().follow(id); }
+
 void Borders::place(Line& l) { // no implicit animations
-    bool seen = NSScreen.screens.count == 0; // not while it waits at the edge
-    const double height = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0;
-    for (NSScreen* n in NSScreen.screens) {
-        const NSRect f = n.frame, in = NSIntersectionRect(f, NSMakeRect(l.window.origin.x, height - CGRectGetMaxY(l.window), l.window.size.width, l.window.size.height));
-        seen |= in.size.width > 2 && in.size.height > 2;
-    }
-    if (l.panel.alphaValue != (seen ? 1 : 0)) l.panel.alphaValue = seen ? 1 : 0;
     const double s = l.want.size;
     const CGRect outer = CGRectMake(l.window.origin.x - s, l.window.origin.y - s, l.window.size.width + 2 * s, l.window.size.height + 2 * s);
     const double top = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0;
@@ -132,7 +137,14 @@ void Borders::place(Line& l) { // no implicit animations
     Follower::get().follow(l.want.id); // appkit may have an old position
 }
 
+static void readScreens() {
+    std::vector<CGRect> screens;
+    for (NSScreen* s in NSScreen.screens) screens.push_back(CGRectMake(s.frame.origin.x, NSScreen.screens[0].frame.size.height - NSMaxY(s.frame), s.frame.size.width, s.frame.size.height));
+    Follower::get().screens(std::move(screens));
+}
+
 void Borders::watch() {
+    readScreens();
     if (!Follower::get().resized) Follower::get().resized = [this](uint32_t id) { this->resized(id); };
     std::map<uint32_t, Follower::Tail> tails;
     for (auto& [id, l] : m_lines) if (!l->want.outOfSight) tails[id] = {(uint32_t)l->panel.windowNumber, l->want.size};
@@ -156,6 +168,7 @@ void Borders::show(const std::vector<Border>& borders, const AnimationSpec& spec
             l->panel.opaque             = NO;
             l->panel.backgroundColor    = NSColor.clearColor;
             l->panel.hasShadow          = NO;
+            l->panel.alphaValue         = 0; // until we know that its window is on screen
             l->panel.ignoresMouseEvents = YES;
             l->panel.animationBehavior  = NSWindowAnimationBehaviorNone;
             l->panel.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorFullScreenNone;
@@ -188,7 +201,7 @@ void Borders::show(const std::vector<Border>& borders, const AnimationSpec& spec
             [CATransaction commit];
         }
         if (fresh || resize) place(*l);
-        if (fresh || back || (recolor && !b.outOfSight)) [l->panel orderWindow:NSWindowBelow relativeTo:(NSInteger)b.id];
+        if (fresh || back) [l->panel orderWindow:NSWindowBelow relativeTo:(NSInteger)b.id];
     }
     m_lines = std::move(keep);
     watch();
@@ -212,20 +225,31 @@ bool Borders::step(const std::set<WindowID>* only) {
     if (!steady || !moved.empty()) m_moved = now;
     for (auto* l : moved) place(*l);
     const bool rest = now - m_moved >= 0.6;
-    if (rest || now - m_ordered > 0.12) { m_ordered = now; order(rest); }
+    if (rest || now - m_ordered > 0.06) { m_ordered = now; order(rest); }
     if (rest) for (auto& [id, l] : m_lines) { // let appkit catch up
         if (l->want.outOfSight) continue;
         const double top = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0, s = l->want.size;
         [l->panel setFrameOrigin:NSMakePoint(l->window.origin.x - s, top - CGRectGetMaxY(l->window) - s)];
+        if (const double a = Follower::get().showing((uint32_t)l->panel.windowNumber) ? 1 : 0; l->panel.alphaValue != a) l->panel.alphaValue = a;
     }
     return !rest;
 }
 
 // restack after windows were raised
+// only the ones that need it since every restack can flicker
 void Borders::order(bool radii) {
+    std::map<uint32_t, uint32_t> below; // what is right behind each window
+    if (CFArrayRef all = CGWindowListCreate(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)) {
+        for (CFIndex i = 0; i + 1 < CFArrayGetCount(all); ++i)
+            below[(uint32_t)(uintptr_t)CFArrayGetValueAtIndex(all, i)] = (uint32_t)(uintptr_t)CFArrayGetValueAtIndex(all, i + 1);
+        CFRelease(all);
+    }
     for (auto& [id, l] : m_lines) {
         if (l->want.outOfSight || !l->panel.onActiveSpace) continue;
         if (const double q = radii ? cornerRadius(id) : l->radius; q != l->radius) { l->radius = q; place(*l); }
+        const auto panel = (uint32_t)l->panel.windowNumber;
+        if (const auto it = below.find(id); it != below.end() && it->second == panel) continue;
+        if (!Follower::get().showing(panel)) continue; // nothing to see
         [l->panel orderWindow:NSWindowBelow relativeTo:(NSInteger)id];
     }
 }
@@ -250,6 +274,7 @@ void Borders::stepped() {
 }
 
 void Borders::poke() {
+    if (!m_ticking) readScreens(); // displays come and go
     m_moved = CACurrentMediaTime();
     if (m_ticking || m_lines.empty()) return;
     m_ticking = true;

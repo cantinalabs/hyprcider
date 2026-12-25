@@ -27,6 +27,9 @@ struct Window {
     Box         arriving;        // offset while its workspace slides in
     Box         floatBox;        // last floating geometry
     double      minW = 0, minH = 0; // smallest size the app took or 0
+    double      mostW = 0, mostH = 0;     // biggest size the app took or 0
+    double      mostWAt = 0, mostHAt = 0; // the other side of its room back then
+    Box         room;            // what the layout had for it
     bool        hasFloatBox = false;
     bool        isNew = true;    // not laid out yet
     uint64_t    focusSerial = 0; // higher is more recent

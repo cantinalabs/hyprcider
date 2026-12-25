@@ -72,7 +72,7 @@ class MacBackend final : public IBackend {
     void tapRestarted();
     void watchApp(pid_t pid);
     void unwatchApp(pid_t pid);
-    void appActivated(pid_t pid);
+    bool appActivated(pid_t pid); // true if we asked for it
     void refreshMonitors();
     void onGesture(CGEventRef ev);
     CFMachPortRef tap = nullptr, gestureTap = nullptr;
@@ -101,6 +101,7 @@ class MacBackend final : public IBackend {
     Box      axFrame(AXUIElementRef win) { return AXMover::read(win); }
     AXUIElementRef appFor(pid_t pid) { auto it = m_apps.find(pid); return it == m_apps.end() ? nullptr : it->second; }
     const Monitor* monitorAt(const Box& b);
+    const Monitor* monitorOf(const FrameChange& c); // its place on a strip may be past the edge
     bool     throughDock(); // use the dock payload
     void     settled(WindowID id, const Box& asked, const Box& got, bool refused);
     void     startEventTap();
@@ -157,6 +158,8 @@ class MacBackend final : public IBackend {
     std::map<WindowID, int>           m_moveSerial;
     // focus waits on the app so keep it off the main thread
     dispatch_queue_t                  m_axQueue = dispatch_queue_create("hyprcider.focus", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    std::map<WindowID, CFAbsoluteTime> m_focusAsked; // lately
+    WindowID                          m_focusLast = 0;
     std::shared_ptr<std::atomic<uint64_t>> m_focusSerial = std::make_shared<std::atomic<uint64_t>>(0);
     std::string                       m_methodOverride;
     std::map<uint16_t, std::string>   m_layoutKeys; // keys that differ from a us layout

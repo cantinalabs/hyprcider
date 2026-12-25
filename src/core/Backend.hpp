@@ -14,6 +14,9 @@ namespace hm {
 struct Monitor;
 struct Window;
 
+// terminals round to whole cells so less than this is not a limit
+constexpr double STAYS_SMALL = 40;
+
 // a program we started so we can match its window later
 struct Started {
     pid_t       pid = 0;

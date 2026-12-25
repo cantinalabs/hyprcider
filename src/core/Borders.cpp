@@ -126,7 +126,13 @@ void WindowManager::wallpaperChanged(int monitor, const std::vector<uint32_t>& p
     updateBorders();
 }
 
+// these draw a phone and not a window so a border floats around it
+static bool drawsDevice(const Window& w) {
+    return w.bundleID == "com.apple.iphonesimulator" || w.bundleID == "com.apple.ScreenContinuity" || w.bundleID == "com.google.android.emulator" || w.appName.starts_with("qemu-system-");
+}
+
 double WindowManager::borderSizeOf(const Window& w) const {
+    if (w.borderSize < 0 && drawsDevice(w)) return 0; // a rule can still give it one
     const auto rule = ruleFor(w.workspace).border;
     return w.borderSize >= 0 ? w.borderSize : rule && !*rule ? 0 : borderOn(w.workspace);
 }

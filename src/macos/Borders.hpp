@@ -16,6 +16,7 @@ class Borders {
     void poke(); // follow the windows until they stop
     void stepped(); // same but from the mover thread
     void resized(WindowID id); // from any thread
+    static void landed(WindowID id); // same and right away
     std::vector<uint32_t> windowNumbers() const; // for tests
 
   private:

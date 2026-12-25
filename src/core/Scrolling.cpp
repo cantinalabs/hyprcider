@@ -90,6 +90,12 @@ class Scrolling final : public Layout {
     }
 
     void arrange(WindowManager& wm, int ws, const Box& area) override {
+        // a limit may only hold for the old row height
+        for (int i = 0; i < 2 && !place(wm, ws); ++i) {}
+    }
+
+    // false if a column got another length on the way
+    bool place(WindowManager& wm, int ws) {
         Tape& t = m_tapes[ws];
         for (auto& c : t.cols)
             for (size_t i = c.ids.size(); i-- > 0;) {
@@ -123,10 +129,11 @@ class Scrolling final : public Layout {
                 const bool first = i == 0, last = i + 1 == col.ids.size();
                 m_boxes[col.ids[i]] = b;
                 Window& w = *wm.window(col.ids[i]);
-                w.target = wm.inView(b.inset((v.horizontal && first ? 0 : gap[0]) + border, (!v.horizontal && last ? 0 : gap[1]) + border,
-                                             (v.horizontal && last ? 0 : gap[2]) + border, (!v.horizontal && first ? 0 : gap[3]) + border).round(), w);
+                w.target = wm.inView(wm.fitMost(b.inset((v.horizontal && first ? 0 : gap[0]) + border, (!v.horizontal && last ? 0 : gap[1]) + border,
+                                                        (v.horizontal && last ? 0 : gap[2]) + border, (!v.horizontal && first ? 0 : gap[3]) + border), w).round(), w);
             }
         }
+        return std::abs(extent(wm, t, v) - total) < 1;
     }
 
     std::optional<Box> tile(WindowID id) override { auto it = m_boxes.find(id); return it == m_boxes.end() ? std::nullopt : std::optional(it->second); }
@@ -466,10 +473,22 @@ class Scrolling final : public Layout {
     }
     // its share or more if an app needs it
     static double length(WindowManager& wm, const Tape& t, const View& v, long c) {
-        if (t.cols.size() == 1 && wm.config().getInt("scrolling:fullscreen_on_one_column")) return v.along;
-        double least = 0;
-        for (WindowID id : t.cols[(size_t)c].ids) { auto [w, h] = wm.minTile(id, {}); least = std::max(least, v.horizontal ? w : h); }
-        return std::max(v.along * t.cols[(size_t)c].width, std::min(least, v.along));
+        const bool alone = t.cols.size() == 1 && wm.config().getInt("scrolling:fullscreen_on_one_column");
+        double least = 0, most = 0;
+        bool   limited = true; // only if no window in it can fill more
+        for (WindowID id : t.cols[(size_t)c].ids) {
+            const auto [w, h] = wm.minTile(id, {});
+            least = std::max(least, v.horizontal ? w : h);
+            const auto* win = wm.window(id);
+            if (!win) continue;
+            const auto [mw, mh] = wm.mostSize(*win);
+            const auto   gap = wm.gapsIn(win->workspace);
+            const double top = v.horizontal ? mw : mh;
+            limited &= top > 0;
+            most = std::max(most, top + (v.horizontal ? gap[1] + gap[3] : gap[0] + gap[2]) + 2 * wm.borderOn(win->workspace));
+        }
+        const double len = alone ? v.along : std::max(v.along * t.cols[(size_t)c].width, std::min(least, v.along));
+        return limited && most > 0 ? std::min(len, std::max(most, std::min(least, v.along))) : len;
     }
     static double startOf(WindowManager& wm, const Tape& t, const View& v, long c) {
         double at = 0;
@@ -484,7 +503,7 @@ class Scrolling final : public Layout {
     static void center(WindowManager& wm, Tape& t, const View& v, long c) { t.scrollTo(startOf(wm, t, v, c) - (v.along - length(wm, t, v, c)) / 2); }
     static void fit(WindowManager& wm, Tape& t, const View& v, long c) {
         const double from = startOf(wm, t, v, c), len = length(wm, t, v, c);
-        t.scrollTo(std::clamp(t.offset, from + len - v.along, from));
+        t.scrollTo(std::min(std::clamp(t.offset, from + len - v.along, from), std::max(0.0, extent(wm, t, v) - v.along))); // nothing past the end
     }
     static void centerOrFit(WindowManager& wm, Tape& t, const View& v, long c) { fitMethod(wm) ? fit(wm, t, v, c) : center(wm, t, v, c); }
     static long atCenter(WindowManager& wm, const Tape& t, const View& v) {

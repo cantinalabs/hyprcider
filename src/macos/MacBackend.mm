@@ -74,8 +74,10 @@ static CGEventRef tapCallback(CGEventTapProxy, CGEventType type, CGEventRef ev, 
 // setup
 MacBackend::MacBackend(Config& cfg)
     : m_cfg(cfg), m_mover([this](WindowID id, const Box& asked, const Box& got, bool refused) { settled(id, asked, got, refused); },
-                              [this](WindowID id, double w, double h) { if (m_wm && !m_parked.contains(id)) m_wm->windowRefused(id, w, h); }), m_anim(m_sa, [this](WindowID id, const Box& b) { setFrame(id, b); }) {
+                              [this](WindowID id, double w, double h) { if (m_wm && !m_parked.contains(id)) m_wm->windowRefused(id, w, h); },
+                              [this](WindowID id, const Box& asked, const Box& got, bool fixed) { if (m_wm && !m_parked.contains(id)) m_wm->windowLimited(id, asked, got, fixed); }), m_anim(m_sa, [this](WindowID id, const Box& b) { setFrame(id, b); }) {
     m_mover.stepped = [this] { m_borders.stepped(); };
+    m_mover.landed  = [](WindowID id) { Borders::landed(id); };
     g_backend = this;
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0);
 }
@@ -580,23 +582,29 @@ WindowID MacBackend::idFor(AXUIElementRef el) {
     return 0;
 }
 
-void MacBackend::appActivated(pid_t pid) {
+bool MacBackend::appActivated(pid_t pid) {
     auto it = m_apps.find(pid);
-    if (it == m_apps.end()) { watchApp(pid); it = m_apps.find(pid); if (it == m_apps.end()) return; }
+    if (it == m_apps.end()) { watchApp(pid); it = m_apps.find(pid); if (it == m_apps.end()) return false; }
     AXUIElementRef win = nullptr;
     if (AXUIElementCopyAttributeValue(it->second, kAXFocusedWindowAttribute, (CFTypeRef*)&win) == kAXErrorSuccess && win) {
         WindowID id = idFor(win);
         if (!id) { trackWindow(win, pid); id = idFor(win); }
         CFRelease(win);
+        // passing windows quickly gets old answers late and following them would scroll back
+        const auto asked = m_focusAsked.find(id);
+        const bool ours  = asked != m_focusAsked.end() && CFAbsoluteTimeGetCurrent() - asked->second < 0.7;
+        if (ours && id != m_focusLast) return true;
         if (id && m_wm) m_wm->windowFocused(id);
+        return ours;
     }
+    return false;
 }
 
 void MacBackend::onAXEvent(AXUIElementRef el, CFStringRef notif) {
     pid_t pid = 0;
     AXUIElementGetPid(el, &pid);
     if (CFEqual(notif, kAXWindowCreatedNotification)) { trackWindow(el, pid); return; }
-    if (CFEqual(notif, kAXFocusedWindowChangedNotification)) { reconcileSoon(); appActivated(pid); return; }
+    if (CFEqual(notif, kAXFocusedWindowChangedNotification)) { if (!appActivated(pid)) reconcileSoon(); return; }
     WindowID id = idFor(el);
     if (!id || !m_wm) return;
     if (CFEqual(notif, kAXUIElementDestroyedNotification) || CFEqual(notif, kAXWindowMiniaturizedNotification)) { untrack(id); return; }
@@ -670,6 +678,11 @@ const Monitor* MacBackend::monitorAt(const Box& b) {
     return &m_wm->monitors().front();
 }
 
+const Monitor* MacBackend::monitorOf(const FrameChange& c) {
+    if (c.strip && m_wm) for (auto& m : m_wm->monitors()) if (m.full == c.strip->screen) return &m;
+    return monitorAt(c.to);
+}
+
 void MacBackend::setFrame(WindowID id, const Box& b, bool interim) {
     auto it = m_windows.find(id);
     if (it == m_windows.end()) return;
@@ -702,7 +715,7 @@ void MacBackend::applyFrames(const std::vector<FrameChange>& changes, const Anim
         auto& t = m_windows[c.id];
         m_parked.erase(c.id);
         m_expected[c.id] = c.to;
-        auto* mon = monitorAt(c.to);
+        auto* mon = monitorOf(c);
         all.push_back({.id = c.id, .pid = t.pid, .win = t.ax, .from = c.from, .to = c.to, .bounds = mon ? mon->usable : Box{}, .hz = mon ? mon->refreshRate : 60, .strip = c.strip});
     }
     m_mover.start(all, spec);
@@ -746,7 +759,14 @@ void MacBackend::focusWindow(WindowID id) {
     const pid_t    pid = it->second.pid;
     auto           serial = m_focusSerial;
     const uint64_t mine = ++*serial;
-    dispatch_async(m_axQueue, ^{
+    // while a key is held only the window it ends on gets raised
+    const auto now = CFAbsoluteTimeGetCurrent();
+    const auto last = m_focusAsked.find(m_focusLast);
+    const bool passing = id != m_focusLast && last != m_focusAsked.end() && now - last->second < 0.15;
+    std::erase_if(m_focusAsked, [&](auto& a) { return now - a.second > 0.7; });
+    m_focusAsked[id] = now;
+    m_focusLast      = id;
+    dispatch_after(passing ? dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC) : DISPATCH_TIME_NOW, m_axQueue, ^{
         if (*serial == mine) { // focus already moved on
             AXUIElementSetAttributeValue(win, kAXMainAttribute, kCFBooleanTrue);
             AXUIElementPerformAction(win, kAXRaiseAction);
@@ -1020,6 +1040,7 @@ bool MacBackend::onMouse(CGEventType type, CGEventRef ev) {
     if (type == kCGEventLeftMouseUp) { m_leftHeld = false; titleRelease(p); }
     if (type == kCGEventLeftMouseDown) {
         m_leftHeld = true;
+        m_focusAsked.clear(); // from here on the mouse decides
         m_title    = {};
         if (!ours && m_cfg.getInt("hyprcider:title_bar_stacking")) {
             m_title = {.id = windowAt(p.x, p.y).value_or(0), .down = p};

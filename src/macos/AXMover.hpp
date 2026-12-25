@@ -1,4 +1,5 @@
 #pragma once
+#include "common/Curve.hpp"
 #include "core/Backend.hpp"
 #import <ApplicationServices/ApplicationServices.h>
 #include <functional>
@@ -20,7 +21,10 @@ class AXMover {
     using Settled = std::function<void(WindowID, const Box& asked, const Box& got, bool refused)>;
     // smallest size it can shrink to or 0
     using Refused = std::function<void(WindowID, double minW, double minH)>;
-    AXMover(Settled s, Refused r) : m_settled(std::move(s)), m_refused(std::move(r)) {}
+    // it stays smaller than asked even after a few tries
+    // fixed means nobody can resize it
+    using Limited = std::function<void(WindowID, const Box& asked, const Box& got, bool fixed)>;
+    AXMover(Settled s, Refused r, Limited l) : m_settled(std::move(s)), m_refused(std::move(r)), m_limited(std::move(l)) {}
 
     struct Target {
         WindowID           id  = 0;
@@ -44,6 +48,7 @@ class AXMover {
     // run f between resizes
     static bool whileSteady(const std::function<void()>& f);
     std::function<void()> stepped; // can be called from any thread
+    std::function<void(WindowID)> landed; // same but while the screen is held so its border shows with it
     std::string statsJson();
 
     static Box  read(AXUIElementRef win);
@@ -58,7 +63,9 @@ class AXMover {
         uint64_t           start = 0, gen = 0;
         std::optional<Box> park;
         std::optional<Strip> strip;              // from and to are places on it
+        Glide              gx, gy;               // what is left of the last move
         Box                rest;                 // where it ends up on screen
+        Box                along(double ms) const; // place on the strip after that long
         Box                tried, took;          // last size we checked and what we got
         bool               refused = false;
         bool               active = false, report = true;
@@ -88,6 +95,7 @@ class AXMover {
 
     Settled                                 m_settled;
     Refused                                 m_refused;
+    Limited                                 m_limited;
     std::mutex                              m_mutex;
     std::map<pid_t, std::shared_ptr<Worker>> m_workers;
     std::map<WindowID, pid_t>               m_owner;

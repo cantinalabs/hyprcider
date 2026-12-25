@@ -774,6 +774,10 @@ Hyprcider never changes SIP, and turning SIP off lowers your Mac's protection. S
 - **Nothing tiles, or keys do nothing.** Check Accessibility. If Hyprcider is on in the list but was updated since, remove it and allow it again.
   Password fields and some password managers block shortcuts while they are active; that is macOS's secure input.
 - **Start with Settings > Problems.** It lists mistakes in the config and whatever else gets in the way, with a button to fix each one.
+- **A window is narrower than its column.** Some apps, like System Settings and the iOS Simulator, only grow so far. Hyprcider notices after the
+  first try: the column shrinks to fit, and in the other layouts the window is centred in its tile.
+- **A simulator has no border.** The iOS Simulator, iPhone Mirroring and the Android emulator draw their own device frame. A `border_size` window
+  rule gives them one anyway.
 - **A window won't tile.** Dialogs, palettes and windows that can't be resized float, as on Linux. `hyprctl clients` shows what Hyprcider sees.
 - **Windows keep jumping.** Turn off Stage Manager and *Drag windows to screen edges to tile*, and quit other window managers.
 - **A window is out of reach.** Quit Hyprcider from its menu or with Ctrl-C: every window comes back on screen. If Hyprcider crashes,

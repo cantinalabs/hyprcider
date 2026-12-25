@@ -1,6 +1,5 @@
 #include "AXMover.hpp"
 #include "SkyLight.h"
-#include "common/Curve.hpp"
 #import <Foundation/Foundation.h>
 #include <algorithm>
 #include <chrono>
@@ -174,6 +173,10 @@ static Box keepInside(Box b, const Box& from, const Box& to, const Box& area) {
     return b;
 }
 
+// pixels per frame where a gap between columns starts to show
+// holding the screen for less than this or right from the start loses frames
+static constexpr double SLOW = 6;
+
 // this makes apps animate resizes so turn it off like yabai does
 static bool enhancedOff(AXUIElementRef app) {
     CFTypeRef v = nullptr;
@@ -234,6 +237,12 @@ void AXMover::start(const std::vector<Target>& all, const AnimationSpec& spec) {
     for (auto& t : all) startOne(t, spec, at);
 }
 
+Box AXMover::Item::along(double ms) const {
+    Box b = lerp(from, to, durationMs > 0 ? sampleCurve(samples, ms / durationMs) : 1);
+    b.x += gx.at(ms); b.y += gy.at(ms);
+    return b;
+}
+
 void AXMover::startOne(const Target& t, const AnimationSpec& spec, uint64_t start) {
     auto  w  = worker(t.pid);
     auto& it = w->items[t.id];
@@ -244,9 +253,18 @@ void AXMover::startOne(const Target& t, const AnimationSpec& spec, uint64_t star
         // a place on the strip that carries on from where it is now
         const Box& from = t.strip->from.empty() ? t.strip->to : t.strip->from;
         const bool carryOn = it.active && from.near(it.to, 2);
-        const double at = it.durationMs > 0 && start > it.start ? msBetween(it.start, start) / it.durationMs : 0;
-        if (carryOn) it.from = it.strip ? lerp(it.from, it.to, sampleCurve(it.samples, at)) : it.now;
-        else it.from = from;
+        constexpr double SOON = 4; // ms to measure speed over
+        const double at = start > it.start ? msBetween(it.start, start) : 0;
+        double vx = 0, vy = 0;
+        if (carryOn && it.strip) {
+            const Box now = it.along(at), before = it.along(std::max(0.0, at - SOON));
+            if (at >= SOON && it.durationMs > 0) { vx = (now.x - before.x) / SOON; vy = (now.y - before.y) / SOON; }
+            it.from = now;
+        } else it.from = carryOn ? it.now : from;
+        const double begins = animated ? sampleCurve(spec.samples, SOON / spec.durationMs) / SOON : 0;
+        const double dx = t.strip->to.x - it.from.x, dy = t.strip->to.y - it.from.y;
+        it.gx = animated ? Glide::from(vx, dx * begins, dx, spec.durationMs) : Glide{};
+        it.gy = animated ? Glide::from(vy, dy * begins, dy, spec.durationMs) : Glide{};
         it.hasSent = it.hasSent && it.active;
         it.to = t.strip->to; it.now = it.from; it.rest = t.to;
         it.strip = t.strip; it.start = start;
@@ -342,7 +360,7 @@ void AXMover::run(std::shared_ptr<Worker> w) {
                 Step s{.id = id, .gen = it.gen, .win = (AXUIElementRef)CFRetain(it.win), .old = it.sent, .bounds = it.bounds, .asked = it.asked, .gave = it.gave, .final = t >= 1, .known = it.hasSent, .report = it.report, .park = it.park};
                 if (it.strip) {
                     s.strip = true;
-                    it.now = lerp(it.from, it.to, sampleCurve(it.samples, t));
+                    it.now = it.along(next > it.start ? msBetween(it.start, next) : 0);
                     s.box  = (s.final ? it.rest : it.strip->at(it.now)).round();
                 } else s.box = (s.final ? it.to : keepInside(lerp(it.from, it.to, sampleCurve(it.samples, t)), it.from, it.to, it.bounds)).round();
                 s.box.w = std::max(1.0, s.box.w);
@@ -370,6 +388,19 @@ void AXMover::run(std::shared_ptr<Worker> w) {
             // we already know what the app does with this size
             if (sameSize(s.asked, s.box, 0.5) && sameSize(s.gave, s.old, 0.5)) { s.old.w = s.box.w; s.old.h = s.box.h; }
         }
+        // columns never cross and take their borders along
+        // so the screen waits from the first one that lands to the last
+        std::vector<const Step*> flying; // slow ones may land whenever
+        auto catchLanded = [&] {
+            std::vector<WindowID> in;
+            std::erase_if(flying, [&](auto* s) {
+                const bool there = std::abs(shown(s->id).x - s->box.x) <= 1;
+                if (there) in.push_back(s->id);
+                return there;
+            });
+            if (!in.empty()) Frames::landed(round);
+            if (landed) for (WindowID id : in) landed(id);
+        };
         const bool resizing = std::ranges::any_of(steps, [](auto& s) { return !s.park && !sameSize(s.old, s.box, 0.5); });
         {
             // apps show a move and a resize together anyway and holding here loses most frames
@@ -379,6 +410,8 @@ void AXMover::run(std::shared_ptr<Worker> w) {
                 // keep the size when parking or sliding out
                 if (s.park) { setPos(s.win, s.final ? *s.park : s.box); continue; }
                 stepFrom(s.win, s.old, s.box, s.bounds, s.final);
+                if (s.strip && std::abs(s.old.x - s.box.x) > SLOW) flying.push_back(&s);
+                if (!flying.empty()) catchLanded(); // some do while we ask the next one
                 if (!s.final || sameSize(s.old, s.box, 0.5)) continue;
                 // too big so keep it on screen
                 const Box got = read(s.win);
@@ -388,11 +421,9 @@ void AXMover::run(std::shared_ptr<Worker> w) {
         }
         const uint64_t since = mach_absolute_time();
         if (!strip) Frames::leave(w.get(), round, 1000 / hz);
-        else { // columns never cross so wait until they are all there
-            std::vector<const Step*> flying; // slow ones may land whenever
-            for (auto& s : steps) if (s.strip && std::abs(s.old.x - s.box.x) > 6) flying.push_back(&s);
+        else {
             while (!flying.empty() && msBetween(since, mach_absolute_time()) < 24) {
-                if (std::erase_if(flying, [](auto* s) { return std::abs(shown(s->id).x - s->box.x) <= 1; })) Frames::landed(round);
+                catchLanded();
                 if (!flying.empty()) usleep(200);
             }
             Frames::leave(w.get(), round, 32);
@@ -501,11 +532,17 @@ AXMover::Plan AXMover::plan(WindowID id, AXUIElementRef win, const Item& it) {
     return p;
 }
 
+static bool fixedSize(AXUIElementRef win) {
+    Boolean can = true;
+    return AXUIElementIsAttributeSettable(win, kAXSizeAttribute, &can) == kAXErrorSuccess && !can;
+}
+
 // some apps resize late so check a few times
 void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIElementRef win, Box asked, Box bounds, int attempt) {
     static constexpr int WAIT_MS[] = {40, 100, 200};
     Box got = read(win);
     if (got.empty()) return; // closed
+    auto small = [&] { return got.w < asked.w - STAYS_SMALL || got.h < asked.h - STAYS_SMALL; };
     bool there = got.near(asked, 2), refused = false, late = false;
     if (!there && std::abs(got.x - asked.x) <= 2 && std::abs(got.y - asked.y) <= 2) { // the same answer as last time
         std::lock_guard lock(m_mutex);
@@ -518,9 +555,9 @@ void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIEl
         std::lock_guard lock(m_mutex);
         if (auto it = w->items.find(id); it != w->items.end()) it->second.late = true;
     }
-    if (!there && attempt < 3) {
+    auto again = [=, this](int ms) { // copies since it runs later
         CFRetain(win);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, WAIT_MS[attempt] * NSEC_PER_MSEC), w->queue, ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), w->queue, ^{
             bool current;
             {
                 std::lock_guard lock(m_mutex);
@@ -530,10 +567,16 @@ void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIEl
             if (current) check(w, id, gen, win, asked, bounds, attempt + 1);
             CFRelease(win);
         });
-        return;
+    };
+    const bool fixed = !sameSize(got, asked, 2) && fixedSize(win);
+    if (fixed) refused = got.w > asked.w + 2 || got.h > asked.h + 2; // asking again changes nothing
+    else if (!there && attempt < 3) return again(WAIT_MS[attempt]);
+    else if (!there && attempt > 3) { // it can be too big one way and too small the other
+        std::lock_guard lock(m_mutex);
+        if (auto it = w->items.find(id); it != w->items.end()) refused = it->second.refused;
     }
-    if (!there) {
-        HoldScreen hold;
+    if (!fixed && !there && attempt == 3) {
+        std::optional<HoldScreen> hold(std::in_place);
         // try again from a safe spot but leave it alone if it belongs past the edge
         if ((inside(asked, bounds) && !inside(got, bounds)) || std::abs(got.w - asked.w) > 80 || std::abs(got.h - asked.h) > 80) { stepSafely(win, asked, bounds); got = read(win); }
         else if (!sameSize(got, asked, 2)) { setSize(win, asked); got = read(win); }
@@ -542,7 +585,13 @@ void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIEl
             else { const auto [mw, mh] = atMinimum(win, got, asked, got, true); refused = mw || mh; got = read(win); }
         }
         if (inside(asked, bounds) && !inside(got, bounds)) { got = fitted(got, bounds); setPos(win, got); }
+        hold.reset();
+        if (small()) { // it may just be slow so look once more
+            { std::lock_guard lock(m_mutex); if (auto it = w->items.find(id); it != w->items.end()) it->second.refused = refused; }
+            return again(150);
+        }
     }
+    const bool limited = small() || (fixed && (got.w < asked.w - 2 || got.h < asked.h - 2)), sure = !small() || inside(asked, bounds);
     dispatch_async(dispatch_get_main_queue(), ^{
         bool current;
         {
@@ -550,8 +599,9 @@ void AXMover::check(std::shared_ptr<Worker> w, WindowID id, uint64_t gen, AXUIEl
             auto it = w->items.find(id);
             current = it != w->items.end() && it->second.gen == gen;
         }
-        { std::lock_guard lock(m_mutex); if (auto it = w->items.find(id); it != w->items.end()) { it->second.asked = it->second.tried = asked; it->second.gave = it->second.took = got; it->second.refused = refused; } }
+        { std::lock_guard lock(m_mutex); if (auto it = w->items.find(id); it != w->items.end()) { it->second.asked = asked; it->second.gave = got; it->second.tried = sure ? asked : Box{}; it->second.took = got; it->second.refused = refused; } }
         if (current && m_settled) m_settled(id, asked, got, refused);
+        if (current && limited && m_limited) m_limited(id, asked, got, fixed);
     });
 }
 

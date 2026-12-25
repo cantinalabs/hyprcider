@@ -2099,6 +2099,64 @@ static void testStrip() {
     }
 }
 
+// apps that stay smaller than their tile
+static void testLimits() {
+    Rig r("general:layout = scrolling\nscrolling:column_width = 0.6\nscrolling:focus_fit_method = 1\n");
+    auto limit = [&](Rig& on, WindowID id, double w, double h) { const Box t = on.w(id).target; on.wm.windowLimited(id, t, Box{t.x, t.y, std::min(t.w, w), std::min(t.h, h)}); };
+    r.open(1);
+    limit(r, 1, 300, 900);
+    CHECK(at(r.w(1), 350, 0, 300, 800)); // alone in the middle
+    r.open(2);
+    CHECK(at(r.w(1), 50, 0, 300, 800) && at(r.w(2), 350, 0, 600, 800)); // right next to it
+    r.open(3);
+    limit(r, 3, 300, 900);
+    CHECK(at(r.w(3), 700, 0, 300, 800) && at(r.w(2), 100, 0, 600, 800)); // no gap past the end
+    r.wm.windowLimited(2, Box{0, 0, 5, 5}, Box{0, 0, 100, 100}); // an old answer
+    r.wm.windowLimited(2, r.w(2).target, Box{100, 0, 580, 780});  // only rounding
+    CHECK(r.w(2).target.w == 600);
+    // another row height means another size
+    r.d("focuswindow", "address:0x3");
+    r.d("layoutmsg", "consume_or_expel prev");
+    CHECK(r.w(3).target.w == 600 && r.w(3).target.h == 400);
+    limit(r, 3, 150, 900);
+    CHECK(r.w(3).target.w == 150 && std::abs(r.w(3).target.cx() - r.w(2).target.cx()) < 2 && r.w(2).target.w == 600);
+    // it got bigger by itself
+    r.d("focuswindow", "address:0x1");
+    const Box b = r.w(1).target;
+    r.wm.windowFrameChanged(1, Box{b.x, b.y, 500, 300}, true);
+    CHECK(r.w(1).target.w == 600);
+    // a simulator is too tall and too narrow and may hang off the edge
+    Rig s("general:layout = scrolling\nscrolling:column_width = 0.6\n");
+    for (WindowID id : {1, 2, 3}) s.open(id);
+    s.d("focuswindow", "address:0x1");
+    CHECK(s.w(2).target.right() > 1000);
+    const Box t = s.w(2).target, real{t.x, t.y, 260, 811};
+    s.wm.windowSettled(2, Box{t.x, t.y, 260, 811});
+    s.wm.windowLimited(2, s.w(2).target, real, true);
+    CHECK(s.w(2).target.w == 260 && s.w(2).target.x == s.w(1).target.right());
+    s.wm.windowSettled(2, real);
+    CHECK(s.w(2).target.w == 260);
+    s.d("focuswindow", "address:0x3");
+    CHECK(std::abs(s.w(3).target.x - s.w(2).target.right()) < 2);
+    Rig d("");
+    d.open(1); d.open(2);
+    limit(d, 1, 300, 400);
+    CHECK(at(d.w(1), 100, 200, 300, 400) && at(d.w(2), 500, 0, 500, 800));
+}
+
+// a new target halfway keeps the speed
+static void testGlide() {
+    const Glide g = Glide::from(4, 0.1, 800, 600);
+    NEAR(g.at(0), 0);
+    CHECK(std::abs(g.at(1) - 3.9) < 0.1 && g.at(g.ms) == 0 && g.ms <= 240);
+    double most = 0;
+    for (double t = 0; t < 600; ++t) most = std::max(most, g.at(t));
+    CHECK(most <= 401);
+    CHECK(Glide::from(1, 5, 800, 600).at(50) == 0);   // already faster
+    CHECK(Glide::from(-3, 5, 800, 600).at(20) < 0);   // turns around smoothly
+    CHECK(Glide::from(0, 0.1, 800, 600).at(20) == 0); // from rest
+}
+
 static void testMonocle() {
     Rig r("general:layout = monocle\nworkspace = w[tv1], gapsout:20\n");
     r.open(1); r.open(2); r.open(3);
@@ -2201,6 +2259,10 @@ static void testBorders() {
     r.d("workspace", "1");
     r.wm.windowClosed(2);
     CHECK(!line(2) && line(4));
+    r.open(6, "com.apple.iphonesimulator");
+    CHECK(!line(6) && line(4)); // draws its own frame
+    r.d("setprop", "address:0x6 border_size 2");
+    CHECK(line(6));
     r.c.keyword("hyprcider:borders", "0");
     r.wm.retileAll();
     CHECK(r.be.borders.empty());
@@ -2659,6 +2721,8 @@ int main(int argc, char** argv) {
     testExec();
     testScrolling();
     testStrip();
+    testLimits();
+    testGlide();
     testLoop();
     testMonocle();
     testLayoutMessages();

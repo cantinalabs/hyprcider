@@ -54,7 +54,7 @@ void WindowManager::focusMonitor(Monitor& m) {
 void WindowManager::setFloating(Window& w, bool want) {
     if (w.behind) setFront(w);
     if (want == w.floating) return;
-    w.minW = w.minH = 0;
+    w.minW = w.minH = w.mostW = w.mostH = 0;
     if (want) {
         layoutFor(w.workspace)->remove(*this, w);
         w.floating = true;

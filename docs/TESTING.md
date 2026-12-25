@@ -28,6 +28,8 @@ Otherwise run `./build/hyprcider` and go through:
   between both layouts, and the splits you made are back each time.
 - With the scrolling layout and six windows, hold down the key that moves the focus sideways: the columns slide as one strip,
   without crossing each other or popping up.
+- In the scrolling layout, open System Settings and a simulator between other windows: their columns shrink to fit within a second, and the
+  simulator has no border. Turn the simulator with Cmd + Right Arrow: its column follows.
 - Drag a window by its title bar and drop it on the middle of another: tabs appear.
 - While dragging, a frame shows the tile the window will land in, and it lands there.
 - Menu bar icon: it shows the workspace number, and the menu lists the workspaces with their apps. *For …* > *Never Tile* lets go of the

@@ -221,6 +221,20 @@ std::pair<double, double> WindowManager::minTile(WindowID id, Edges e) {
     return {minW > 0 ? minW + v : 0, minH > 0 ? minH + h + (w->group ? barHeight() : 0) : 0};
 }
 
+std::pair<double, double> WindowManager::mostSize(const Window& w) const {
+    if (w.group || w.floating) return {0, 0};
+    return {std::abs(w.room.h - w.mostWAt) <= 2 ? w.mostW : 0, std::abs(w.room.w - w.mostHAt) <= 2 ? w.mostH : 0};
+}
+
+Box WindowManager::fitMost(const Box& room, Window& w) {
+    w.room = room;
+    const auto [mw, mh] = mostSize(w);
+    Box b = room;
+    if (mw > 0 && mw < b.w) { b.x += (b.w - mw) / 2; b.w = mw; }
+    if (mh > 0 && mh < b.h) { b.y += (b.h - mh) / 2; b.h = mh; }
+    return b;
+}
+
 std::vector<double> shareOut(double total, const std::vector<double>& weights, const std::vector<double>& mins) {
     const size_t n = weights.size();
     double sumMin = 0;
@@ -412,7 +426,10 @@ void WindowManager::arrange(int ws, bool animate, const char* moveAnim) {
             }
     if (!m_paused) for (auto& [id, g] : m_groups)
         if (auto* f = window(g.front); f && f->workspace == ws && !f->floating && (!f->away || (!f->strip.empty() && f->target.y < m.full.bottom() - 2))) { f->target.y += barHeight(); f->target.h = std::max(40.0, f->target.h - barHeight()); }
-    if (!layout->fitsMinimums() && !m_paused) growToMinimum(ws, m);
+    if (!layout->fitsMinimums() && !m_paused) {
+        growToMinimum(ws, m);
+        for (auto* w : tiledOn(ws)) w->target = fitMost(w->target, *w).round();
+    }
     for (auto& [id, w] : m_windows) {
         if (w.workspace != ws || !w.floating || w.behind) continue;
         if (!w.hasFloatBox) {
@@ -712,6 +729,8 @@ void WindowManager::windowFrameChanged(WindowID id, const Box& b, bool byUser) {
         // snap tiled windows back
         if (b.w < w->minW - 2) w->minW = 0;
         if (b.h < w->minH - 2) w->minH = 0;
+        if (b.w > w->mostW + 2) w->mostW = 0; // turned or got another size
+        if (b.h > w->mostH + 2) w->mostH = 0;
         w->frame = b;
         arrange(w->workspace);
     }
@@ -746,6 +765,25 @@ void WindowManager::windowSettled(WindowID id, const Box& got) {
     if (!learned) return;
     log(LogLevel::Info, "{} won't go below {:.0f}x{:.0f}; making room", w->cls, w->minW, w->minH);
     w->frame = got;
+    arrange(w->workspace);
+}
+
+// like a simulator or the system settings
+void WindowManager::windowLimited(WindowID id, const Box& asked, const Box& got, bool fixed) {
+    auto* w = window(id);
+    if (!w || got.w < 60 || got.h < 60 || w->floating || w->fullscreen || w->group || (w->away && !fixed) || m_paused || m_drag.id || !laidOut(w->workspace)) return;
+    if (!asked.near(w->target, 2)) return; // already wants something else
+    const Box& u = monitorFor(w->workspace).usable; // macos ignores resizes past the edge
+    if (!fixed && (asked.x < u.x - 1 || asked.y < u.y - 1 || asked.right() > u.right() + 1 || asked.bottom() > u.bottom() + 1)) return;
+    const double least = fixed ? 2 : STAYS_SMALL;
+    const bool narrow = got.w < asked.w - least, low = got.h < asked.h - least;
+    if (!narrow && !low) return;
+    if (narrow) { w->mostW = got.w; w->mostWAt = w->room.h; }
+    if (low) { w->mostH = got.h; w->mostHAt = w->room.w; }
+    log(LogLevel::Info, "{} won't go above {:.0f}x{:.0f}; closing the gap", w->cls, got.w, got.h);
+    if (!w->away) w->frame = got;
+    if (!w->strip.empty()) { w->strip.w = got.w; w->strip.h = got.h; }
+    if (auto* f = focused(); f && f->workspace == w->workspace && !f->floating && !f->behind) layoutFor(w->workspace)->focused(*this, *f, Layout::Focus::Hard);
     arrange(w->workspace);
 }
 
