@@ -1,7 +1,10 @@
 #include "MacBackend.hpp"
+#include "AXFind.hpp"
 #include "KeyNames.hpp"
+#include "Rescue.hpp"
 #include "SettingsUI.hpp"
 #include "SkyLight.h"
+#include "System.hpp"
 #include "core/Log.hpp"
 #include "core/WindowManager.hpp"
 #import <AppKit/AppKit.h>
@@ -11,6 +14,8 @@
 #include <csignal>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <fstream>
+#include <sstream>
 #include <IOKit/hidsystem/IOLLEvent.h>
 #include <IOKit/hidsystem/ev_keymap.h>
 #include <libproc.h>
@@ -214,6 +219,7 @@ void MacBackend::start() {
     for (pid_t pid : onlyPids) watchApp(pid); // asked for by name so allow it without a dock icon
     reconcile(); // other desktops
     m_batch = nullptr;
+    loadSession();
     m_wm->windowsFound(std::move(there));
 
     NSNotificationCenter* nc = NSWorkspace.sharedWorkspace.notificationCenter;
@@ -239,16 +245,95 @@ void MacBackend::start() {
     }];
     for (NSNotificationName n in @[NSWorkspaceDidHideApplicationNotification, NSWorkspaceDidUnhideApplicationNotification])
         [nc addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) { this->reconcileSoon(); }];
-    [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer*) { this->reconcile(); if (m_wallpapers.empty() || ++m_wallpaperTick % 6 == 0) this->checkWallpaper(); }];
+    [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer*) { this->reconcile(); this->every(); if (m_wallpapers.empty() || ++m_wallpaperTick % 6 == 0) this->checkWallpaper(); }];
+    // apps close one by one now so keep what we had
+    [nc addObserverForName:NSWorkspaceWillPowerOffNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
+        this->saveSession();
+        m_sessionHeld = CFAbsoluteTimeGetCurrent() + 60; // it can be cancelled
+    }];
     readLayout();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), this, [](CFNotificationCenterRef, void* me, CFNotificationName, const void*, CFDictionaryRef) { ((MacBackend*)me)->layoutSwitched(); },
                                     kTISNotifySelectedKeyboardInputSourceChanged, nullptr, CFNotificationSuspensionBehaviorDeliverImmediately);
+    watchAttention([this](pid_t pid) { if (m_wm) m_wm->wantsAttention(pid); });
     startEventTap();
     watchConfig();
     if (auto f = NSWorkspace.sharedWorkspace.frontmostApplication) appActivated(f.processIdentifier);
 }
 
+// twice a second
+void MacBackend::every() {
+    if (++m_ticks % 10 == 0) saveSession();
+    if (!gestureTap && !m_cfg.gestures().empty()) startGestureTap();
+}
+
+void MacBackend::loadSession() {
+    if (sessionPath.empty() || !m_wm || !m_cfg.getInt("hyprcider:remember_arrangement")) return;
+    std::ifstream f(sessionPath);
+    std::string key;
+    if (!std::getline(f, key)) return;
+    std::stringstream rest;
+    rest << f.rdbuf();
+    m_wm->remember(rest.str(), key == loginKey());
+}
+
+void MacBackend::saveSession() {
+    if (sessionPath.empty() || !m_wm) return;
+    if (!m_cfg.getInt("hyprcider:remember_arrangement")) { unlink(sessionPath.c_str()); m_sessionSaved.clear(); return; }
+    if (CFAbsoluteTimeGetCurrent() < m_sessionHeld || m_wm->dragging() || m_wm->stillReturning() || m_wm->windows().empty()) return;
+    const std::string text = loginKey() + "\n" + m_wm->session();
+    if (text == m_sessionSaved) return;
+    const std::string tmp = sessionPath + ".new";
+    const int fd = open(tmp.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    const bool ok = write(fd, text.data(), text.size()) == (ssize_t)text.size();
+    close(fd);
+    if (ok && rename(tmp.c_str(), sessionPath.c_str()) == 0) m_sessionSaved = text;
+}
+
+// windows of apps that shouldnt be left alone any more
+void MacBackend::pickUp() {
+    std::vector<WindowID> loose;
+    for (auto& [id, t] : m_windows) if (!m_wm->window(id)) loose.push_back(id);
+    for (WindowID id : loose) untrack(id);
+    reconcileSoon();
+}
+
+// trackpad
+void MacBackend::startGestureTap() {
+    gestureTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, NSEventMaskGesture, [](CGEventTapProxy, CGEventType type, CGEventRef ev, void*) -> CGEventRef {
+        if (!g_backend) return ev;
+        if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) CGEventTapEnable(g_backend->gestureTap, true);
+        else if (type == (CGEventType)NSEventTypeGesture) g_backend->onGesture(ev);
+        return ev;
+    }, nullptr);
+    if (!gestureTap) { log(LogLevel::Warn, "can't watch the trackpad for gestures"); gestureTap = (CFMachPortRef)kCFNull; return; } // dont try again
+    CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(nullptr, gestureTap, 0);
+    CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
+    CFRelease(src);
+    CGEventTapEnable(gestureTap, true);
+}
+
+void MacBackend::onGesture(CGEventRef ev) {
+    if (!m_wm || m_cfg.gestures().empty()) return;
+    NSEvent* e = [NSEvent eventWithCGEvent:ev];
+    if (!e || e.type != NSEventTypeGesture) return;
+    std::vector<GestureTracker::Touch> now;
+    for (NSTouch* t in e.allTouches) {
+        if (t.type != NSTouchTypeIndirect || t.resting || !(t.phase & NSTouchPhaseTouching)) continue;
+        now.push_back({(uint64_t)[(NSObject*)t.identity hash], t.normalizedPosition.x * t.deviceSize.width, t.normalizedPosition.y * t.deviceSize.height});
+    }
+    const auto found = m_touches.feed(now);
+    if (!found || (ownWindowHasKeys && ownWindowHasKeys())) return;
+    const uint32_t mods = modsFrom(CGEventGetFlags(ev));
+    if (!m_wm->gesture(found->fingers, found->dir, mods, false)) return;
+    const bool pinch = found->dir == 'i' || found->dir == 'o';
+    if (!pinch && macosTakesSwipe(found->fingers, found->dir == 'l' || found->dir == 'r')) return; // both would happen
+    m_wm->gesture(found->fingers, found->dir, mods);
+}
+
 void MacBackend::shutdown() {
+    saveSession();
+    sessionPath.clear();
     if (m_wm) m_wm->quitting();
     std::vector<WindowID> ids;
     for (auto& [id, t] : m_windows) ids.push_back(id);
@@ -473,38 +558,9 @@ void MacBackend::reconcile() {
     for (auto id : gone) untrack(id); // skips the ones just replaced
 }
 
-// apps only list windows on the current desktop but ids work for the rest
 std::map<WindowID, AXUIElementRef> MacBackend::elementsFor(pid_t pid, const std::set<WindowID>& wanted) {
-    std::map<WindowID, AXUIElementRef> out;
-    CFTypeRef v = nullptr;
-    AXUIElementCopyAttributeValue(m_apps[pid], kAXWindowsAttribute, &v);
-    if (v) {
-        for (CFIndex i = 0; i < CFArrayGetCount((CFArrayRef)v); ++i) {
-            AXUIElementRef win = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)v, i);
-            uint32_t wid = 0;
-            if (_AXUIElementGetWindow(win, &wid) == kAXErrorSuccess && wanted.contains(wid) && !out.contains(wid)) out[wid] = (AXUIElementRef)CFRetain(win);
-        }
-        CFRelease(v);
-    }
-    bool search = false; // ids are rare so a few tries are enough
-    for (WindowID id : wanted) search |= !out.contains(id) && m_untaken[id] <= 3;
-    const auto began = CFAbsoluteTimeGetCurrent();
-    for (uint64_t n = 0; search && n < 2000 && out.size() < wanted.size() && CFAbsoluteTimeGetCurrent() - began < 0.06; ++n) {
-        uint8_t       token[20] = {};
-        const int32_t magic = 0x636f636f; // coco
-        memcpy(token, &pid, 4);
-        memcpy(token + 8, &magic, 4);
-        memcpy(token + 12, &n, 8);
-        CFDataRef      data = CFDataCreate(nullptr, token, sizeof token);
-        AXUIElementRef el   = _AXUIElementCreateWithRemoteToken(data);
-        CFRelease(data);
-        if (!el) break;
-        uint32_t wid = 0;
-        // buttons have window ids too
-        if (_AXUIElementGetWindow(el, &wid) == kAXErrorSuccess && wanted.contains(wid) && !out.contains(wid) && axString(el, kAXRoleAttribute) == "AXWindow") out[wid] = el;
-        else CFRelease(el);
-    }
-    return out;
+    // ids are rare so a few tries are enough
+    return axWindows(m_apps[pid], pid, wanted, std::ranges::any_of(wanted, [&](WindowID id) { return m_untaken[id] <= 3; }));
 }
 
 void MacBackend::untrack(WindowID id) {
@@ -832,7 +888,7 @@ std::pair<double, double> MacBackend::cursorPos() {
 
 void MacBackend::quit() {
     // give hyprctl time to get its answer
-    after(50, [this] { shutdown(); exit(0); });
+    after(50, [this] { shutdown(); endRescue(); exit(0); });
 }
 
 // error bar and notifications
@@ -1172,6 +1228,16 @@ std::optional<Box> MacBackend::frameNow(WindowID id) {
 
 void MacBackend::after(int ms, std::function<void()> fn) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ fn(); });
+}
+
+void MacBackend::whenGone(pid_t pid, std::function<void()> fn) {
+    dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)pid, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+    if (!s) return;
+    dispatch_source_set_event_handler(s, ^{
+        dispatch_source_cancel(s); // the handler holds the source until then
+        fn();
+    });
+    dispatch_resume(s);
 }
 
 void MacBackend::signalProcess(pid_t pid, int sig) {

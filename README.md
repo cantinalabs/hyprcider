@@ -19,6 +19,7 @@ guide walks you through the rest. It works with **System Integrity Protection on
 - [Stacking windows](#stacking-windows)
 - [Workspaces and macOS Desktops](#workspaces-and-macos-desktops)
 - [Scripting with hyprctl](#scripting-with-hyprctl)
+- [Bars and widgets with quickzsh](#bars-and-widgets-with-quickzsh)
 - [What carries over from Linux](#what-carries-over-from-linux)
 - [Limits on macOS](#limits-on-macos)
 - [Troubleshooting](#troubleshooting)
@@ -37,7 +38,12 @@ guide walks you through the rest. It works with **System Integrity Protection on
 - **Settings per display setup.** Scrolling on the MacBook alone, dwindle at the desk: plug a display in and the windows glide over.
 - **Window and workspace rules**, matched on Linux class names too: a rule for `firefox` finds Firefox.app.
 - **`hyprctl`, its JSON and the event socket**, so scripts keep working.
+- **Your workspaces at a glance.** The menu bar shows the current one, and an overview shows them all: drag windows from one to another.
+- **Find anything.** Type to jump to an open window, or call up a sheet with all your shortcuts.
+- **Trackpad gestures**, such as a swipe between workspaces.
+- **Picks up where it left off.** After a restart, windows return to their workspaces, splits and stacks. After a crash, hidden windows come back on screen.
 - **Settings without code**, from the menu bar icon: Super key, gaps, border colours (yours or your wallpaper's), layouts, animations, keybindings, apps.
+  Search them, back them up, or start from a preset.
 
 ## Installation
 
@@ -151,7 +157,8 @@ Hyprcider reads the first of these it finds:
 or the file you name with `-c PATH`. The [Hyprland wiki](https://wiki.hypr.land) describes everything they can hold.
 
 **The settings window** never edits your config. Its changes go to `hyprcider-settings.conf` next to it and apply on top.
-*Undo All Changes* removes them.
+*Undo All Changes* removes them. **Backup and Presets** saves them to a file, reads such a file back, or applies a ready-made look. An imported
+file can't run anything by itself, and the commands its shortcuts would run are shown before you agree.
 
 **Mac-only options** live under `hyprcider`, a category Hyprland doesn't have. Guard them so the same file still loads on Linux:
 
@@ -163,6 +170,9 @@ if tostring(hl.version()):find("hyprcider") then
         title_bar_stacking = true,    -- stack windows by dropping one on another by its title bar
         borders            = true,    -- draw general.border_size and its colours
         border_colors      = "config", -- "wallpaper" takes the colours from your wallpaper instead
+        drop_preview       = true,    -- while dragging, show where the window will land
+        menu_bar_workspace = true,    -- show the current workspace in the menu bar
+        remember_arrangement = true,  -- put windows back where they were after a restart
     } })
 end
 ```
@@ -607,6 +617,44 @@ Shortcuts for the next and previous tab can also be set in Settings, under Stack
 Workspaces are Hyprcider's own, as on Linux: switching is instant and needs no Mission Control. Each macOS Desktop
 has its own workspaces and layout, and windows you open there fill that Desktop only.
 
+**Another layout for one workspace** is set in Settings, under Workspaces, or with a workspace rule.
+
+**After a restart** windows go back to the workspace, split and stack they had. After you log in again macOS gives every window a new
+number, so Hyprcider goes by app and title, and waits three minutes for apps that open slowly. What it remembers is in
+`~/Library/Application Support/Hyprcider/session`, without window titles.
+
+## Overview, search, shortcuts and pause
+
+All four are in the menu bar menu. To give them keys, use Settings > Keybindings, or your config:
+
+```lua
+hl.bind("SUPER + A",     hl.dsp.hyprcider.overview())    -- all workspaces; drag windows between them
+hl.bind("SUPER + F",     hl.dsp.hyprcider.search())      -- type to jump to a window
+hl.bind("SUPER + slash", hl.dsp.hyprcider.cheatsheet())  -- your shortcuts
+hl.bind("SUPER + U",     hl.dsp.hyprcider.pause())       -- leave windows alone until pressed again
+```
+
+In `hyprland.conf` the dispatchers are `overview`, `windowsearch`, `cheatsheet` and `pausetiling` (`on`, `off` or nothing to toggle).
+
+## Trackpad gestures
+
+```lua
+hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
+hl.gesture({ fingers = 4, direction = "pinchin", action = hl.dsp.hyprcider.overview() })
+```
+
+Directions are `horizontal`, `vertical`, `left`, `right`, `up`, `down`, `swipe`, `pinch`, `pinchin` and `pinchout`. The action is
+`workspace`, `special`, `close`, `fullscreen`, `float`, a dispatcher or a function. It happens once per swipe; windows don't follow your fingers.
+
+macOS uses swipes with three or four fingers itself. While it does, Hyprcider leaves that swipe to macOS. To hand it over, open System Settings >
+Trackpad > More Gestures and set *Swipe between full-screen applications* to another number of fingers or off.
+
+## Rules for apps
+
+The menu bar menu has a **For** entry for the app in front: always float it, never tile it, or always open it on this workspace. Settings > Apps has
+more: a size and position, stacking, and rules that only apply to windows with certain words in their title. In the config, Hyprcider adds one
+effect to Hyprland's: `unmanaged` leaves a window alone completely.
+
 ## Scripting with hyprctl
 
 ```sh
@@ -622,7 +670,73 @@ It finds the running Hyprcider by itself, and programs Hyprcider starts have `HY
 `/tmp/hypr-runtime-$(id -u)`. `hyprctl instances` shows the signature.
 
 `hyprctl version` reports the Hyprland version your kind of config belongs to, so scripts pick the right syntax.
-Hyprcider adds `settings`, and `mac brightness`, `mac lock` and `mac media`.
+Hyprcider adds `settings`, `reserve`, `colors`, `quickzsh`, and `mac brightness`, `mac lock` and `mac media`.
+
+`hyprctl reserve TOP BOTTOM LEFT RIGHT [PID [MONITOR]]` keeps windows clear of a bar of your own, in points. Without a monitor it counts for
+every display. With the process ID of the bar, the space is given back when the bar quits or crashes. Four zeros give it back by hand. It
+survives a config reload, and where your config reserves space too, the larger one counts.
+
+`hyprctl -j colors` gives the border colours in use, also when they follow the wallpaper, and the event `bordercolors` says when they change.
+In `clients` and `workspaces`, `urgent` is true while an app bounces in the Dock for attention, until you focus the window. macOS only names
+the app, so the window of it you used last is the one that's marked. In `monitors`, `workArea` is where a bar can go. In `binds`, `macKeys` is the
+shortcut in Mac signs, such as ⇧ ⌘ F.
+
+## Bars and widgets with quickzsh
+
+[quickzsh](https://github.com/1knth/quickzsh) draws status bars, docks and widgets from `.tsx` files. It doesn't tile windows, so the two go well
+together. Install it, open it once, then click **Connect** under Settings > Bars, or run `hyprctl quickzsh connect`.
+
+quickzsh's bars then show your workspaces and submap, and workspaces where an app wants attention stand out. A click or scroll switches
+workspace, windows stay clear of bars at the bottom, bars hide while a window is fullscreen, and the Arrange menu of the Workspace dock theme
+shows your own shortcuts. The files are kept up to date with Hyprcider. **Disconnect** takes them out again and keeps the themes you changed.
+
+Connecting adds two themes to quickzsh's picker:
+
+- **Imposter** puts a dynamic island and a bar on the menu bar of every display, either side of the notch if there is one. It has a control
+  centre, launcher, workspace overview and more panels, widgets on the desktop, and colours from your wallpaper. Its
+  [own README](integrations/quickzsh/imposter/README.md) has the shortcuts and settings.
+- **Waybar** is there if you have a config in `~/.config/waybar`. It takes the modules, formats, icons and the main colours and fonts from
+  it. Custom scripts, click commands, the tray and finer CSS are left out, and bars on the left or right move to the top. Icons need the same
+  Nerd Font installed on the Mac. Run `quickzsh reload` after changing the Waybar files.
+
+Imposter is a port of [Impasto](https://github.com/andreumassanet/impasto) by [andreumassanet](https://github.com/andreumassanet), a desktop for
+Arch and Hyprland. The design is theirs; the port isn't an official version and they haven't endorsed it. Like Impasto, Imposter is
+[GPL-3.0](integrations/quickzsh/imposter/LICENSE), not MIT like the rest of Hyprcider.
+
+Imposter's settings are in `imposter.json`, and both themes are yours to change, in `themes/imposter.tsx` and `themes/waybar.tsx`, all under
+`~/.config/quickzsh`. For a plain bar of your own, put a file like this in `themes`:
+
+```tsx
+import { HyprciderBar } from "../hyprcider/index";
+
+export default () => <HyprciderBar
+  position="bottom"
+  height={32}
+  left={["workspaces", { type: "window", maxLength: 60 }]}
+  right={[{ type: "clock", format: "{:%a %H:%M}" }, "battery", MyOwnComponent]}
+/>
+```
+
+The modules are `workspaces`, `scratchpad`, `layout`, `submap`, `window`, `cpu`, `memory`, `disk`, `network`, `volume`, `battery`, `clock`,
+`overview`, `search`, `shortcuts` and `text`. Formats are written as in Waybar.
+
+Your own widgets can use everything Hyprcider knows:
+
+```tsx
+import { useHyprcider, useHyprciderEvent, useReservedEdges } from "../hyprcider/index";
+
+const { monitors, workspaces, windows, activeWindow, submap, colors, dispatch, request } = useHyprcider();
+dispatch("togglespecialworkspace", "notes");           // any dispatcher
+useHyprciderEvent((name, data) => {});                 // the event socket
+useReservedEdges({ left: 48 }, monitors[0]?.name);     // space on one display
+```
+
+- **ring-wm is installed too.** quickzsh would pick it first, so connecting chooses Hyprcider. `setWindowManager("ring")` in `shell.tsx` changes
+  it back. Don't run both: Settings > Problems says so when ring runs.
+- **Option is your Super key.** Super + P is then also quickzsh's theme picker, Alt + P. Settings > Problems points it out. Change `hotkey` in
+  `shell.tsx`.
+- **quickzsh's own bars on several displays** show the workspaces of all of them, and the space is kept on every display. quickzsh doesn't tell
+  bars which display they're on. Imposter and the Waybar theme don't have this limit.
 
 ## What carries over from Linux
 
@@ -632,7 +746,7 @@ Hyprcider adds `settings`, and `mac brightness`, `mac lock` and `mac media`.
 | **Finds the Mac app** | `exec, firefox` opens Firefox.app; `kitty`, `dolphin`, `rofi` open that app or the Mac's equivalent |
 | **Has a stand-in** | `grim`, `slurp`, `hyprshot`, `grimblast`, `swappy`, `hyprpicker`, `wl-copy`, `wl-paste`, `wpctl`, `pactl`, `pamixer`, `brightnessctl`, `playerctl`, `notify-send`, `xdg-open`, `hyprlock`, `rofi -dmenu` and a few more call what macOS has. If you install the real tool, that one is used |
 | **Skipped with a note in the log** | Starting `waybar`, `hyprpaper`, `mako`, `hypridle` and other Linux desktop programs: the menu bar, Dock and Notification Center are there already |
-| **Loads, but does nothing** | `hl.gesture`, `hl.device`, `hl.permission`, `hl.layer_rule`, plugins, layouts written in Lua, `input` settings such as `kb_layout` and `sensitivity`, and a monitor's mode, scale and position. macOS's own settings are in charge of those |
+| **Loads, but does nothing** | `hl.device`, `hl.permission`, `hl.layer_rule`, plugins, layouts written in Lua, `input` settings such as `kb_layout` and `sensitivity`, and a monitor's mode, scale and position. macOS's own settings are in charge of those. The gesture actions `move`, `resize`, `cursorZoom` and `scroll_move` are skipped too |
 
 A volume, brightness or play key whose bind does what macOS does with it anyway is left to macOS, so its on-screen display still appears.
 
@@ -659,16 +773,19 @@ Hyprcider never changes SIP, and turning SIP off lowers your Mac's protection. S
 
 - **Nothing tiles, or keys do nothing.** Check Accessibility. If Hyprcider is on in the list but was updated since, remove it and allow it again.
   Password fields and some password managers block shortcuts while they are active; that is macOS's secure input.
+- **Start with Settings > Problems.** It lists mistakes in the config and whatever else gets in the way, with a button to fix each one.
 - **A window won't tile.** Dialogs, palettes and windows that can't be resized float, as on Linux. `hyprctl clients` shows what Hyprcider sees.
 - **Windows keep jumping.** Turn off Stage Manager and *Drag windows to screen edges to tile*, and quit other window managers.
-- **A window is out of reach.** Quit Hyprcider from its menu or with Ctrl-C: every window comes back on screen.
+- **A window is out of reach.** Quit Hyprcider from its menu or with Ctrl-C: every window comes back on screen. If Hyprcider crashes,
+  a small helper process brings them back and offers to open it again.
 - **Something in the config has no effect.** `hyprctl configerrors` lists mistakes, `hyprctl rollinglog` what was skipped and why.
 
 ## Contributing
 
 Contributions are welcome and issues are open.
 
-**Found a bug, or something that behaves differently from Hyprland?** Please open an issue with your Hyprcider and macOS versions, what you did, what
+**Found a bug, or something that behaves differently from Hyprland?** Please open an issue with the file from *Save Diagnostics* in the menu
+(it leaves out window titles and commands, but read it first), what you did, what
 you expected, the output of `hyprctl systeminfo` and `hyprctl rollinglog`, and the part of your config it is about. The log can name
 your apps, commands and folders, so read it before posting.
 
@@ -687,6 +804,7 @@ src/linux/      stand-ins for Linux commands
 src/hyprctl/    the hyprctl client
 src/sa/         optional Dock payload (SIP partly off)
 examples/       Hyprland's default config, and an older hyprland.conf
+integrations/   the connector, bar and themes for quickzsh
 tests/          what ctest runs
 resources/      the icon and Info.plist of the app
 scripts/        builds and installs the app; loads the Dock payload
@@ -695,8 +813,8 @@ third_party/    Lua, hyprlang, hyprutils, Hyprland's option table
 
 ## Licence and thanks
 
-Hyprcider is [MIT licensed](LICENSE). It includes hyprlang (LGPL-3.0, built as a replaceable shared library), Lua (MIT), and parts of
+Hyprcider is [MIT licensed](LICENSE), except for the [Imposter theme](integrations/quickzsh/imposter), which is GPL-3.0. It includes hyprlang (LGPL-3.0, built as a replaceable shared library), Lua (MIT), and parts of
 hyprutils and Hyprland (BSD-3-Clause); see [NOTICE.md](NOTICE.md).
 
-Thanks to [Hyprland](https://github.com/hyprwm/Hyprland) and its contributors, whose design this follows, and to
-[yabai](https://github.com/koekeishiya/yabai) and [AeroSpace](https://github.com/nikitabobko/AeroSpace) for showing what is possible on macOS.
+Thanks to [Hyprland](https://github.com/hyprwm/Hyprland) and its contributors, whose design this follows, to andreumassanet for
+[Impasto](https://github.com/andreumassanet/impasto), which Imposter is based on, and to [yabai](https://github.com/koekeishiya/yabai) and [AeroSpace](https://github.com/nikitabobko/AeroSpace) for showing what is possible on macOS.

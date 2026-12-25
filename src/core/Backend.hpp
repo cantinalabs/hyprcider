@@ -102,10 +102,13 @@ class IBackend {
     virtual void showGroups(const std::vector<GroupBar>& bars, const AnimationSpec& spec) {}
     // replaces all borders
     virtual void showBorders(const std::vector<Border>& borders, const AnimationSpec& spec) {}
+    virtual void showDrop(const Box& box) {} // where a carried window will land or empty
+    virtual void showPanel(const std::string& which) {} // overview windowsearch or cheatsheet
     virtual void notify(const std::string& text, int ms) {}
     virtual void quit() {}
     virtual void after(int ms, std::function<void()> fn) {}
     virtual void signalProcess(pid_t pid, int sig) {}
+    virtual void whenGone(pid_t pid, std::function<void()> fn) {} // runs when the process ends
     // state is 1 down 0 up 2 both
     virtual void sendKey(uint32_t mods, const std::string& key, WindowID to, int state) {}
     virtual void setDisplays(bool on) {}

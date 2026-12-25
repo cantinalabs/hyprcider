@@ -35,6 +35,11 @@ class Layout {
     using Now = std::function<WindowID(WindowID)>;
     virtual std::any    keep(int workspace) = 0;
     virtual void        putBack(int workspace, const std::any& kept, const Now& now) = 0;
+    // the same copy as one line of text and back
+    // read gives an empty any when it makes no sense
+    virtual std::string write(const std::any& kept) const = 0;
+    virtual std::any    read(const std::string& text) const = 0;
+    bool                trial = false; // only trying something out so remember nothing
     // beside is the neighbour that way
     virtual void        moveInDirection(WindowManager& wm, Window& w, Window* beside, char dir, const Box& area) { if (beside) swap(wm, w, *beside); }
     virtual bool        movesAtEdge() const { return false; } // still does something at the screen edge

@@ -1,11 +1,14 @@
 // hyprcider main
 #include "LoginItem.hpp"
 #include "MacBackend.hpp"
+#include "Rescue.hpp"
+#include "System.hpp"
 #include "SettingsUI.hpp"
 #include "Welcome.hpp"
 #include "core/HyprCtl.hpp"
 #include "core/IPC.hpp"
 #include "core/Log.hpp"
+#include "core/Quickzsh.hpp"
 #include "core/Settings.hpp"
 #include "core/WindowManager.hpp"
 #import <AppKit/AppKit.h>
@@ -32,6 +35,7 @@ struct Options {
     std::string     cfgPath = defaultConfigPath();
     bool            ownPath = false;
     std::set<pid_t> onlyPids;
+    std::string     session; // empty keeps nothing
 };
 
 // only one instance
@@ -65,13 +69,19 @@ static std::pair<WindowManager*, MacBackend*> start(Options& o) {
     static WindowManager wm(cfg, backend);
     backend.attach(&wm);
     backend.onlyPids = o.onlyPids;
+    backend.sessionPath = o.session;
+    startRescue(o.onlyPids);
     if (cfg.getStr("hyprcider:animation_method") == "snapshot" && !CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
 
     HyprCtlExtras extras;
+    extras.integrations = integrationsDir();
+    extras.quickzshDir  = Quickzsh::configDir();
+    if (!extras.integrations.empty()) // the connector has to match this version
+        if (const auto wrong = Quickzsh(extras.quickzshDir, extras.integrations + "/quickzsh").update(); !wrong.empty()) log(LogLevel::Warn, "quickzsh files not updated: {}", wrong);
     extras.platformCommand = [](const std::string& r) { return backend.platformCommand(r); };
     static IPCServer ipc([extras](const std::string& r) mutable { extras.signature = ipc.signature(); return handleHyprCtl(wm, r, extras); },
                          [](std::function<void()> f) { dispatch_async(dispatch_get_main_queue(), ^{ f(); }); });
-    wm.onEvent = [](const std::string& n, const std::string& d) { ipc.broadcast(n, d); };
+    wm.onEvent = [](const std::string& n, const std::string& d) { ipc.broadcast(n, d); menuBarChanged(); };
     if (!ipc.start()) log(LogLevel::Err, "IPC sockets could not be created; hyprctl will not work");
     backend.signature  = ipc.signature();
     backend.runtimeDir = IPCServer::runtimeDir();
@@ -92,6 +102,7 @@ static std::pair<WindowManager*, MacBackend*> start(Options& o) {
         log(LogLevel::Info, "stopping");
         backend.shutdown();
         ipc.stop();
+        endRescue();
     };
     for (int sig : {SIGINT, SIGTERM, SIGHUP}) {
         signal(sig, SIG_IGN);
@@ -133,16 +144,18 @@ static void sayAlreadyRunning() {
 }
 
 int main(int argc, char** argv) {
+    if (argc > 1 && !strcmp(argv[1], "--rescue")) return rescueMain(argc, argv);
     @autoreleasepool {
         static Options o; // the guide can start tiling later
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
             if ((a == "-c" || a == "--config") && i + 1 < argc) { o.cfgPath = argv[++i]; o.ownPath = true; }
             else if (a == "--only-pid" && i + 1 < argc) o.onlyPids.insert(std::atoi(argv[++i]));
+            else if (a == "--session" && i + 1 < argc) o.session = argv[++i];
             else if (a == "-v" || a == "--verbose") g_logLevel = LogLevel::Trace;
             else if (a == "--version") { std::puts("Hyprcider " HM_VERSION); return 0; }
             else if (a == "-h" || a == "--help") {
-                std::puts("hyprcider [-c PATH] [-v] [--only-pid PID] [--version]\n  Tiles macOS windows from your Hyprland config.\n  Default: ~/.config/hypr/hyprland.lua, else ~/.config/hypr/hyprland.conf\n  --only-pid: manage just this app's windows, to try something out (repeatable)");
+                std::puts("hyprcider [-c PATH] [-v] [--only-pid PID] [--session PATH] [--version]\n  Tiles macOS windows from your Hyprland config.\n  Default: ~/.config/hypr/hyprland.lua, else ~/.config/hypr/hyprland.conf\n  --only-pid: manage just this app's windows, to try something out (repeatable)\n  --session: keep the window arrangement in this file, which -c and --only-pid otherwise turn off");
                 return 0;
             }
         }
@@ -170,6 +183,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (!trying) {
+            if (o.session.empty()) o.session = supportDir() + "/session";
             if (Settings::carryOver(o.cfgPath)) log(LogLevel::Info, "moved your settings to {}", Settings::pathFor(o.cfgPath));
             carryOverLogin(launchAgentsDir());
         }

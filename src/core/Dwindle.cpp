@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <sstream>
 
 namespace hm {
 
@@ -56,7 +57,7 @@ class Dwindle final : public Layout {
             split->splitTop = side == 'u' || side == 'd';
             split->locked   = !m_towards;
             newFirst        = side == 'u' || side == 'l';
-            if (!m_towards && !cfg.getInt("dwindle:permanent_direction_override")) chosen = 0;
+            if (!m_towards && !trial && !cfg.getInt("dwindle:permanent_direction_override")) chosen = 0;
         } else if (cursor && (cfg.getInt("dwindle:smart_split") || (drop && cfg.getInt("dwindle:precise_mouse_move")))) {
             // which quarter the cursor is in
             const Box& b = split->box;
@@ -117,6 +118,38 @@ class Dwindle final : public Layout {
 
     std::any keep(int ws) override { return std::shared_ptr<Node>(copy(m_roots[ws].get(), [](WindowID id) { return id; })); }
     void putBack(int ws, const std::any& kept, const Now& now) override { m_roots[ws] = copy(std::any_cast<const std::shared_ptr<Node>&>(kept).get(), now); }
+
+    // splits first then both halves
+    std::string write(const std::any& kept) const override {
+        std::string out;
+        auto walk = [&](auto& self, const Node* n) -> void {
+            if (!n) return;
+            if (n->leaf()) { out += std::format("w {} ", n->wid); return; }
+            out += std::format("s {}{}{} {:.4f} ", (int)n->splitTop, (int)n->locked, (int)n->top, n->ratio);
+            self(self, n->child[0].get());
+            self(self, n->child[1].get());
+        };
+        walk(walk, std::any_cast<const std::shared_ptr<Node>&>(kept).get());
+        return out;
+    }
+    std::any read(const std::string& text) const override {
+        std::istringstream in(text);
+        bool ok = true;
+        auto walk = [&](auto& self, int depth) -> std::unique_ptr<Node> {
+            std::string kind;
+            if (depth > 200 || !(in >> kind)) { ok = false; return nullptr; }
+            auto n = std::make_unique<Node>();
+            if (kind == "w") { if (!(in >> n->wid) || !n->wid) ok = false; return n; }
+            std::string flags;
+            if (kind != "s" || !(in >> flags >> n->ratio) || flags.size() != 3 || !(n->ratio >= 0.1 && n->ratio <= 1.9)) { ok = false; return nullptr; }
+            n->splitTop = flags[0] == '1'; n->locked = flags[1] == '1'; n->top = flags[2] == '1';
+            for (int i : {0, 1}) { if (ok) n->child[i] = self(self, depth + 1); if (!ok) return nullptr; n->child[i]->parent = n.get(); }
+            return n;
+        };
+        if (trim(text).empty()) return std::shared_ptr<Node>();
+        std::shared_ptr<Node> root = walk(walk, 0);
+        return ok ? std::any(root) : std::any();
+    }
 
     void swap(WindowManager& wm, Window& a, Window& b) override {
         if (a.workspace != b.workspace) return;

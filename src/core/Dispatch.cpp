@@ -263,12 +263,15 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         m_backend.setDisplays(m_displaysOn);
         return "ok";
     }
+    if (name == "pausetiling") { pause(toggled(arg, m_paused)); return "ok"; }
+    if (name == "overview" || name == "windowsearch" || name == "cheatsheet") { m_backend.showPanel(name); return "ok"; }
     if (name == "forcerendererreload" || name == "global" || name == "toggleswallow" || name == "forceidle") return "ok"; // wayland only stuff
     if (name == "workspaceopt") return "workspaceopt is deprecated";
 
     // closing
     if (name == "killactive" || name == "closewindow") {
         Window* w = pick(arg);
+        if (!w && arg.empty() && m_loose) { m_backend.closeWindow(m_loose); return "ok"; }
         if (!w) return noWindow;
         m_backend.closeWindow(w->id);
         return "ok";
@@ -507,7 +510,6 @@ std::string WindowManager::dispatch(const std::string& nameIn, const std::string
         Window* best = name == "focusurgentorlast" ? window(m_urgent) : nullptr;
         if (!best) for (auto& [i, w] : m_windows) if (&w != f && w.focusSerial && (!best || w.focusSerial > best->focusSerial)) best = &w;
         if (!best) return "Window not found";
-        m_urgent = 0;
         showWorkspaceOf(*best);
         focus(best, true);
         return "ok";

@@ -129,7 +129,7 @@ struct LuaApi { // friend of WindowManager
         const bool active = mon && (mon->activeWorkspace == id || mon->activeSpecial == id);
         if (k == "monitor") return monitor(L, mon);
         if (k == "active" || k == "visible") return put(L, active);
-        if (k == "has_urgent") { const Window* u = m->window(m->m_urgent); return put(L, u && u->workspace == id); }
+        if (k == "has_urgent") return put(L, std::ranges::any_of(m->m_windows, [&](auto& p) { return p.second.urgent && p.second.workspace == id; }));
         if (k == "is_persistent") return put(L, m->ruleFor(id).persistent.value_or(false));
         if (k == "tiled_layout") return put(L, m->layoutFor(id)->name());
         if (k == "last_window") return window(L, m->lastFocusedOn(id));

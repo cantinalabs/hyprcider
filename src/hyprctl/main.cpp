@@ -79,9 +79,9 @@ int main(int argc, char** argv) {
         else if (a == "--batch" && i + 1 < argc) batch = argv[++i];
         else if (a == "-h" || a == "--help") {
             std::puts("usage: hyprctl [-j] [-i N] [--batch \"cmd ; cmd\"] COMMAND [ARGS]\n"
-                      "commands: activewindow activeworkspace animations binds clients configerrors cursorpos decorations descriptions\n"
+                      "commands: activewindow activeworkspace animations binds clients colors configerrors cursorpos decorations descriptions\n"
                       "          devices dismissnotify dispatch eval getoption getprop globalshortcuts instances keyword kill layers\n"
-                      "          layouts locked monitors notify plugin reload repl rollinglog [-f] setcursor seterror setprop splash\n"
+                      "          layouts locked monitors notify plugin quickzsh reload repl reserve rollinglog [-f] setcursor seterror setprop splash\n"
                       "          status submap switchxkblayout systeminfo version workspacerules workspaces\n"
                       "Hyprcider: settings   mac brightness|lock|media   animtest [ax|live|snapshot] [N]   animstats");
             return 0;

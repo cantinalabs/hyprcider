@@ -18,9 +18,11 @@ cp "$BUILD/hyprcider" "$BUILD/hyprctl" MacOS/
 cp -L "$BUILD/libhyprlang.2.dylib" Frameworks/
 cp "$SRC/resources/AppIcon.icns" "$SRC/LICENSE" "$SRC/NOTICE.md" Resources/
 cp -R "$BUILD/linux" Resources/linux
+cp -R "$SRC/integrations" Resources/integrations
 for l in hyprlang hyprutils lua hyprland-values; do
     cp "$SRC/third_party/$l/LICENSE" "Resources/licenses/$l.txt"
 done
+cp "$SRC/integrations/quickzsh/imposter/LICENSE" Resources/licenses/imposter.txt
 [ ! -f "$SRC/third_party/hyprlang/COPYRIGHT" ] || cp "$SRC/third_party/hyprlang/COPYRIGHT" Resources/licenses/hyprlang-copyright.txt
 
 # debug info and rpaths hold the build folder

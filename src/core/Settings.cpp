@@ -1,4 +1,5 @@
 #include "Settings.hpp"
+#include "WindowManager.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <format>
@@ -97,26 +98,106 @@ void Settings::moveBind(uint32_t mods, const std::string& key, uint32_t newMods,
     m_lines.emplace_back("movebind", std::format("{}, {}, {}, {}", modsToString(mods), key, modsToString(newMods), newKey));
 }
 
-void Settings::addAppRule(const std::string& bundleID, const std::string& effect) {
+// commas split the line so they become any character
+static std::string escaped(const std::string& text) {
     std::string re;
-    for (char c : bundleID) { if (!std::isalnum((unsigned char)c) && c != '-' && c != '_' && c != ' ') re += '\\'; re += c; }
-    m_lines.emplace_back("windowrule", std::format("{}, match:class ^({})$", effect, re));
+    for (char c : text) {
+        if (c == ',') { re += '.'; continue; }
+        if ((unsigned char)c < 0x80 && !std::isalnum((unsigned char)c) && c != '-' && c != '_' && c != ' ') re += '\\';
+        re += c;
+    }
+    return re;
 }
-std::vector<std::pair<std::string, std::string>> Settings::appRules() const {
-    std::vector<std::pair<std::string, std::string>> out;
+static std::string unescaped(const std::string& re) {
+    std::string out;
+    for (size_t i = 0; i < re.size(); ++i) out += re[i] == '\\' && i + 1 < re.size() ? re[++i] : re[i] == '.' ? ',' : re[i];
+    return out;
+}
+static std::string ruleLine(const AppRule& r) {
+    std::string v = r.effects;
+    if (!r.app.empty()) v += std::format(", match:class ^({})$", escaped(r.app));
+    if (!r.title.empty()) v += std::format(", match:title (?i).*({}).*", escaped(r.title));
+    return v;
+}
+void Settings::addAppRule(const AppRule& r) { if (!r.app.empty() || !r.title.empty()) m_lines.emplace_back("windowrule", ruleLine(r)); }
+
+std::vector<AppRule> Settings::appRules() const {
+    std::vector<AppRule> out;
     for (auto& [k, v] : m_lines) {
         if (k != "windowrule") continue;
-        const auto a = v.find(", match:class ^("), b = v.rfind(")$");
-        if (a == std::string::npos || b == std::string::npos) { out.emplace_back(v, ""); continue; }
-        std::string id = v.substr(a + 16, b - a - 16);
-        std::erase(id, '\\');
-        out.emplace_back(id, v.substr(0, a));
+        AppRule r{.app = "", .title = "", .effects = v.substr(0, v.find(", match:"))};
+        auto between = [&](const std::string& from, const std::string& to) {
+            const auto a = v.find(from);
+            const auto b = a == std::string::npos ? a : v.find(to, a + from.size());
+            return b == std::string::npos ? "" : unescaped(v.substr(a + from.size(), b - a - from.size()));
+        };
+        r.app   = between(", match:class ^(", ")$");
+        r.title = between(", match:title (?i).*(", ").*");
+        out.push_back(std::move(r));
     }
     return out;
 }
 void Settings::removeAppRule(size_t index) {
     for (size_t i = 0, n = 0; i < m_lines.size(); ++i)
         if (m_lines[i].first == "windowrule" && n++ == index) { m_lines.erase(m_lines.begin() + (long)i); return; }
+}
+void Settings::removeAppRule(const AppRule& r) { std::erase(m_lines, std::pair<std::string, std::string>("windowrule", ruleLine(r))); }
+
+static bool layoutLine(const std::pair<std::string, std::string>& l, int ws) {
+    const auto p = splitArgs(l.second, ',');
+    return l.first == "workspace" && p.size() == 2 && p[0] == std::to_string(ws) && p[1].starts_with("layout:");
+}
+void Settings::setWorkspaceLayout(int ws, const std::string& layout) {
+    std::erase_if(m_lines, [&](auto& l) { return layoutLine(l, ws); });
+    if (!layout.empty()) m_lines.emplace_back("workspace", std::format("{}, layout:{}", ws, layout));
+}
+std::string Settings::workspaceLayout(int ws) const {
+    for (auto& l : m_lines) if (layoutLine(l, ws)) return trim(l.second.substr(l.second.find("layout:") + 7));
+    return "";
+}
+
+void Settings::setSwipe(int fingers, const std::string& value) {
+    const std::string head = std::format("{}, horizontal, ", fingers);
+    std::erase_if(m_lines, [&](auto& l) { return l.first == "gesture" && l.second.starts_with(head); });
+    if (!value.empty()) m_lines.emplace_back("gesture", head + value);
+}
+
+// only what the settings window can write
+// anything else could run programs as soon as its loaded
+Import Settings::read(const std::string& path) {
+    static const char* KINDS[] = {"bind", "unbind", "movebind", "windowrule", "animation", "monitorsetup", "workspace", "gesture"};
+    Import in;
+    for (auto& [k, v] : parse(path)) {
+        const bool option = k.find(':') != std::string::npos && std::ranges::all_of(k, [](unsigned char c) { return std::isalnum(c) || c == ':' || c == '_' || c == '.' || c == '-'; });
+        const bool known  = std::ranges::find(KINDS, k) != std::end(KINDS) || option;
+        const auto parts = splitArgs(v, ',');
+        const bool setup = k != "monitorsetup" || (parts.size() >= 3 && parts[1].find(':') != std::string::npos); // only options
+        if (!known || !setup || (k == "workspace" && v.find("on-created-empty") != std::string::npos)) { in.skipped.push_back(k + " = " + v); continue; }
+        const auto p = splitArgs(v, ',', k == "bind" ? 4 : 0);
+        if (k == "bind" && p.size() == 4 && p[2].starts_with("exec")) in.commands.push_back(p[3]);
+        if (k == "gesture" && v.find("exec") != std::string::npos) in.commands.push_back(v);
+        in.lines.emplace_back(k, v);
+    }
+    return in;
+}
+
+const std::vector<Settings::Preset>& Settings::presets() {
+    static const std::vector<Preset> ALL = {
+        {"Compact", {{"general:gaps_in", "2"}, {"general:gaps_out", "4"}, {"general:border_size", "1"}}},
+        {"Roomy", {{"general:gaps_in", "10"}, {"general:gaps_out", "30"}, {"general:border_size", "2"}}},
+        {"No Gaps", {{"general:gaps_in", "0"}, {"general:gaps_out", "0"}, {"general:border_size", "1"}}},
+        {"Quick Animations", {{"animations:enabled", "1"}, {"animation", "windowsMove, 1, 1.80, default"}, {"animation", "windowsIn, 1, 1.50, default, popin 87%"}, {"animation", "workspaces, 1, 1.80, default, slide"}, {"animation", "workspacesIn, 1, 1.80, default, slide"}, {"animation", "workspacesOut, 1, 1.80, default, slide"}}},
+        {"No Animations", {{"animations:enabled", "0"}}},
+    };
+    return ALL;
+}
+void Settings::apply(const Preset& p) {
+    for (auto& [k, v] : p.lines) {
+        if (k != "animation") { set(k, v); continue; }
+        const std::string leaf = splitArgs(v, ',')[0];
+        std::erase_if(m_lines, [&](auto& l) { return l.first == k && splitArgs(l.second, ',')[0] == leaf; });
+        m_lines.emplace_back(k, v);
+    }
 }
 
 // descriptions
@@ -134,7 +215,8 @@ std::string describeAction(const std::string& d, const std::string& arg) {
         {"killactive", "Close window"}, {"closewindow", "Close window"}, {"togglefloating", "Float or tile window"}, {"setfloating", "Float window"},
         {"settiled", "Tile window"}, {"pseudo", "Keep window's own size in its tile"}, {"centerwindow", "Centre floating window"}, {"pin", "Pin floating window to every workspace"},
         {"togglesplit", "Turn split"}, {"togglegroup", "Stack or unstack windows"}, {"moveoutofgroup", "Take window out of the stack"}, {"swapsplit", "Swap the halves of the split"}, {"cyclenext", arg.starts_with("prev") ? "Focus previous window" : "Focus next window"},
-        {"focuscurrentorlast", "Focus last window"}, {"exit", "Quit Hyprcider"}, {"reload", "Reload config"}, {"lua", "Custom Lua function"}, {"pass", "Nothing (not available on the Mac)"}};
+        {"focuscurrentorlast", "Focus last window"}, {"exit", "Quit Hyprcider"}, {"reload", "Reload config"}, {"lua", "Custom Lua function"}, {"pass", "Nothing (not available on the Mac)"},
+        {"pausetiling", arg == "on" ? "Pause tiling" : arg == "off" ? "Resume tiling" : "Pause or resume tiling"}, {"overview", "Show all workspaces"}, {"windowsearch", "Search windows"}, {"cheatsheet", "Show all shortcuts"}};
     auto side = [&] { auto i = SIDE.find(arg.substr(0, 1)); return i == SIDE.end() ? arg : i->second; };
     if (d == "exec" || d == "execr") return arg.find("hl.dsp.exit") != std::string::npos ? "Quit Hyprcider" : "Run: " + arg;
     if (d == "workspace") return "Go to " + workspaceWords(arg);
@@ -158,6 +240,25 @@ std::string describeAction(const std::string& d, const std::string& arg) {
     if (auto i = PLAIN.find(d); i != PLAIN.end()) return i->second;
     return arg.empty() ? d : d + " " + arg;
 }
+std::string describeRule(const std::string& effects) {
+    std::string out;
+    for (auto& e : splitArgs(effects, ',')) {
+        const auto        sp   = e.find(' ');
+        const std::string name = plainName(e.substr(0, sp)), v = sp == std::string::npos ? "" : trim(e.substr(sp + 1));
+        std::string say = e;
+        if (name == "float") say = "Float it";
+        else if (name == "tile") say = "Tile it";
+        else if (name == "unmanaged") say = "Leave it alone";
+        else if (name == "center") say = "in the centre";
+        else if (name == "workspace") say = "Put it on " + workspaceWords(v);
+        else if (name == "group") say = v == "deny" ? "Never stack it" : "Open it as a stack";
+        else if (name == "size") { const auto p = splitArgs(v, ' '); say = p.size() == 2 ? std::format("{} × {}", p[0], p[1]) : v; }
+        else if (name == "move") { const auto p = splitArgs(v, ' '); say = p.size() == 2 ? std::format("at {}, {}", p[0], p[1]) : v; }
+        if (!out.empty()) out += ", ";
+        out += say;
+    }
+    return out;
+}
 std::string shortcutText(uint32_t mods, const std::string& key) {
     static const std::map<std::string, std::string> NAMES = {
         {"mouse:272", "Left click"}, {"mouse:273", "Right click"}, {"mouse:274", "Middle click"}, {"mouse_down", "Scroll up"}, {"mouse_up", "Scroll down"},
@@ -170,8 +271,26 @@ std::string shortcutText(uint32_t mods, const std::string& key) {
     if (mods & MOD_SHIFT) out += "Shift + ";
     if (auto i = NAMES.find(key); i != NAMES.end()) return out + i->second;
     std::string k = key;
+    static const std::map<std::string, std::string> MEDIA = {{"audioraisevolume", "Volume Up"}, {"audiolowervolume", "Volume Down"}, {"audiomute", "Mute"}, {"audiomicmute", "Mute Microphone"}, {"monbrightnessup", "Brightness Up"},
+        {"monbrightnessdown", "Brightness Down"}, {"audionext", "Next Track"}, {"audioprev", "Previous Track"}, {"audioplay", "Play"}, {"audiopause", "Pause"}, {"audiostop", "Stop"}};
+    std::string low = k;
+    std::ranges::transform(low, low.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (low.starts_with("xf86")) if (auto i = MEDIA.find(low.substr(4)); i != MEDIA.end()) return out + i->second;
     if (!k.empty()) k[0] = (char)std::toupper((unsigned char)k[0]);
     return out + k;
+}
+
+std::string macShortcut(const Config& cfg, uint32_t mods, const std::string& key) {
+    const std::string super = cfg.getStr("hyprcider:super_key");
+    const bool opt = super == "option", ctl = super == "ctrl";
+    std::string out;
+    if (mods & (ctl ? MOD_SUPER : MOD_CTRL)) out += "⌃ ";
+    if (mods & (opt ? MOD_SUPER : MOD_ALT)) out += "⌥ ";
+    if (mods & MOD_SHIFT) out += "⇧ ";
+    if (mods & (opt ? MOD_ALT : ctl ? MOD_CTRL : MOD_SUPER)) out += "⌘ ";
+    static const std::map<std::string, std::string> SIGNS = {{"return", "↩"}, {"left", "←"}, {"right", "→"}, {"up", "↑"}, {"down", "↓"}, {"tab", "⇥"}, {"escape", "⎋"}, {"backspace", "⌫"}, {"delete", "⌦"}, {"space", "Space"}};
+    const auto i = SIGNS.find(key);
+    return out + (i != SIGNS.end() ? i->second : shortcutText(0, key));
 }
 
 } // namespace hm

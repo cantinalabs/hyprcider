@@ -3,6 +3,7 @@
 #include "WindowManager.hpp"
 #include <algorithm>
 #include <map>
+#include <sstream>
 #include <vector>
 
 namespace hm {
@@ -12,7 +13,7 @@ namespace {
 class Monocle final : public Layout {
   public:
     const char* name() const override { return "monocle"; }
-    void add(WindowManager&, Window& w, Window*, const Cursor*) override { m_order[w.workspace].push_back(w.id); m_shown[w.workspace] = w.id; }
+    void add(WindowManager&, Window& w, Window*, const Cursor*) override { m_order[w.workspace].push_back(w.id); if (!trial) m_shown[w.workspace] = w.id; }
     void remove(WindowManager&, Window& w) override { std::erase(m_order[w.workspace], w.id); }
     void arrange(WindowManager& wm, int ws, const Box& area) override {
         auto& o = m_order[ws];
@@ -29,6 +30,17 @@ class Monocle final : public Layout {
         auto o = std::any_cast<std::vector<WindowID>>(kept);
         for (auto& id : o) id = now(id);
         m_order[ws] = std::move(o);
+    }
+    std::string write(const std::any& kept) const override {
+        std::string out;
+        for (WindowID id : std::any_cast<const std::vector<WindowID>&>(kept)) out += std::to_string(id) + " ";
+        return out;
+    }
+    std::any read(const std::string& text) const override {
+        std::istringstream in(text);
+        std::vector<WindowID> o;
+        for (WindowID id; in >> id;) o.push_back(id);
+        return o;
     }
     void rename(WindowID from, WindowID to) override {
         for (auto& [ws, o] : m_order) std::ranges::replace(o, from, to);

@@ -146,7 +146,14 @@ Gradient WindowManager::borderColorOf(const Window& w, bool active) const {
     return parseGradient(m_cfg.getStr(key.c_str()));
 }
 
+std::pair<Gradient, Gradient> WindowManager::colors() const {
+    Window any; // no rules or stack
+    any.monitor = m_focusedMonitor;
+    return {borderColorOf(any, true), borderColorOf(any, false)};
+}
+
 void WindowManager::updateBorders() {
+    if (auto now = colors(); now != m_colors) { m_colors = std::move(now); emit("bordercolors", ""); } // only we have this event
     std::vector<Border> want;
     if (m_cfg.getInt("hyprcider:borders"))
         for (auto& [id, w] : m_windows) {

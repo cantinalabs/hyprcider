@@ -34,6 +34,7 @@ class WindowManager {
     // windows that were open already so no animation
     void windowsFound(std::vector<Window> found);
     void windowClosed(WindowID id);
+    void leaveAlone(const std::string& bundleID); // stop managing its windows
     void windowReplaced(WindowID old, WindowID now, const std::string& title, const Box& frame); // native tab switch
     // desktops
     void desktopChanged(int monitor, uint64_t desktop);             // user switched desktops
@@ -76,8 +77,14 @@ class WindowManager {
     bool dragging() const { return m_drag.id != 0; }
     void endDrag();
     void reloadConfig();
+    void reloadAndRetile();                       // also puts back windows that drifted off their tile
     void retileAll() { for (auto& m : m_monitors) arrangeMonitor(m); }
     void applyConfig();                           // apply options and rules to every window
+    // keeps windows clear of a bar until its process ends
+    // top bottom left right on one monitor or on all without a name
+    void reserve(pid_t pid, const std::string& monitor, const std::array<double, 4>& space);
+    void wantsAttention(pid_t pid);               // an app asks to be looked at
+    std::pair<Gradient, Gradient> colors() const; // of borders on the focused monitor
     // reloads and option changes from lua wait until it returns
     void configChanged() { m_applyPending = true; }
     void flushPending() {
@@ -85,6 +92,21 @@ class WindowManager {
         else if (std::exchange(m_applyPending, false)) applyConfig();
     }
     void wallpaperChanged(int monitor, const std::vector<uint32_t>& pixels); // empty when it cant be read
+    // leaves windows where they are until its turned on again
+    void pause(bool on);
+    bool paused() const { return m_paused; }
+    // the arrangement as text to find it again after a restart
+    std::string session();
+    // call it before the windows are found
+    // same login means window ids are still the same
+    void remember(const std::string& text, bool sameLogin);
+    bool stillReturning();                        // windows may still come back after a login
+    // what a workspace looks like even when hidden
+    std::map<WindowID, Box> plan(int workspace);
+    std::vector<WindowID> search(const std::string& query) const; // best first
+    // true if something is set for it
+    // dir is l r u d or i and o for a pinch
+    bool gesture(int fingers, char dir, uint32_t mods, bool run = true);
     void quitting();                              // runs exec-shutdown
     void startup();                               // runs exec-once
 
@@ -153,6 +175,19 @@ class WindowManager {
     void                 updateGroups(const AnimationSpec& spec = {.enabled = false});
     bool                 shows(const Window& w) const { return !w.behind && visible(w); }
     void   arrange(int workspace, bool animate = true, const char* moveAnim = "windowsMove");
+    bool   m_paused = false;
+    void   stayPut(int workspace, const Monitor& m);  // targets while paused
+    std::map<WindowID, Box> tryOut(int workspace, Window* extra, const Layout::Cursor* cursor);
+    std::optional<Box> landing(Window& w, double x, double y); // of a carried window
+    std::set<WindowID> m_unmanaged;
+    WindowID           m_loose = 0;                   // unmanaged window with the focus
+    void   swipeWorkspace(Monitor& m, int by);
+    // what was open before a restart
+    struct Session;
+    std::shared_ptr<Session> m_session;
+    bool   m_sessionBegun = false;
+    std::optional<size_t> returning(const Window& w);
+    void   takeBack(const std::vector<size_t>& which, bool start);
     // display setups
     struct Kept { std::any state; std::map<WindowID, WindowID> now; }; // now is who took over since
     std::map<std::pair<int, Layout*>, Kept> m_kept;
@@ -176,6 +211,9 @@ class WindowManager {
     void   applyWorkspaceNames();
     void   createdEmpty(int workspace);
     void   applyReserved();
+    std::map<pid_t, std::map<std::string, std::array<double, 4>>> m_bars; // by the process that asked and monitor
+    std::pair<Gradient, Gradient> m_colors;
+    void   seen(Window& w) { w.urgent = false; if (m_urgent == w.id) m_urgent = 0; }
     std::map<std::string, std::pair<double, double>> m_sizes; // for persistent_size
     int    m_gapsFor = 0;                             // workspace being laid out
     bool   matchRule(const WindowRule& r, const Window& w) const;

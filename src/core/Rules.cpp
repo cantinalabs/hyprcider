@@ -237,7 +237,8 @@ void WindowManager::applyRules(Window& w) {
         for (auto& [name, val] : *effects) {
             const std::string eff = plainName(name);
             const auto args = splitArgs(val, ' ');
-            if (eff == "float") w.floating = on(val);
+            if (eff == "unmanaged") w.unmanaged = on(val);
+            else if (eff == "float") w.floating = on(val);
             else if (eff == "tile") w.floating = !on(val);
             else if (eff == "pseudo") w.pseudo = on(val);
             else if (eff == "scrollingwidth") w.scrollWidth = std::atof(val.c_str());
@@ -398,11 +399,35 @@ double WindowManager::borderOn(int ws) const {
 void WindowManager::applyReserved() {
     for (auto& m : m_monitors) {
         if (m.work.empty()) m.work = m.usable;
-        m.usable = m.work;
+        std::array<double, 4> space{};
         for (auto& r : m_cfg.monitorRules())
             if (r.output.empty() || r.output == m.name || (r.output.starts_with("desc:") && m.description.starts_with(trim(r.output.substr(5)))))
-                m.usable = m.work.inset(r.reserved[0], r.reserved[1], r.reserved[2], r.reserved[3]);
+                space = r.reserved;
+        for (auto& [pid, on] : m_bars) // may be in the config too so dont add them up
+            for (auto& [name, bar] : on)
+                if (name.empty() || name == m.name) {
+                    space[0] = std::max(space[0], bar[0]);
+                    space[1] = std::max(space[1], bar[3]);
+                    space[2] = std::max(space[2], bar[1]);
+                    space[3] = std::max(space[3], bar[2]);
+                }
+        m.usable = m.work.inset(space[0], space[1], space[2], space[3]);
     }
+}
+
+void WindowManager::reserve(pid_t pid, const std::string& monitor, const std::array<double, 4>& space) {
+    const auto [it, fresh] = m_bars.try_emplace(pid);
+    if (fresh && pid) m_backend.whenGone(pid, [this, pid] {
+        const auto had = m_bars.extract(pid);
+        if (had && !had.mapped().empty()) { applyReserved(); retileAll(); }
+    });
+    const auto now = it->second.find(monitor);
+    const bool none = space == std::array<double, 4>{};
+    if (now == it->second.end() ? none : now->second == space) return;
+    if (none) it->second.erase(now);
+    else it->second[monitor] = space;
+    applyReserved();
+    retileAll();
 }
 
 } // namespace hm

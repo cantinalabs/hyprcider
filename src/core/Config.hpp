@@ -86,6 +86,15 @@ struct WorkspaceRule {
     bool        set(const std::string& key, const std::string& value);
 };
 
+// a trackpad swipe or pinch
+struct Gesture {
+    int         fingers = 0;
+    std::string direction, action, arg;
+    uint32_t    mods   = 0;
+    int         luaRef = -1; // lua function to call
+    bool        fits(int count, char dir, uint32_t held) const;
+};
+
 struct MonitorRule {
     std::string output;
     std::array<double, 4> reserved{}; // top right bottom left
@@ -208,6 +217,9 @@ class Config {
     std::optional<std::string> onMonitor(const std::string& v);
     std::optional<std::string> onWorkspace(const std::string& v);
     std::optional<std::string> onSetup(const std::string& v);
+    std::optional<std::string> onGesture(const std::string& v);
+    std::optional<std::string> addGesture(Gesture g);
+    const std::vector<Gesture>& gestures() const { return m_gestures; }
     void                       onShutdown(const std::string& v) { m_shutdown.push_back(v); }
     void                       onSource(const std::string& v) { m_sourced.push_back(v); }
     void                       warn(std::string w) { m_warnings.push_back(std::move(w)); }
@@ -230,6 +242,7 @@ class Config {
     BezierTable                       m_beziers;
     std::vector<WindowRule>           m_rules;
     std::vector<WorkspaceRule>        m_workspaceRules;
+    std::vector<Gesture>              m_gestures;
     std::vector<MonitorRule>          m_monitorRules;
     std::vector<SetupOption>          m_setups;
     std::vector<Display>              m_displays;

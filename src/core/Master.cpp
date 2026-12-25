@@ -3,6 +3,7 @@
 #include "WindowManager.hpp"
 #include <algorithm>
 #include <map>
+#include <sstream>
 #include <vector>
 
 namespace hm {
@@ -148,6 +149,7 @@ class Master final : public Layout {
     std::any keep(int ws) override { return m_ws[ws]; }
     void putBack(int ws, const std::any& kept, const Now& now) override {
         const auto& old = std::any_cast<const WsState&>(kept);
+        if (trial) { m_ws[ws] = old; return; }
         WsState     s   = old;
         s.weight.clear();
         s.before = 0;
@@ -157,6 +159,21 @@ class Master final : public Layout {
             if (auto it = old.weight.find(was); it != old.weight.end()) s.weight[id] = it->second;
         }
         m_ws[ws] = std::move(s);
+    }
+    std::string write(const std::any& kept) const override {
+        const auto& s = std::any_cast<const WsState&>(kept);
+        std::string out = std::format("{} {:.4f} {}", s.masters, s.mfact, s.orientation.empty() ? "-" : s.orientation);
+        for (WindowID id : s.order) { auto w = s.weight.find(id); out += std::format(" {} {:.4f}", id, w == s.weight.end() ? 0 : w->second); }
+        return out;
+    }
+    std::any read(const std::string& text) const override {
+        std::istringstream in(text);
+        WsState s;
+        if (!(in >> s.masters >> s.mfact >> s.orientation) || s.masters < 1 || !(s.mfact < 1)) return {};
+        if (std::ranges::find(ORIENTS, s.orientation) == std::end(ORIENTS)) s.orientation.clear();
+        WindowID id = 0;
+        for (double w = 0; in >> id >> w;) { s.order.push_back(id); if (w > 0) s.weight[id] = w; }
+        return s;
     }
     void rename(WindowID from, WindowID to) override {
         for (auto& [ws, s] : m_ws) {

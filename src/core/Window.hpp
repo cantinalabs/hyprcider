@@ -38,6 +38,8 @@ struct Window {
     Box         strip;           // place on the scrolling strip or empty
     double      scrollWidth = 0; // column width from a rule
     bool        behind = false;  // in a group but not in front
+    Box         rest;            // where it stays while tiling is paused
+    bool        unmanaged = false; // a rule says to leave it alone
     bool        goThere = false;         // a rule opened it on another workspace
     enum { GROUP_SET = 1, GROUP_BARRED = 2, GROUP_LOCK = 4, GROUP_DENY = 8, GROUP_INVADE = 16 };
     int         groupRule = 0;
@@ -50,6 +52,7 @@ struct Window {
     bool        modal = false;
     uint64_t    desktop = 0;     // macos desktop it is on
 
+    bool        urgent = false; // its app wants attention
     std::string address() const { return addressOf(id); }
 };
 

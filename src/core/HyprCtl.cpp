@@ -1,9 +1,14 @@
 #include "HyprCtl.hpp"
 #include "Json.hpp"
 #include "Log.hpp"
+#include "Quickzsh.hpp"
+#include "Settings.hpp"
 #include "WindowManager.hpp"
 #include <algorithm>
+#include <cerrno>
+#include <charconv>
 #include <cmath>
+#include <csignal>
 #include <sys/utsname.h>
 
 namespace hm {
@@ -69,19 +74,21 @@ static std::string client(WindowManager& wm, const Window& w, bool json) {
     f.text("contentType", "none");
     f.text(json ? "stableId" : "stableID", std::format("{:x}", w.id));
     f.flag("visible", wm.visible(w) && !w.behind);
-    f.text("bundleID", w.bundleID); // mac app name only we have this
+    f.flag("urgent", w.urgent); // only we have these
+    f.text("bundleID", w.bundleID);
     f.text("appName", w.appName);
     return json ? f.json() : f.plain(std::format("Window {:x} -> {}", w.id, w.title));
 }
 
 static std::string workspace(WindowManager& wm, const Workspace& ws, bool json) {
     int count = 0;
-    bool full = false;
+    bool full = false, urgent = false;
     const Window* last = nullptr;
     for (auto& [id, w] : wm.windows())
         if (w.workspace == ws.id) {
             ++count;
             full |= w.fullscreen != 0;
+            urgent |= w.urgent;
             if (!last || w.focusSerial > last->focusSerial) last = &w;
         }
     auto* mon = wm.monitorById(ws.monitor);
@@ -94,6 +101,7 @@ static std::string workspace(WindowManager& wm, const Workspace& ws, bool json) 
     f.text("lastwindowtitle", last ? last->title : "");
     f.flag("ispersistent", wm.persistent(ws.id));
     f.text("tiledLayout", wm.layoutNameOf(ws.id));
+    if (json) f.flag("urgent", urgent); // only we have this
     return json ? f.json() : f.plain(std::format("workspace ID {} ({}) on monitor {}", ws.id, ws.name, mon ? mon->name : "?"));
 }
 
@@ -137,7 +145,8 @@ static std::string bind(const Config& cfg, const Bind& b, bool json) {
     f.text("description", b.description);
     f.text("dispatcher", dispatcher);
     f.text("arg", arg);
-    if (b.luaRef >= 0 && !b.shownArg.empty()) f.text("shown", b.shownDispatcher + " " + b.shownArg); // what a lua bind does only we have this
+    if (b.luaRef >= 0 && !b.shownDispatcher.empty() && b.shownDispatcher != "lua") f.text("shown", trim(b.shownDispatcher + " " + b.shownArg)); // what a lua bind does only we have this
+    if (json) f.text("macKeys", macShortcut(cfg, b.mods, b.keycode ? b.physKey : b.key));
     std::string head = "bind";
     for (auto& [on, c] : std::initializer_list<std::pair<bool, char>>{{b.locked, 'l'}, {b.mouse, 'm'}, {b.release, 'r'}, {b.repeat, 'e'}, {b.nonConsuming, 'n'}, {!b.description.empty(), 'd'}}) if (on) head += c;
     if (json) return f.json();
@@ -167,6 +176,7 @@ static std::string monitor(WindowManager& wm, const Monitor& m, bool json) {
     }
     f.add(json ? "activeWorkspace" : "active workspace", place(m.activeWorkspace, active), std::format("{} ({})", m.activeWorkspace, active));
     f.add(json ? "specialWorkspace" : "special workspace", place(m.activeSpecial, special), std::format("{} ({})", m.activeSpecial, special));
+    if (json) f.add("workArea", std::format("[{:.0f}, {:.0f}, {:.0f}, {:.0f}]", m.work.x, m.work.y, m.work.w, m.work.h), ""); // where bars can go only we have this
     f.add("reserved", std::format("[{:.0f}, {:.0f}, {:.0f}, {:.0f}]", r[0], r[1], r[2], r[3]), std::format("{:.0f} {:.0f} {:.0f} {:.0f}", r[0], r[1], r[2], r[3]));
     f.add("scale", std::format("{:.2f}", m.scale), std::format("{:.2f}", m.scale));
     f.num("transform", 0);
@@ -244,6 +254,37 @@ static std::string one(WindowManager& wm, const std::string& reqIn, const HyprCt
         if (auto err = cfg.keyword(p[0], p[1])) return *err;
         wm.applyConfig();
         return "ok";
+    }
+    if (cmd == "reserve") { // only we have this
+        const auto p = splitArgs(rest, ' ', 6); // the name can have spaces
+        std::array<double, 4> space{};
+        int pid = 0;
+        auto read = [](const std::string& s, auto& v) { const auto [end, bad] = std::from_chars(s.data(), s.data() + s.size(), v); return bad == std::errc{} && end == s.data() + s.size(); };
+        bool ok = p.size() >= 4;
+        for (size_t i = 0; ok && i < 4; ++i) ok = read(p[i], space[i]);
+        if (!ok || (p.size() > 4 && !read(p[4], pid))) return "reserve needs TOP BOTTOM LEFT RIGHT [PID [MONITOR]]";
+        for (double v : space) if (!(v >= 0 && v <= 1000)) return "reserve takes 0 to 1000 points";
+        if (pid < 0 || (pid && kill(pid, 0) != 0 && errno == ESRCH)) return "no such process";
+        wm.reserve(pid, p.size() > 5 ? p[5] : "", space);
+        return "ok";
+    }
+    if (cmd == "colors") { // only we have this too
+        const auto [active, inactive] = wm.colors();
+        auto text = [&](const Gradient& g) {
+            std::string all;
+            for (uint32_t c : g.colors) all += std::format("{}\"#{:06x}{:02x}\"", all.empty() ? "" : ", ", c & 0xffffff, c >> 24);
+            return std::format("{{\"colors\": [{}], \"angle\": {:.0f}}}", all, g.angle);
+        };
+        return json ? std::format("{{\n    \"active\": {},\n    \"inactive\": {}\n}}", text(active), text(inactive)) : "active: " + to_string(active) + "\ninactive: " + to_string(inactive) + "\n";
+    }
+    if (cmd == "quickzsh") {
+        Quickzsh q(ex.quickzshDir, ex.integrations.empty() ? "" : ex.integrations + "/quickzsh");
+        if (rest == "connect" || rest == "disconnect") {
+            const std::string wrong = rest == "connect" ? q.connect() : q.disconnect();
+            return wrong.empty() ? "ok" : wrong;
+        }
+        if (!rest.empty() && rest != "status") return "quickzsh takes status, connect or disconnect";
+        return !q.setUp() ? "not set up" : !q.connected() ? "not connected" : q.outdated() ? "connected, outdated" : "connected";
     }
     if (cmd == "reload") { wm.reloadConfig(); return "ok"; }
     if (cmd == "getoption") {

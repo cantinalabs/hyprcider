@@ -2,8 +2,10 @@
 #include "Links.hpp"
 #include "LoginItem.hpp"
 #include "MacBackend.hpp"
+#include "Panels.hpp"
+#include "System.hpp"
 #include "UI.hpp"
-#include "Welcome.hpp"
+#include "core/Quickzsh.hpp"
 #include "core/Settings.hpp"
 #include "core/WindowManager.hpp"
 #import <AppKit/AppKit.h>
@@ -65,15 +67,23 @@ static const ActionChoice ACTIONS[] = {
     {"Move window to workspace", "movetoworkspace", "", "Workspace number"},
     {"Show or hide the scratchpad", "togglespecialworkspace", "", nullptr},
     {"Move window to the scratchpad", "movetoworkspace", "special", nullptr},
+    {"Show all workspaces", "overview", "", nullptr},
+    {"Search windows", "windowsearch", "", nullptr},
+    {"Show all shortcuts", "cheatsheet", "", nullptr},
+    {"Pause or resume tiling", "pausetiling", "", nullptr},
     {"Reload config", "reload", "", nullptr},
     {"Quit Hyprcider", "exit", "", nullptr},
 };
 
 static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@HM_COFFEE_URL]]; }
 
-@interface HMSettings : NSObject <NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate>
+// one line of the search results
+struct SettingFound { NSString *name, *all, *tab; __weak NSView* view; NSInteger row = -1; };
+
+@interface HMSettings : NSObject <NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
 - (instancetype)initWithManager:(WindowManager*)wm backend:(MacBackend*)backend;
 - (void)show;
+- (void)select:(NSString*)tab;
 @property(strong) NSWindow* window;
 @end
 
@@ -81,10 +91,15 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     WindowManager* _wm;
     MacBackend*    _backend;
     NSMutableArray<void (^)(void)>* _refreshers;
-    NSTableView *  _binds, *_rules;
-    NSButton *     _bindChange, *_bindRemove, *_ruleRemove;
-    std::vector<Bind> _shown;
-    std::vector<std::pair<std::string, std::string>> _shownRules;
+    NSTableView *  _binds, *_rules, *_problems, *_results;
+    NSButton *     _bindChange, *_bindRemove, *_ruleRemove, *_problemFix;
+    NSTabView*     _tabs;
+    NSScrollView*  _resultsBox;
+    NSSearchField* _search;
+    std::vector<Bind>         _shown;
+    std::vector<AppRule>      _shownRules;
+    std::vector<Problem>      _shownProblems;
+    std::vector<SettingFound> _found;
     BOOL _reloading;
     std::string _setup; // picked under displays
 }
@@ -101,16 +116,13 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 // save then reload
 - (void)change:(const std::function<void(Settings&)>&)edit {
     if (_reloading) return;
-    Settings s(Settings::pathFor([self cfg].path()));
-    edit(s);
-    if (!s.save()) {
+    if (!changeSettings(*_wm, edit)) {
         NSAlert* a = [NSAlert new];
         a.messageText     = @"The change couldn’t be saved";
         a.informativeText = [NSString stringWithFormat:@"Hyprcider can’t write to %@.", ns(Settings::pathFor([self cfg].path()))];
         [a beginSheetModalForWindow:self.window completionHandler:nil];
         return;
     }
-    _wm->reloadConfig();
     [self refresh];
 }
 
@@ -120,6 +132,11 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     _shown.clear();
     for (auto& b : [self cfg].binds()) if (b.submap.empty()) _shown.push_back(b);
     _shownRules = Settings(Settings::pathFor([self cfg].path())).appRules();
+    _shownProblems = problems(*_wm, systemFacts());
+    const size_t bad = (size_t)std::ranges::count_if(_shownProblems, [](auto& p) { return p.kind != Problem::Swipe; });
+    for (auto& w : [self cfg].warnings()) _shownProblems.push_back({Problem::Config, w, [self cfg].path()});
+    [_tabs tabViewItemAtIndex:[_tabs indexOfTabViewItemWithIdentifier:@"Problems"]].label = bad ? [NSString stringWithFormat:@"Problems (%zu)", bad] : @"Problems";
+    [_problems reloadData];
     const NSInteger b = _binds.selectedRow, r = _rules.selectedRow;
     [_binds reloadData];
     [_rules reloadData];
@@ -340,6 +357,61 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     ]];
 }
 
+// only what was set here
+- (NSPopUpButton*)workspacePopup:(int)ws {
+    NSPopUpButton* p = [NSPopUpButton new];
+    p.accessibilityLabel = [NSString stringWithFormat:@"Layout of workspace %d", ws];
+    __weak HMSettings* me = self;
+    onAction(p, ^(NSPopUpButton* x) { [me change:[&](Settings& s) { s.setWorkspaceLayout(ws, [x.selectedItem.representedObject UTF8String]); }]; });
+    [_refreshers addObject:^{
+        HMSettings* s = me;
+        const std::string own = Settings(Settings::pathFor([s cfg].path())).workspaceLayout(ws);
+        [p removeAllItems];
+        [p addItemWithTitle:own.empty() ? [NSString stringWithFormat:@"As usual (%@)", ns(s->_wm->layoutNameOf(ws)).capitalizedString] : @"As usual"];
+        p.lastItem.representedObject = @"";
+        [p.menu addItem:NSMenuItem.separatorItem];
+        for (NSString* l in @[@"dwindle", @"master", @"scrolling", @"monocle"]) { [p.menu addItemWithTitle:l.capitalizedString action:nil keyEquivalent:@""]; p.lastItem.representedObject = l; }
+        [p selectItemAtIndex:MAX([p indexOfItemWithRepresentedObject:ns(own)], 0)];
+    }];
+    return p;
+}
+- (BOOL)swipes:(int)fingers {
+    return std::ranges::any_of([self cfg].gestures(), [&](auto& g) { return g.fingers == fingers && !g.mods && g.action == "workspace" && g.direction == "horizontal"; });
+}
+- (NSView*)workspacesTab {
+    __weak HMSettings* me = self;
+    NSView* none = NSGridCell.emptyContentView;
+    NSPopUpButton* swipe = [NSPopUpButton new];
+    swipe.accessibilityLabel = @"Swipe between workspaces";
+    [swipe addItemsWithTitles:@[@"Off", @"With three fingers", @"With four fingers"]];
+    NSTextField* taken = [self hint:@""];
+    onAction(swipe, ^(NSPopUpButton* x) {
+        const NSInteger pick = x.indexOfSelectedItem;
+        [me change:[&](Settings& s) { for (int n : {3, 4}) s.setSwipe(n, pick == n - 2 ? "workspace" : ""); }];
+        for (int n : {3, 4}) if (pick != n - 2 && [me swipes:n]) [me change:[&](Settings& s) { s.setSwipe(n, "unset"); }]; // the config file has one
+    });
+    [_refreshers addObject:^{
+        const int n = [me swipes:3] ? 3 : [me swipes:4] ? 4 : 0;
+        [swipe selectItemAtIndex:n ? n - 2 : 0];
+        taken.stringValue = n && macosTakesSwipe(n, true) ? [NSString stringWithFormat:@"Doesn’t work yet: macOS uses that swipe itself. In System Settings, under Trackpad, More Gestures, set “Swipe between full-screen applications” to something other than %@ fingers.", n == 3 ? @"three" : @"four"] : @"Swipe left for the next workspace and right for the one before.";
+    }];
+    NSMutableArray* rows = [NSMutableArray arrayWithArray:@[
+        @[[self label:@"Menu bar:"], [self check:@"Show the current workspace" option:"hyprcider:menu_bar_workspace"]],
+        @[[self label:@"After a restart:"], [self check:@"Put windows back where they were" option:"hyprcider:remember_arrangement"]],
+        @[[self label:@"Swipe sideways:"], swipe],
+        @[none, taken],
+    ]];
+    for (int i = 1; i <= 5; ++i) {
+        NSStackView* pair = [NSStackView stackViewWithViews:@[[self workspacePopup:i], [self label:[NSString stringWithFormat:@"%d:", i + 5]], [self workspacePopup:i + 5]]];
+        for (NSUInteger k : {0, 2}) [pair.views[k].widthAnchor constraintEqualToConstant:165].active = YES;
+        [pair.views[1].widthAnchor constraintEqualToConstant:24].active = YES;
+        ((NSTextField*)pair.views[1]).alignment = NSTextAlignmentRight;
+        [rows addObject:@[[self label:i == 1 ? @"Layout of workspace 1:" : [NSString stringWithFormat:@"%d:", i]], pair]];
+    }
+    [rows addObject:@[none, [self hint:@"As usual follows the layout chosen under General, or what the config file says for that workspace."]]];
+    return [self form:rows];
+}
+
 - (NSColorWell*)well:(NSString*)label {
     NSColorWell* w = [NSColorWell new];
     w.accessibilityLabel = label;
@@ -448,6 +520,7 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     return [self form:@[
         @[[self label:@"Stacking:"], [self check:@"Stack windows by dragging their title bar" option:"hyprcider:title_bar_stacking"]],
         @[none, [self hint:@"Drop a window on the middle of another to stack them: both share the tile, with a tab each. Drop it near an edge to put it beside that window instead. Dropped anywhere else, it goes back."]],
+        @[[self label:@"While dragging:"], [self check:@"Show where the window will land" option:"hyprcider:drop_preview"]],
         @[[self label:@"Tabs:"], [self check:@"Show tabs above stacked windows" option:"group:groupbar:enabled"]],
         @[none, [self check:@"Middle-click closes a tab’s window" option:"group:groupbar:middle_click_close"]],
         @[none, [self hint:@"Click a tab to switch to its window, or pull it off the bar to take the window out of the stack."]],
@@ -567,22 +640,88 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 }
 - (NSView*)rulesTab {
     __weak HMSettings* me = self;
-    _rules      = [self table:@[@[@"App", @240], @[@"When it opens a window", @400]]];
+    _rules      = [self table:@[@[@"App", @200], @[@"Title contains", @140], @[@"When it opens a window", @330]]];
     _ruleRemove = [self button:@"Remove" action:^(id) { [me removeRule]; }];
-    return [self tableTab:_rules buttons:@[[self button:@"Add App…" action:^(id) { [me addRule]; }], _ruleRemove]
+    return [self tableTab:_rules buttons:@[[self button:@"Add Rule…" action:^(id) { [me addRule]; }], _ruleRemove]
                      hint:@"Applies to windows opened from now on. Rules written in the config file also apply, but aren’t listed."];
 }
 
+- (void)useTheme {
+    NSString* cli = nil;
+    for (NSString* p in @[@"/Applications/QuickZsh.app/Contents/MacOS/quickzsh", @"~/Applications/QuickZsh.app/Contents/MacOS/quickzsh", @"~/.local/bin/quickzsh"])
+        if (!cli && [NSFileManager.defaultManager isExecutableFileAtPath:p.stringByExpandingTildeInPath]) cli = p.stringByExpandingTildeInPath;
+    __weak HMSettings* me = self;
+    void (^failed)(void) = ^{ [me say:@"The theme couldn’t be switched" text:@"Open quickzsh and try again."]; };
+    if (!cli) return failed();
+    NSTask* t = [NSTask new];
+    t.executableURL  = [NSURL fileURLWithPath:cli];
+    t.arguments      = @[@"theme", @"imposter"];
+    t.standardOutput = t.standardError = NSFileHandle.fileHandleWithNullDevice;
+    t.terminationHandler = ^(NSTask* done) { if (done.terminationStatus) dispatch_async(dispatch_get_main_queue(), failed); };
+    if (![t launchAndReturnError:nil]) failed();
+}
+
+- (NSView*)barsTab {
+    __weak HMSettings* me = self;
+    const std::string from = integrationsDir();
+    auto quick = std::make_shared<Quickzsh>(Quickzsh::configDir(), from.empty() ? "" : from + "/quickzsh");
+    NSTextField* status = [self label:@""];
+    NSButton* connect = [self button:@"Connect" action:^(id) {
+        const std::string wrong = quick->connected() && !quick->outdated() ? quick->disconnect() : quick->connected() ? quick->update() : quick->connect();
+        if (!wrong.empty()) [me say:@"quickzsh wasn’t changed" text:ns(wrong)];
+        [me refresh];
+    }];
+    NSButton* get   = [self button:@"Get quickzsh" action:^(id) { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/1knth/quickzsh"]]; }];
+    NSButton* theme = [self button:@"Use the Imposter Theme" action:^(id) { [me useTheme]; }];
+    NSButton* files = [self button:@"Show Its Files" action:^(id) { [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:ns(quick->shellFile())]]]; }];
+    [_refreshers addObject:^{
+        const bool setUp = quick->setUp(), on = quick->connected(), old = quick->outdated();
+        status.stringValue = !quick->available() ? @"Only works in the Hyprcider app" : !setUp ? @"Not installed, or not opened yet" : !on ? @"Not connected" : old ? @"Connected, but from another version" : @"Connected";
+        connect.title   = !on ? @"Connect" : old ? @"Update" : @"Disconnect";
+        connect.enabled = setUp && quick->available();
+        get.hidden      = setUp;
+        theme.enabled   = on;
+        files.enabled   = setUp;
+    }];
+    NSView* none = NSGridCell.emptyContentView;
+    return [self form:@[
+        @[[self label:@"quickzsh:"], status],
+        @[none, [NSStackView stackViewWithViews:@[connect, get]]],
+        @[none, [self hint:@"quickzsh is a separate, free app that draws bars, docks and widgets. Once connected, its bars show your workspaces, and your windows stay clear of them."]],
+        @[none, [self hint:@"Connecting adds files to quickzsh’s config folder and shows its Workspace dock theme. Disconnecting takes them out again and keeps the ones you changed."]],
+        @[[self label:@"Theme:"], theme],
+        @[none, [self hint:@"A dynamic island and bar on the menu bar of every display, with panels and desktop widgets. Based on Impasto by andreumassanet."]],
+        @[[self label:@"Waybar:"], [self hint:@"With a config in ~/.config/waybar, quickzsh also lists a Waybar theme made from it. Custom scripts are left out."]],
+        @[[self label:@"Your changes:"], files],
+        @[none, [self hint:@"The themes are yours to change, in imposter.json, themes/imposter.tsx and themes/waybar.tsx. The hyprcider and imposter folders are replaced when Hyprcider updates."]],
+    ]];
+}
+
+- (NSView*)problemsTab {
+    __weak HMSettings* me = self;
+    _problems   = [self table:@[@[@"Problem", @670]]];
+    _problems.rowHeight = 36;
+    _problemFix = [self button:@"Open Config File" action:^(id) {
+        HMSettings* s = me;
+        const NSInteger r = s->_problems.selectedRow;
+        if (r >= 0 && r < (NSInteger)s->_shownProblems.size()) fixProblem(s->_shownProblems[(size_t)r]);
+    }];
+    NSButton* again = [self button:@"Check Again" action:^(id) { HMSettings* s = me; s->_wm->reloadConfig(); [s refresh]; }];
+    NSButton* save  = [self button:@"Save Diagnostics" action:^(id) { saveDiagnostics(*((HMSettings*)me)->_wm); }];
+    return [self tableTab:_problems buttons:@[_problemFix, again, save]
+                     hint:@"Errors in the config and other things on this Mac that get in the way. Diagnostics are saved to one text file for a bug report. Window titles and commands are left out."];
+}
+
 - (void)build {
-    NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 720, 710) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
+    NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 780, 740) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:YES];
     w.title              = @"Hyprcider Settings";
     NSColorPanel.sharedColorPanel.showsAlpha = YES;
     w.releasedWhenClosed = NO;
     w.delegate           = self;
     w.level              = NSFloatingWindowLevel; // stay above the tiles
     w.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
-    NSTabView* tabs = [NSTabView new];
-    for (NSArray* t in @[@[@"General", [self generalTab]], @[@"Displays", [self displaysTab]], @[@"Borders", [self bordersTab]], @[@"Stacking", [self stackingTab]], @[@"Animations", [self animationsTab]], @[@"Keybindings", [self bindsTab]], @[@"Apps", [self rulesTab]]]) {
+    NSTabView* tabs = _tabs = [NSTabView new];
+    for (NSArray* t in @[@[@"General", [self generalTab]], @[@"Displays", [self displaysTab]], @[@"Workspaces", [self workspacesTab]], @[@"Borders", [self bordersTab]], @[@"Stacking", [self stackingTab]], @[@"Animations", [self animationsTab]], @[@"Keybindings", [self bindsTab]], @[@"Apps", [self rulesTab]], @[@"Bars", [self barsTab]], @[@"Problems", [self problemsTab]]]) {
         NSTabViewItem* i = [[NSTabViewItem alloc] initWithIdentifier:t[0]];
         i.label = t[0];
         i.view  = t[1];
@@ -608,10 +747,26 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     coffee.imagePosition = NSImageLeading;
     coffee.toolTip       = @HM_COFFEE_URL;
     NSStackView* right = [NSStackView stackViewWithViews:*HM_COFFEE_URL ? @[coffee, undo] : @[undo]];
-    for (NSView* x in @[tabs, info, right]) { x.translatesAutoresizingMaskIntoConstraints = NO; [w.contentView addSubview:x]; }
+    _search = [NSSearchField new];
+    _search.placeholderString = @"Search settings and shortcuts";
+    _search.delegate          = self;
+    _results = [self table:@[@[@"Setting", @500], @[@"Found under", @200]]];
+    _results.target = self;
+    _results.action = @selector(openFound);
+    _resultsBox = [NSScrollView new];
+    _resultsBox.documentView        = _results;
+    _resultsBox.hasVerticalScroller = YES;
+    _resultsBox.borderType          = NSBezelBorder;
+    _resultsBox.hidden              = YES;
+    NSPopUpButton* backup = [self backupMenu];
+    for (NSView* x in @[tabs, info, right, _search, backup, _resultsBox]) { x.translatesAutoresizingMaskIntoConstraints = NO; [w.contentView addSubview:x]; }
     NSView* c = w.contentView;
     [NSLayoutConstraint activateConstraints:@[
-        [tabs.topAnchor constraintEqualToAnchor:c.topAnchor constant:12], [tabs.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:14],
+        [_search.topAnchor constraintEqualToAnchor:c.topAnchor constant:12], [_search.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-20], [_search.widthAnchor constraintEqualToConstant:260],
+        [backup.centerYAnchor constraintEqualToAnchor:_search.centerYAnchor], [backup.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:20],
+        [_resultsBox.topAnchor constraintEqualToAnchor:tabs.topAnchor], [_resultsBox.bottomAnchor constraintEqualToAnchor:tabs.bottomAnchor],
+        [_resultsBox.leadingAnchor constraintEqualToAnchor:tabs.leadingAnchor constant:6], [_resultsBox.trailingAnchor constraintEqualToAnchor:tabs.trailingAnchor constant:-6],
+        [tabs.topAnchor constraintEqualToAnchor:_search.bottomAnchor constant:10], [tabs.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:14],
         [tabs.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-14], [info.topAnchor constraintEqualToAnchor:tabs.bottomAnchor constant:10],
         [right.trailingAnchor constraintEqualToAnchor:c.trailingAnchor constant:-20], [info.bottomAnchor constraintEqualToAnchor:c.bottomAnchor constant:-12],
         [info.leadingAnchor constraintEqualToAnchor:c.leadingAnchor constant:20], [right.centerYAnchor constraintEqualToAnchor:info.centerYAnchor],
@@ -620,18 +775,198 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     [w center];
 }
 
+// searching
+- (void)select:(NSString*)tab {
+    [self endSearch];
+    [_tabs selectTabViewItemWithIdentifier:tab];
+}
+- (void)endSearch {
+    _search.stringValue = @"";
+    _resultsBox.hidden  = YES;
+    _tabs.hidden        = NO;
+}
+// every row of every tab
+- (std::vector<SettingFound>)everything {
+    std::vector<SettingFound> out;
+    auto gather = [](auto& self, NSView* v, NSMutableArray<NSString*>* into) -> void {
+        if ([v isKindOfClass:NSPopUpButton.class]) { for (NSString* t in ((NSPopUpButton*)v).itemTitles) [into addObject:t]; if (v.accessibilityLabel) [into addObject:v.accessibilityLabel]; }
+        else if ([v isKindOfClass:NSButton.class]) [into addObject:((NSButton*)v).title];
+        else if ([v isKindOfClass:NSTextField.class] && !((NSTextField*)v).editable) [into addObject:((NSTextField*)v).stringValue];
+        else if (v.accessibilityLabel) [into addObject:v.accessibilityLabel];
+        for (NSView* s in v.subviews) self(self, s, into);
+    };
+    for (NSTabViewItem* tab in _tabs.tabViewItems) {
+        NSGridView* g = (NSGridView*)tab.view.subviews.firstObject;
+        if (![g isKindOfClass:NSGridView.class]) continue;
+        for (NSInteger r = 0; r < g.numberOfRows; ++r) {
+            NSMutableArray<NSString*>* words = [NSMutableArray new];
+            NSView* control = nil;
+            NSString* name  = @"";
+            for (NSInteger c = 0; c < [g rowAtIndex:r].numberOfCells; ++c) {
+                NSView* v = [[g rowAtIndex:r] cellAtIndex:c].contentView;
+                if (!v) continue;
+                gather(gather, v, words);
+                NSString* own = [v isKindOfClass:NSPopUpButton.class] ? @"" : [v isKindOfClass:NSButton.class] ? ((NSButton*)v).title : c == 0 && [v isKindOfClass:NSTextField.class] ? ((NSTextField*)v).stringValue : @"";
+                if (own.length) name = name.length ? [NSString stringWithFormat:@"%@ %@", name, own] : own;
+                if (!control && (c > 0 || [v isKindOfClass:NSButton.class])) control = v;
+            }
+            if (!name.length || !control) continue; // only a hint
+            if ([name hasSuffix:@":"]) name = [name substringToIndex:name.length - 1];
+            if ([tab.identifier isEqual:@"Workspaces"] && name.length <= 2) name = [NSString stringWithFormat:@"Layout of workspaces %@ and %ld", name, (long)name.integerValue + 5];
+            out.push_back({name, [words componentsJoinedByString:@" "], tab.identifier, control});
+        }
+    }
+    for (size_t i = 0; i < _shown.size(); ++i) {
+        NSString* s = [NSString stringWithFormat:@"%@  %@", ns(shortcutText(_shown[i].mods, _shown[i].key)), ns(bindText(_shown[i]))];
+        out.push_back({s, s, @"Keybindings", _binds, (NSInteger)i});
+    }
+    for (size_t i = 0; i < _shownRules.size(); ++i) {
+        NSString* s = [NSString stringWithFormat:@"%@: %@", [self appName:_shownRules[i].app], ns(describeRule(_shownRules[i].effects))];
+        out.push_back({s, s, @"Apps", _rules, (NSInteger)i});
+    }
+    return out;
+}
+- (void)controlTextDidChange:(NSNotification*)n {
+    if (n.object != _search) return;
+    NSArray<NSString*>* words = [_search.stringValue componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (![_search.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length) { [self endSearch]; return; }
+    std::vector<SettingFound> named, rest;
+    for (auto& f : [self everything]) {
+        bool inName = true, any = true;
+        for (NSString* w in words) {
+            if (!w.length) continue;
+            inName &= [f.name localizedStandardContainsString:w];
+            any &= [f.all localizedStandardContainsString:w] || [f.name localizedStandardContainsString:w] || [f.tab localizedStandardContainsString:w];
+        }
+        if (inName) named.push_back(f); else if (any) rest.push_back(f);
+    }
+    _found = std::move(named);
+    _found.insert(_found.end(), rest.begin(), rest.end());
+    _tabs.hidden = YES;
+    _resultsBox.hidden = NO;
+    [_results reloadData];
+    if (!_found.empty()) [_results selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+}
+- (BOOL)control:(NSControl*)c textView:(NSTextView*)t doCommandBySelector:(SEL)s {
+    if (c != _search || _resultsBox.hidden) return NO;
+    if (s == @selector(insertNewline:)) { [self openFound]; return YES; }
+    const NSInteger by = s == @selector(moveDown:) ? 1 : s == @selector(moveUp:) ? -1 : 0;
+    if (!by) return NO;
+    const NSInteger r = std::clamp<NSInteger>(_results.selectedRow + by, 0, MAX((NSInteger)_found.size() - 1, 0));
+    if (!_found.empty()) { [_results selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)r] byExtendingSelection:NO]; [_results scrollRowToVisible:r]; }
+    return YES;
+}
+- (void)openFound {
+    const NSInteger r = _results.clickedRow >= 0 ? _results.clickedRow : _results.selectedRow;
+    if (r < 0 || r >= (NSInteger)_found.size()) return;
+    const SettingFound f = _found[(size_t)r];
+    NSView* v = f.view;
+    [self select:f.tab];
+    if (!v) return;
+    if (f.row >= 0) {
+        NSTableView* t = (NSTableView*)v;
+        [t selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)f.row] byExtendingSelection:NO];
+        [t scrollRowToVisible:f.row];
+        [self.window makeFirstResponder:t];
+        return;
+    }
+    [self.window.contentView layoutSubtreeIfNeeded];
+    NSBox* mark = [[NSBox alloc] initWithFrame:NSInsetRect([v.superview convertRect:v.frame toView:self.window.contentView], -6, -4)];
+    mark.boxType      = NSBoxCustom;
+    mark.borderColor  = NSColor.controlAccentColor;
+    mark.borderWidth  = 2;
+    mark.cornerRadius = 6;
+    mark.fillColor    = NSColor.clearColor;
+    [self.window.contentView addSubview:mark];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext* c) { c.duration = 0.3; mark.animator.alphaValue = 0; } completionHandler:^{ [mark removeFromSuperview]; }];
+    });
+}
+- (void)findSetting:(id)sender { [self.window makeFirstResponder:_search]; }
+
+// backup and presets
+- (NSPopUpButton*)backupMenu {
+    __weak HMSettings* me = self;
+    NSPopUpButton* p = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
+    [p addItemWithTitle:@"Backup and Presets"];
+    auto add = [&](NSString* title, void (^block)(id)) { [p.menu addItemWithTitle:title action:nil keyEquivalent:@""]; onAction(p.lastItem, block); };
+    add(@"Export Settings…", ^(id) { [me exportAll]; });
+    add(@"Import Settings…", ^(id) { [me importAll]; });
+    [p.menu addItem:NSMenuItem.separatorItem];
+    for (auto& preset : Settings::presets()) { const auto* one = &preset; add([@"Preset: " stringByAppendingString:@(preset.name)], ^(id) { [me change:[&](Settings& s) { s.apply(*one); }]; }); }
+    [_refreshers addObject:^{ [p itemAtIndex:1].enabled = !Settings(Settings::pathFor([me cfg].path())).empty(); }];
+    p.autoenablesItems = NO;
+    return p;
+}
+- (void)say:(NSString*)title text:(NSString*)text {
+    NSAlert* a = [NSAlert new];
+    a.messageText     = title;
+    a.informativeText = text;
+    [a beginSheetModalForWindow:self.window completionHandler:nil];
+}
+- (void)exportAll {
+    NSSavePanel* p = [NSSavePanel savePanel];
+    p.nameFieldStringValue = @"Hyprcider Settings.conf";
+    p.message = @"Saves what was changed in this window, including the commands of your shortcuts.";
+    __weak HMSettings* me = self;
+    [p beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+        if (r != NSModalResponseOK) return;
+        NSData* d = [NSData dataWithContentsOfFile:ns(Settings::pathFor([me cfg].path()))];
+        if (![d writeToURL:p.URL atomically:YES]) dispatch_async(dispatch_get_main_queue(), ^{ [me say:@"The settings couldn’t be exported" text:@"Choose another folder and try again."]; });
+    }];
+}
+- (void)importAll {
+    NSOpenPanel* p = [NSOpenPanel openPanel];
+    p.prompt = @"Import";
+    __weak HMSettings* me = self;
+    [p beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+        if (r == NSModalResponseOK) dispatch_async(dispatch_get_main_queue(), ^{ [me importFrom:p.URL.path]; });
+    }];
+}
+- (void)importFrom:(NSString*)path {
+    const Import in = Settings::read(path.fileSystemRepresentation);
+    if (in.lines.empty()) { [self say:@"There are no settings in that file" text:@"Choose a file that was exported from this window."]; return; }
+    NSMutableString* info = [NSMutableString stringWithFormat:@"They replace what was changed in this window before. The old settings are kept in %@.bak.", ns(Settings::pathFor([self cfg].path())).lastPathComponent];
+    if (!in.skipped.empty()) [info appendFormat:@"\n\nLeft out, because this window can’t make them: %zu %@.", in.skipped.size(), in.skipped.size() == 1 ? @"line" : @"lines"];
+    if (!in.commands.empty()) {
+        [info appendString:@"\n\nThe shortcuts in this file run these commands, so only go on if you trust them:"];
+        for (size_t i = 0; i < in.commands.size() && i < 12; ++i) [info appendFormat:@"\n%@", ns(in.commands[i].substr(0, 200))];
+        if (in.commands.size() > 12) [info appendFormat:@"\nand %zu more. Open the file in a text editor to see them all.", in.commands.size() - 12];
+    }
+    NSAlert* a = [self alert:[NSString stringWithFormat:@"Import %zu settings?", in.lines.size()] text:info ok:@"Import"];
+    __weak HMSettings* me = self;
+    [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse resp) {
+        if (resp != NSAlertFirstButtonReturn) return;
+        NSString* now = ns(Settings::pathFor([me cfg].path()));
+        NSString* bak = [now stringByAppendingString:@".bak"];
+        if ([NSFileManager.defaultManager fileExistsAtPath:now] && ![[NSData dataWithContentsOfFile:now] writeToFile:bak atomically:YES]) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [me say:@"Nothing was imported" text:@"The old settings couldn’t be backed up first."]; });
+            return;
+        }
+        [me change:[&](Settings& s) { s.replace(in.lines); }];
+    }];
+}
+
 - (void)show {
     if (!self.window) [self build];
     [self refresh];
     [NSApp activateIgnoringOtherApps:YES];
     [self.window makeKeyAndOrderFront:nil];
 }
-- (void)windowDidBecomeKey:(NSNotification*)n { [self refresh]; } // the config may have changed
-- (void)windowWillClose:(NSNotification*)n { _backend->keyCapture = nullptr; }
+- (void)windowDidBecomeKey:(NSNotification*)n { if (_resultsBox.hidden) [self refresh]; } // the config may have changed
+- (BOOL)windowShouldClose:(NSWindow*)w {
+    [w makeFirstResponder:nil]; // save a number still being typed
+    return !w.attachedSheet;    // it couldnt be saved
+}
+- (void)windowWillClose:(NSNotification*)n {
+    _backend->keyCapture = nullptr;
+    _wm->reloadAndRetile();
+}
 
 // tables
-- (NSInteger)numberOfRowsInTableView:(NSTableView*)t { return t == _binds ? (NSInteger)_shown.size() : (NSInteger)_shownRules.size(); }
+- (NSInteger)numberOfRowsInTableView:(NSTableView*)t { return (NSInteger)(t == _binds ? _shown.size() : t == _rules ? _shownRules.size() : t == _problems ? _shownProblems.size() : _found.size()); }
 - (NSString*)appName:(const std::string&)bundle {
+    if (bundle.empty()) return @"Any app";
     NSURL* u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:ns(bundle)];
     return u ? [NSFileManager.defaultManager displayNameAtPath:u.path] : ns(bundle);
 }
@@ -641,11 +976,17 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     if (t == _binds) {
         const Bind& b = _shown[(size_t)row];
         if ([col.identifier isEqual:@"Shortcut"]) f.stringValue = ns(shortcutText(b.mods, b.key));
-        else f.stringValue = ns(!b.description.empty() ? b.description : b.luaRef >= 0 ? describeAction(b.shownDispatcher, b.shownArg) : describeAction(b.dispatcher, b.arg));
-    } else {
-        auto& [app, effect] = _shownRules[(size_t)row];
-        f.stringValue = [col.identifier isEqual:@"App"] ? [self appName:app] : effect == "float on" ? @"Float it" : effect.starts_with("workspace ") ? [@"Put it on workspace " stringByAppendingString:ns(effect.substr(10))] : ns(effect);
-    }
+        else f.stringValue = ns(bindText(b));
+    } else if (t == _rules) {
+        const AppRule& r = _shownRules[(size_t)row];
+        f.stringValue = [col.identifier isEqual:@"App"] ? [self appName:r.app] : [col.identifier isEqual:@"Title contains"] ? ns(r.title) : ns(describeRule(r.effects));
+    } else if (t == _problems) {
+        const Problem& p = _shownProblems[(size_t)row];
+        f.maximumNumberOfLines = 2;
+        f.lineBreakMode        = NSLineBreakByWordWrapping;
+        f.cell.truncatesLastVisibleLine = YES;
+        f.stringValue = ns(p.text);
+    } else f.stringValue = [col.identifier isEqual:@"Setting"] ? _found[(size_t)row].name : _found[(size_t)row].tab;
     f.toolTip = f.stringValue;
     return f;
 }
@@ -656,6 +997,11 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     _bindRemove.enabled = ok;
     _bindChange.enabled = ok && !_shown[(size_t)r].key.starts_with("mouse");
     _ruleRemove.enabled = _rules.selectedRow >= 0;
+    const NSInteger p = _problems.selectedRow;
+    const bool one = p >= 0 && p < (NSInteger)_shownProblems.size();
+    const auto kind = one ? _shownProblems[(size_t)p].kind : Problem::Config;
+    _problemFix.enabled = one;
+    _problemFix.title   = kind == Problem::Config ? @"Open Config File" : kind == Problem::Clash ? @"Open shell.tsx" : kind == Problem::OtherManager ? @"Quit It" : @"Open System Settings";
 }
 
 // dialogs
@@ -798,20 +1144,60 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
     }];
 }
 - (void)addRule {
-    NSURL* u = [self chooseApp];
-    if (!u) return;
-    NSString* bundle = [NSBundle bundleWithURL:u].bundleIdentifier;
-    if (!bundle) return;
-    NSAlert*       a    = [self alert:[NSFileManager.defaultManager displayNameAtPath:u.path] text:@"When it opens a window:" ok:@"Add"];
-    NSPopUpButton* what = [NSPopUpButton new];
-    [what addItemWithTitle:@"Float it"];
-    for (int i = 1; i <= 10; ++i) [what addItemWithTitle:[NSString stringWithFormat:@"Put it on workspace %d", i]];
-    [self place:what in:a];
+    struct Choice { NSString* title; std::string effect; };
+    auto choices = std::make_shared<std::vector<Choice>>(std::vector<Choice>{{@"Float it", "float on"}, {@"Tile it", "tile on"}, {@"Leave it alone, never tile it", "unmanaged on"}, {@"Open it as a stack", "group set"}, {@"Never stack it", "group deny"}});
+    for (int i = 1; i <= 10; ++i) choices->push_back({[NSString stringWithFormat:@"Put it on workspace %d", i], std::format("workspace {}", i)});
+    NSAlert*       a     = [self alert:@"Add a rule" text:@"Choose an app, some words from the window’s title, or both." ok:@"Add"];
+    NSPopUpButton* what  = [NSPopUpButton new];
+    for (auto& c : *choices) [what addItemWithTitle:c.title];
+    auto bundle = std::make_shared<std::string>();
+    auto field = [](NSString* hint, double width) {
+        NSTextField* f = [NSTextField textFieldWithString:@""];
+        f.placeholderString  = hint;
+        f.accessibilityLabel = hint;
+        [f.widthAnchor constraintEqualToConstant:width].active = YES;
+        return f;
+    };
+    NSTextField* title = field(@"Title contains (optional)", 300);
+    NSTextField *w = field(@"Width", 70), *h = field(@"Height", 70), *x = field(@"Left", 70), *y = field(@"Top", 70);
+    for (NSTextField* f in @[w, h, x, y]) { NSNumberFormatter* nf = [NSNumberFormatter new]; nf.minimum = @0; nf.maximum = @20000; nf.allowsFloats = NO; nf.usesGroupingSeparator = NO; f.formatter = nf; }
+    NSStackView* size  = [NSStackView stackViewWithViews:@[[self label:@"Size"], w, [self label:@"×"], h]];
+    NSStackView* place = [NSStackView stackViewWithViews:@[[self label:@"Position"], x, y]];
+    NSButton*  center  = [NSButton checkboxWithTitle:@"In the centre" target:nil action:nil];
+    NSTextField* note  = [self hint:@"Leave size and position empty to keep the app’s own."];
+    __weak NSButton*   ok = a.buttons[0];
     __weak HMSettings* me = self;
+    void (^update)(void) = ^{
+        const bool floats = what.indexOfSelectedItem == 0;
+        for (NSControl* c in @[w, h, x, y, center]) c.enabled = floats;
+        if (center.state == NSControlStateValueOn) x.enabled = y.enabled = NO;
+        const bool pairs = !floats || ((w.stringValue.length > 0) == (h.stringValue.length > 0) && (!x.enabled || (x.stringValue.length > 0) == (y.stringValue.length > 0)));
+        ok.enabled = pairs && (!bundle->empty() || trim([title.stringValue UTF8String]).size() > 0);
+    };
+    NSButton* pick = [self button:@"Any App" action:^(NSButton* b) {
+        NSURL* u = [me chooseApp];
+        if (NSString* id = u ? [NSBundle bundleWithURL:u].bundleIdentifier : nil) { *bundle = id.UTF8String; b.title = [NSFileManager.defaultManager displayNameAtPath:u.path]; }
+        update();
+    }];
+    pick.toolTip = @"Choose an app";
+    onAction(what, ^(id) { update(); });
+    onAction(center, ^(id) { update(); });
+    id typed = [NSNotificationCenter.defaultCenter addObserverForName:NSControlTextDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification*) { update(); }];
+    NSStackView* v = [NSStackView stackViewWithViews:@[[NSStackView stackViewWithViews:@[[self label:@"App"], pick]], title, what, size, place, center, note]];
+    v.orientation = NSUserInterfaceLayoutOrientationVertical;
+    v.alignment   = NSLayoutAttributeLeading;
+    update();
+    [self place:v in:a];
     [a beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse resp) {
+        [NSNotificationCenter.defaultCenter removeObserver:typed];
         if (resp != NSAlertFirstButtonReturn) return;
-        const NSInteger i = what.indexOfSelectedItem;
-        [me change:[&](Settings& s) { s.addAppRule([bundle UTF8String], i == 0 ? "float on" : std::format("workspace {}", i)); }];
+        std::string effect = (*choices)[(size_t)what.indexOfSelectedItem].effect;
+        if (what.indexOfSelectedItem == 0) {
+            if (w.stringValue.length) effect += std::format(", size {} {}", w.intValue, h.intValue);
+            if (center.state == NSControlStateValueOn) effect += ", center on";
+            else if (x.stringValue.length) effect += std::format(", move {} {}", x.intValue, y.intValue);
+        }
+        [me change:[&](Settings& s) { s.addAppRule({*bundle, trim([title.stringValue UTF8String]), effect}); }];
     }];
 }
 - (void)removeRule {
@@ -828,60 +1214,12 @@ static void openCoffee() { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithSt
 }
 @end
 
-// menu bar
 namespace hm {
 
-static HMSettings*   g_settings;
-static NSStatusItem* g_item;
+static HMSettings* g_settings;
 
-void openSettings() { [g_settings show]; }
-
-static NSMenuItem* entry(NSString* title, void (^block)(id)) {
-    NSMenuItem* i = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
-    onAction(i, block);
-    return i;
-}
-
-void installMenuBarItem(WindowManager& wm, MacBackend& backend) {
-    WindowManager* w = &wm;
-    MacBackend*    b = &backend;
-    g_settings = [[HMSettings alloc] initWithManager:w backend:b];
-    b->ownWindowHasKeys = [] { return (g_settings.window.visible && g_settings.window.keyWindow && NSApp.active) || welcomeHasKeys(); };
-
-    // text fields need these shortcuts
-    NSMenu* main = [NSMenu new];
-    NSMenu* edit = [[NSMenu alloc] initWithTitle:@"Edit"];
-    [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
-    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
-    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
-    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
-    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
-    [edit addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
-    [main addItemWithTitle:@"" action:nil keyEquivalent:@""]; // app menu
-    [main itemAtIndex:0].submenu = [NSMenu new];
-    [main addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
-    NSApp.mainMenu = main;
-
-    g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    NSImage* img = [NSImage imageWithSystemSymbolName:@"rectangle.split.2x1" accessibilityDescription:@"Hyprcider"];
-    [img setTemplate:YES];
-    g_item.button.image   = img;
-    g_item.button.toolTip = @"Hyprcider";
-    NSMenu* m = [NSMenu new];
-    [m addItem:entry(@"Settings…", ^(id) { openSettings(); })];
-    [m addItem:entry(@"Welcome Guide…", ^(id) { showGuide(*w, *b); })];
-    [m addItem:NSMenuItem.separatorItem];
-    [m addItem:entry(@"Open Config File", ^(id) {
-        NSURL* cfg = [NSURL fileURLWithPath:ns(w->config().path())];
-        // fall back to textedit
-        if (![NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:cfg] || ![NSWorkspace.sharedWorkspace openURL:cfg])
-            [NSWorkspace.sharedWorkspace openURLs:@[cfg] withApplicationAtURL:[NSURL fileURLWithPath:@"/System/Applications/TextEdit.app"] configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
-    })];
-    [m addItem:entry(@"Reload Config", ^(id) { w->reloadConfig(); })];
-    [m addItem:NSMenuItem.separatorItem];
-    if (*HM_COFFEE_URL) { [m addItem:entry(@"Buy Me a Coffee", ^(id) { openCoffee(); })]; [m addItem:NSMenuItem.separatorItem]; }
-    [m addItem:entry(@"Quit Hyprcider", ^(id) { b->quit(); })];
-    g_item.menu = m;
-}
+void prepareSettings(WindowManager& wm, MacBackend& backend) { g_settings = [[HMSettings alloc] initWithManager:&wm backend:&backend]; }
+void openSettings(const std::string& tab) { [g_settings show]; if (!tab.empty()) [g_settings select:ns(tab)]; }
+bool settingsHaveKeys() { return NSApp.active && g_settings.window.visible && NSApp.keyWindow; } // dialogs too
 
 } // namespace hm

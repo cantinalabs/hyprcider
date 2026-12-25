@@ -132,6 +132,7 @@ std::string WindowManager::groupDispatch(const std::string& name, const std::str
     } else if (name == "moveintogroup" || name == "moveintoorcreategroup") {
         Window* n = neighbour(*w, arg.empty() ? 'r' : arg[0]);
         if (!n || n->floating || (name == "moveintogroup" && !n->group)) return "ok";
+        if ((n->groupRule | w->groupRule) & Window::GROUP_DENY) return "A rule keeps this window out of groups";
         auto shut = [&](const Window& o) { return o.group && m_groups[o.group].locked; };
         if (!m_cfg.getInt("binds:ignore_group_lock") && (m_groupsLocked || shut(*n) || shut(*w))) return "Groups locked";
         const int old = w->workspace;
@@ -186,7 +187,7 @@ void WindowManager::showTab(WindowID id) { if (auto* w = window(id)) focus(w); }
 // the middle stacks and the edges go beside
 WindowManager::Drop WindowManager::dropAt(WindowID id, double x, double y) {
     Window* w = window(id);
-    if (!w || !m_cfg.getInt("hyprcider:title_bar_stacking")) return {};
+    if (!w || m_paused || !m_cfg.getInt("hyprcider:title_bar_stacking")) return {};
     if (m_groupsLocked && !m_cfg.getInt("binds:ignore_group_lock")) return {};
     for (auto& [i, t] : m_windows) {
         if (t.floating || t.fullscreen || t.behind || !visible(t) || (i == id && !w->group)) continue;
@@ -195,6 +196,7 @@ WindowManager::Drop WindowManager::dropAt(WindowID id, double x, double y) {
         if (x < tile.x || x >= tile.right() || y < tile.y || y >= tile.bottom()) continue;
         const bool own  = i == id || (w->group && t.group == w->group);
         const bool head = y < t.target.y + 36; // its tabs or title bar
+        if ((w->groupRule | t.groupRule) & Window::GROUP_DENY && (head || w->floating)) return {}; // never stacks
         // floating windows only stack on a title bar
         if (w->floating) return head && !own ? Drop{Drop::Stack, i, tile} : Drop{};
         const bool   wide = tile.w >= tile.h;
@@ -205,7 +207,7 @@ WindowManager::Drop WindowManager::dropAt(WindowID id, double x, double y) {
             if (at > 0.5) (wide ? half.x : half.y) += wide ? half.w : half.h;
             return {Drop::Beside, i, half};
         }
-        return own ? Drop{} : Drop{Drop::Stack, i, tile};
+        return own || (w->groupRule | t.groupRule) & Window::GROUP_DENY ? Drop{} : Drop{Drop::Stack, i, tile};
     }
     return {};
 }
@@ -216,6 +218,7 @@ void WindowManager::titleDrop(WindowID id, const Box& now, double x, double y) {
     const Drop d   = dropAt(id, x, y);
     const int  old = w->workspace;
     w->frame = now;
+    if (m_paused && !w->floating) { w->rest = w->target = now; updateBorders(); return; }
     if (d.kind == Drop::Stack) {
         detach(*w);
         w->floating = false;

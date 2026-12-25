@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <sstream>
 #include <vector>
 
 namespace hm {
@@ -152,6 +153,34 @@ class Scrolling final : public Layout {
             c.last = last < 0 ? 0 : c.ids[(size_t)last];
         }
         m_tapes[ws] = std::move(t);
+    }
+    // offset then every column with its windows
+    std::string write(const std::any& kept) const override {
+        const auto& t = std::any_cast<const Tape&>(kept);
+        std::string out = std::format("{:.1f}", t.offset);
+        for (auto& c : t.cols) {
+            out += std::format(" | {:.4f} {} {}", c.width, c.last, c.ids.size());
+            for (size_t i = 0; i < c.ids.size(); ++i) out += std::format(" {} {:.4f}", c.ids[i], c.sizes[i]);
+        }
+        return out;
+    }
+    std::any read(const std::string& text) const override {
+        std::istringstream in(text);
+        Tape t;
+        if (!(in >> t.offset)) return {};
+        for (std::string bar; in >> bar;) {
+            Column c;
+            size_t n = 0;
+            if (bar != "|" || !(in >> c.width >> c.last >> n) || !n || n > 1000 || !(c.width >= MIN_COLUMN && c.width <= MAX_COLUMN)) return {};
+            for (size_t i = 0; i < n; ++i) {
+                WindowID id = 0;
+                double   size = 0;
+                if (!(in >> id >> size) || !(size > 0 && size <= 1.001)) return {};
+                c.ids.push_back(id); c.sizes.push_back(size);
+            }
+            t.cols.push_back(std::move(c));
+        }
+        return t;
     }
     void rename(WindowID from, WindowID to) override {
         for (auto& [ws, t] : m_tapes) for (auto& c : t.cols) { std::ranges::replace(c.ids, from, to); if (c.last == from) c.last = to; }

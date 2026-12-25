@@ -6,6 +6,7 @@
 #include "SAClient.hpp"
 #include "core/Backend.hpp"
 #include "core/Config.hpp"
+#include "core/Gestures.hpp"
 #include "core/Window.hpp"
 #import <ApplicationServices/ApplicationServices.h>
 #include <atomic>
@@ -27,6 +28,9 @@ class MacBackend final : public IBackend {
     std::string platformCommand(const std::string& req);
     std::string signature, runtimeDir;
     std::set<pid_t> onlyPids; // only touch this app for testing
+    std::string sessionPath;  // where the arrangement is kept or empty
+    std::function<void(const std::string&)> onPanel;
+    void pickUp();
 
     // backend interface
     void applyFrames(const std::vector<FrameChange>& changes, const AnimationSpec& spec) override;
@@ -47,6 +51,8 @@ class MacBackend final : public IBackend {
     std::optional<WindowID> windowAt(double x, double y) override;
     bool menuOpen() override;
     void showErrorBar(const std::vector<std::string>& lines) override;
+    void showDrop(const Box& box) override { m_bars.highlight(box, ""); }
+    void showPanel(const std::string& which) override { if (onPanel) onPanel(which); }
     void notify(const std::string& text, int ms) override;
     void quit() override;
     void showGroups(const std::vector<GroupBar>& bars, const AnimationSpec& spec) override { m_bars.show(bars, spec); }
@@ -55,6 +61,7 @@ class MacBackend final : public IBackend {
     void after(int ms, std::function<void()> fn) override;
     std::optional<Box> frameNow(WindowID id) override;
     void signalProcess(pid_t pid, int sig) override;
+    void whenGone(pid_t pid, std::function<void()> fn) override;
     void sendKey(uint32_t mods, const std::string& key, WindowID to, int state) override;
     void setDisplays(bool on) override;
 
@@ -67,7 +74,8 @@ class MacBackend final : public IBackend {
     void unwatchApp(pid_t pid);
     void appActivated(pid_t pid);
     void refreshMonitors();
-    CFMachPortRef tap = nullptr;
+    void onGesture(CGEventRef ev);
+    CFMachPortRef tap = nullptr, gestureTap = nullptr;
     // for the settings window
     // binds are off while it has the keyboard
     std::function<void(uint32_t mods, const std::string& key)> keyCapture;
@@ -96,6 +104,10 @@ class MacBackend final : public IBackend {
     bool     throughDock(); // use the dock payload
     void     settled(WindowID id, const Box& asked, const Box& got, bool refused);
     void     startEventTap();
+    void     startGestureTap();
+    void     every();
+    void     loadSession();
+    void     saveSession();
     uint32_t modsFrom(CGEventFlags f) const;
     CGEventFlags flagsFor(uint32_t mods) const;       // the other way
     std::string  keyNameFor(uint16_t code);           // key name on the current layout
@@ -110,6 +122,10 @@ class MacBackend final : public IBackend {
     void     titleRelease(CGPoint p);
     std::string method() const;
 
+    GestureTracker                    m_touches;
+    std::string                       m_sessionSaved;
+    CFAbsoluteTime                    m_sessionHeld = 0;
+    int                               m_ticks = 0;
     Config&                           m_cfg;
     WindowManager*                    m_wm = nullptr;
     SAClient                          m_sa;

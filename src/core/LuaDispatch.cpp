@@ -64,6 +64,10 @@ DSP(dExit) { return make(L, "exit"); }
 DSP(dReload) { return make(L, "reload"); }
 DSP(dSubmap) { return make(L, "submap", luaL_checkstring(L, 1)); }
 DSP(dLayout) { return make(L, "layoutmsg", luaL_checkstring(L, 1)); }
+DSP(hPause) { return make(L, "pausetiling", action(L)); }
+DSP(hOverview) { return make(L, "overview"); }
+DSP(hSearch) { return make(L, "windowsearch"); }
+DSP(hCheatSheet) { return make(L, "cheatsheet"); }
 DSP(dNoop) { return make(L, ""); }
 DSP(dEvent) { return make(L, "event", luaL_checkstring(L, 1)); }
 DSP(dGlobal) { return make(L, "global", luaL_checkstring(L, 1)); }
@@ -275,6 +279,7 @@ void registerDispatchers(lua_State* L) {
     sub(L, "group", {{"toggle", gToggle}, {"next", gNext}, {"prev", gPrev}, {"active", gActive}, {"move_window", gMoveWindow}, {"lock", gLock}, {"lock_active", gLockActive}});
     sub(L, "workspace", {{"toggle_special", sToggleSpecial}, {"rename", sRename}, {"change_id", sChangeId}, {"move", sMove}, {"swap_monitors", sSwapMonitors}});
     sub(L, "cursor", {{"move_to_corner", cToCorner}, {"move", cMove}});
+    sub(L, "hyprcider", {{"pause", hPause}, {"overview", hOverview}, {"search", hSearch}, {"cheatsheet", hCheatSheet}}); // ours
     setUnknownHandler(L, "dsp.");
     lua_setfield(L, -2, "dsp");
 }

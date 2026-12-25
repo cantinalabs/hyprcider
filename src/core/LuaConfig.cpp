@@ -182,6 +182,23 @@ static int hBind(lua_State* L) {
     return 1;
 }
 
+static int hGesture(lua_State* L) {
+    if (!lua_istable(L, 1)) return luaMistake(L, "hl.gesture: expected a table");
+    Gesture g;
+    g.fingers   = (int)optNum(L, 1, "fingers").value_or(0);
+    g.direction = optStr(L, 1, "direction").value_or("");
+    g.mods      = parseMods(optStr(L, 1, "mods").value_or(optStr(L, 1, "mod").value_or("")));
+    lua_getfield(L, 1, "action");
+    if (lua_isfunction(L, -1)) { g.action = "lua"; g.luaRef = luaL_ref(L, LUA_REGISTRYINDEX); }
+    else {
+        g.action = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+        lua_pop(L, 1);
+        for (const char* k : {"arg", "workspace_name", "mode"}) if (auto a = optStr(L, 1, k)) g.arg = *a;
+    }
+    if (auto err = self(L)->addGesture(std::move(g))) return luaMistake(L, "hl.gesture: " + *err);
+    return 0;
+}
+
 static int hUnbind(lua_State* L) {
     const std::string keys = luaL_checkstring(L, 1);
     if (keys == "all") { self(L)->removeAllBinds(); return 0; }
@@ -497,7 +514,7 @@ void Config::loadLua() {
     luaL_openlibs(L);
     lua_newtable(L);
     for (luaL_Reg f : std::initializer_list<luaL_Reg>{
-             {"config", hConfig}, {"monitor_setup", hMonitorSetup}, {"get_config", hGetConfig}, {"bind", hBind}, {"unbind", hUnbind}, {"define_submap", hDefineSubmap}, {"curve", hCurve}, {"animation", hAnimation},
+             {"config", hConfig}, {"monitor_setup", hMonitorSetup}, {"get_config", hGetConfig}, {"bind", hBind}, {"unbind", hUnbind}, {"gesture", hGesture}, {"define_submap", hDefineSubmap}, {"curve", hCurve}, {"animation", hAnimation},
              {"window_rule", hWindowRule}, {"env", hEnv}, {"exec_cmd", hExecCmd}, {"dispatch", hDispatch}, {"load", hLoad}, {"version", hVersion},
              {"clear_crashed_lockscreen", hNothing}, {"exec_scheduled_prop_refresh_immediately", hNothing}})
         setFn(L, f.name, f.func);
@@ -508,7 +525,7 @@ void Config::loadLua() {
     }
     registerObjects(L);
     registerDispatchers(L);
-    setUnknownHandler(L, ""); // device gesture and so on
+    setUnknownHandler(L, ""); // device and so on
     lua_setglobal(L, "hl");
     lua_pushcfunction(L, hPrint);
     lua_setglobal(L, "print");

@@ -101,6 +101,7 @@ static CParseResult hMonitor(const char*, const char* v) { return wrap(g_parsing
 static CParseResult hWorkspace(const char*, const char* v) { return wrap(g_parsing->onWorkspace(v)); }
 static CParseResult hSetup(const char*, const char* v) { return wrap(g_parsing->onSetup(v)); }
 static CParseResult hShutdown(const char*, const char* v) { g_parsing->onShutdown(v); return {}; }
+static CParseResult hGesture(const char*, const char* v) { return wrap(g_parsing->onGesture(v)); }
 static CParseResult hIgnored(const char* c, const char*) {
     g_parsing->warn(std::format("{} lines are read but not supported on macOS yet", c));
     return {};
@@ -151,7 +152,8 @@ static const char* RULE_EFFECTS[] = {
     "suppress_event", "content", "no_close_for", "no_initial_focus", "animation", "border_size", "border_color", "rounding", "rounding_power", "no_blur",
     "no_shadow", "no_dim", "dim_around", "opaque", "stay_focused", "keep_aspect_ratio", "min_size", "max_size", "no_max_size", "idle_inhibit", "tag",
     "persistent_size", "no_anim", "no_focus", "no_follow_mouse", "decorate", "allows_input", "focus_on_activate", "nearest_neighbor", "no_shortcuts_inhibit",
-    "no_screen_share", "no_vrr", "force_rgbx", "sync_fullscreen", "immediate", "xray", "render_unfocused", "scroll_mouse", "scroll_touchpad", "scrolling_width"};
+    "no_screen_share", "no_vrr", "force_rgbx", "sync_fullscreen", "immediate", "xray", "render_unfocused", "scroll_mouse", "scroll_touchpad", "scrolling_width",
+    "unmanaged"}; // ours
 // old names that changed more than the underscores
 static const char* OLD_EFFECTS[] = {"noborder", "norounding", "nomaxsize", "windowdance", "unset", "forceinput", "fakefullscreen", "bordersize", "dimaround"};
 static const char* OLD_PROPS[] = {"floating", "pinned", "onworkspace", "fullscreenstate"};
@@ -177,6 +179,7 @@ void Config::resetCollected() {
     m_submapReset.clear();
     m_rules.clear();
     m_workspaceRules.clear();
+    m_gestures.clear();
     m_monitorRules.clear();
     m_setups.clear();
     m_inUse.clear();
@@ -226,6 +229,9 @@ void Config::createParser() {
     m_cfg->addConfigValue("hyprcider:control_shortcuts", CConfigValue{(INT)0});         // ctrl c v z act like cmd c v z
     m_cfg->addConfigValue("hyprcider:borders", CConfigValue{(INT)1});                   // draw the borders
     m_cfg->addConfigValue("hyprcider:border_colors", CConfigValue{(STRING) "config"}); // config or wallpaper
+    m_cfg->addConfigValue("hyprcider:drop_preview", CConfigValue{(INT)1});              // show where a carried window lands
+    m_cfg->addConfigValue("hyprcider:remember_arrangement", CConfigValue{(INT)1});      // put windows back after a restart
+    m_cfg->addConfigValue("hyprcider:menu_bar_workspace", CConfigValue{(INT)1});        // workspace number in the menu bar
     m_cfg->addConfigValue("hyprcider:frame_log", CConfigValue{(INT)1});
     for (auto* o : OLD_NAMES) m_cfg->addConfigValue(o, CConfigValue{(STRING) ""});
 
@@ -260,7 +266,7 @@ void Config::createParser() {
     m_cfg->registerHandler(&hSource, "source", {});
     m_cfg->registerHandler(&hShutdown, "exec-shutdown", {});
     for (auto* n : {"layerrule", "layerrulev2", "plugin", "permission"}) m_cfg->registerHandler(&hIgnored, n, {});
-    m_cfg->registerHandler(&hIgnored, "gesture", {.allowFlags = true});
+    m_cfg->registerHandler(&hGesture, "gesture", {.allowFlags = true});
     m_cfg->commence();
 }
 
@@ -308,6 +314,8 @@ void Config::applySettings() {
         } else if (k == "windowrule") err = onWindowRule(v, false);
         else if (k == "animation") err = onAnimation(v);
         else if (k == "monitorsetup") err = onSetup(v);
+        else if (k == "workspace") err = onWorkspace(v);
+        else if (k == "gesture") err = onGesture(v);
         else err = keyword(k, v);
         if (err) m_errors.push_back(std::format("{}: {}", path, *err));
     }
@@ -479,7 +487,7 @@ bool knownDispatcher(const std::string& name) {
         "sendkeystate", "layoutmsg", "dpms", "movewindowpixel", "resizewindowpixel", "swapnext", "swapactiveworkspaces", "pin", "mouse",
         "bringactivetotop", "alterzorder", "focusurgentorlast", "focuscurrentorlast", "lockgroups", "lockactivegroup", "moveintogroup",
         "moveintoorcreategroup", "moveoutofgroup", "movewindoworgroup", "setignoregrouplock", "denywindowfromgroup", "event", "global",
-        "setprop", "forceidle", "reload"};
+        "setprop", "forceidle", "reload", "pausetiling", "overview", "windowsearch", "cheatsheet"};
     return ALL.contains(name);
 }
 
